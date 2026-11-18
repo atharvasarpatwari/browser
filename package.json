@@ -1,6 +1,6 @@
 {
   "name": "nova-browser",
-  "version": "2.16.0",
+  "version": "2.16.1",
   "private": true,
   "description": "Nova Browser — A TypeScript browser engine",
   "engines": {

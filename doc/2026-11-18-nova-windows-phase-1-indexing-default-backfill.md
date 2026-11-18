@@ -74,6 +74,22 @@ npm run build:web, then npx playwright test --config=playwright-electron.config.
   "text on a rendered page can be selected, copied, and searched from the right-click menu" -> FAILED
 ```
 
+## Installer (built after this round)
+`package.json` version 2.16.0 → **2.16.1** (a desktop-only patch: the Android app stays 2.16, and the phase 0 installer `Nova Browser Setup 2.16.0.exe` is not overwritten).
+
+```
+npx vite build                                                                    -> exit 0
+npx electron-builder --win --dir -c.directories.output=%TEMP%\nova-win-2161       -> win-unpacked\Nova Browser.exe (electron 41.7.1)
+npx electron-builder --win nsis --prepackaged <win-unpacked> -c.directories.output=%TEMP%\nova-win-2161
+                                                                                  -> Nova Browser Setup 2.16.1.exe, 97,885,246 bytes
+SHA-256 033cb30834562d7327c9bb797f24a76108ecfde04da80efcf832129d65354c78
+Get-AuthenticodeSignature (installer and Nova Browser.exe)                        -> NotSigned (no certificate; SmartScreen will warn)
+Nova Browser.exe ProductVersion                                                   -> 2.16.1.0
+Packaged app launched with a throw-away profile (Playwright, executablePath = win-unpacked\Nova Browser.exe):
+  home page search box "Search Nova or type a web address", Nova logo, indexing notice shown
+```
+Copied to the worktree root. The installer was not run on this machine. It also contains the earlier uncommitted engine changes in this worktree (research-report XSS fix, 5% restyle threshold, the `[nova-timing]` log line, DevTools engine wiring and `nova://devtools`), all of which passed the unit suite and the Electron runs above.
+
 ## Not fixed (recorded)
 - **Right-click on selected page text** (Electron test above): the selection is made and copied, but the right-click shows the page menu instead of Copy / Search / Ask Nova AI. Not caused by this round: it still fails with indexing off by default, with the old 40% restyle threshold, and with the old static start screen (each reverted alone and re-run). Filed as a separate task.
 - **Dev build:** the plain-browser build (`npm run dev`) cannot fetch other sites (browser CORS: "Failed to fetch"), so the backfill only works in the Electron app; checked there.
