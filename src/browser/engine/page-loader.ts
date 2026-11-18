@@ -28,6 +28,7 @@
 import type { IDisposable } from '../../app/dependency-container';
 import type { IResourceLoader, ResourceLoadResult } from '../networking/resource-loader';
 import type { IPageLoader, PageLoadResult } from './browser-engine';
+import { nativeDownloads, EMPTY_PAGE } from '../downloads/native-downloads';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONCRETE IMPLEMENTATION
@@ -87,6 +88,11 @@ class PageLoader implements IPageLoader, IDisposable {
       // Re-throw abort errors as-is.
       if (err instanceof DOMException && err.name === 'AbortError') {
         throw err;
+      }
+
+      // Windows app: an attachment was handed to the downloader, which cancelled this fetch. Not an error: an empty page.
+      if (await nativeDownloads()?.handedOffRecently().catch(() => false)) {
+        return { url, statusCode: 200, contentType: 'text/html', body: EMPTY_PAGE, headers: new Map(), loadedAt: Date.now() };
       }
 
       // Wrap other errors with context.

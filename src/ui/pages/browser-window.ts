@@ -63,6 +63,7 @@ import { DownloadsPage } from './downloads-page';
 import { NewTabPage } from './new-tab-page';
 import { ResearchPage } from './research-page';
 import { SearchIntegration } from './search-integration';
+import { nativeDownloads } from '../../browser/downloads/native-downloads';
 import { SEARCH_SETTINGS, archiveEnabledByDefault } from '../components/search-subsystem';
 
 /** Set once the home page's "indexing is on" notice was dismissed. */
@@ -502,6 +503,20 @@ class BrowserWindowPage implements IBrowserWindowPage {
       if (areas.toolbar) {
         this.toolbarView = new ToolbarView(this.toolbar);
         this.toolbarView.attach(areas.toolbar);
+        // The view's buttons only report clicks; the model's events are what the navigation bridge and this window
+        // listen to. Without this relay Back, Forward, Reload, the shield, the star and ☰ did nothing.
+        const toolbar = this.toolbar;
+        this.toolbarView.setEventHandler((e) => {
+          switch (e.kind) {
+            case 'back': toolbar.goBack(); break;
+            case 'forward': toolbar.goForward(); break;
+            case 'reload': toolbar.reload(); break;
+            case 'stop': toolbar.stop(); break;
+            case 'shieldToggle': toolbar.toggleShield(); break;
+            case 'bookmarkAdd': toolbar.addBookmark(); break;
+            case 'menuClick': toolbar.showMenu(); break;
+          }
+        });
       }
       if (areas.tabBar) {
         this.tabStripView = new TabStripView(this.tabStrip);
@@ -586,6 +601,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
       ab?.setEnabled(enabled);
       this.statusBar?.setStatus(enabled ? 'Shield enabled' : 'Shield disabled');
     });
+    this.toolbar.on('menuClick', () => this.showMainMenu());
     this.toolbar.on('bookmarkAdd', () => {
       if (this.tabManager?.activeTab) {
         const tab = this.tabManager.activeTab;
@@ -1034,8 +1050,11 @@ class BrowserWindowPage implements IBrowserWindowPage {
         case 'resume': await this.downloadManager.resume(event.downloadId); break;
         case 'cancel': await this.downloadManager.cancel(event.downloadId); break;
         case 'remove': await this.downloadManager.remove(event.downloadId); break;
-        case 'openFile': break;
-        case 'showInFolder': break;
+        case 'openFile': case 'showInFolder': {
+          const item = this.downloadManager.getItem(event.downloadId);
+          if (item) await (event.action === 'openFile' ? nativeDownloads()?.open(item.path) : nativeDownloads()?.show(item.path));
+          break;
+        }
       }
     });
   }
@@ -1711,6 +1730,35 @@ class BrowserWindowPage implements IBrowserWindowPage {
   /** The + button, Ctrl+T and the tab menu: a new tab showing the New Tab page. */
   private openNewTab(): void {
     this.createTab('about:newtab');
+  }
+
+  /** The ☰ menu: the Android app's main menu, under the button. */
+  private showMainMenu(): void {
+    const btn = document.querySelector<HTMLElement>('.nova-menu-btn');
+    const at = btn?.getBoundingClientRect();
+    const url = this.getChromeState().addressValue;
+    const onPage = /^https?:/i.test(url);
+    const newTab = (incognito: boolean): void => {
+      if (this.isIncognito() !== incognito) this.setIncognitoExternal(incognito);
+      this.openNewTab();
+    };
+    const items: ContextMenuItem[] = [
+      { label: 'New tab', icon: '＋', action: () => newTab(false) },
+      { label: 'New incognito tab', icon: '🕶', action: () => newTab(true) },
+      { separator: true },
+      { label: 'Bookmarks', icon: '★', action: () => { void this.navigate('nova://bookmarks'); } },
+      { label: 'History', icon: '🕘', action: () => { void this.navigate('nova://history'); } },
+      { label: 'Downloads', icon: '⬇', action: () => { void this.navigate('nova://downloads'); } },
+      ...(onPage ? [
+        { separator: true },
+        { label: 'Find in page…', icon: '🔎', action: () => { this.search?.openFindBar(); } },
+        { label: 'Copy page address', icon: '⧉', action: () => this.search?.copyText(url) },
+      ] : []),
+      { separator: true },
+      { label: 'Settings', icon: '⚙', action: () => { void this.navigate('nova://settings'); } },
+    ];
+    this.contextMenu ??= new ContextMenu();
+    this.contextMenu.show(at ? at.right - 200 : window.innerWidth - 220, at ? at.bottom + 4 : 60, items);
   }
 
   createTab(url?: string): string {

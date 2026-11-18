@@ -525,3 +525,48 @@ test('history visited while indexing was off is indexed by the backfill when it 
   await pollResults(page, 'luminous');
   await expect(page.locator('.content-area article').first()).toContainText('Quasar notes');
 });
+
+test('a download link saves the file in the Downloads folder under a free name and lists it (Windows downloads)', async () => {
+  test.setTimeout(180_000);
+  const { REPORT_BYTES } = await import('./helpers/electron-app');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-dl-'));
+  process.env.NOVA_DOWNLOAD_DIR = dir; // launchNova passes process.env to the app
+  try {
+    nova = await launchNova(profile);
+    const { page } = nova;
+    const saved = (name: string) => path.join(dir, name);
+    await submitInOmnibox(page, `${site.origin}/report.bin`);
+    await expect.poll(() => (fs.existsSync(saved('report.bin')) ? fs.statSync(saved('report.bin')).size : -1), { timeout: 30_000 }).toBe(REPORT_BYTES.length);
+    expect(fs.readFileSync(saved('report.bin')).equals(REPORT_BYTES)).toBe(true);
+    await expect(page.locator('.content-area')).not.toContainText('Page Load Failed');
+
+    await submitInOmnibox(page, 'nova://downloads');
+    await submitInOmnibox(page, `${site.origin}/report.bin`);
+    await expect.poll(() => fs.existsSync(saved('report (1).bin')), { timeout: 30_000 }).toBe(true);
+    await submitInOmnibox(page, 'nova://downloads');
+    await expect(page.locator('.content-area')).toContainText('report (1).bin', { timeout: 15_000 });
+    await expect(page.locator('.content-area')).toContainText('report.bin');
+  } finally {
+    delete process.env.NOVA_DOWNLOAD_DIR;
+    await nova?.app.close().catch(() => undefined);
+    nova = null;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the toolbar works: Back goes back, and ☰ opens the main menu', async () => {
+  test.setTimeout(120_000);
+  nova = await launchNova(profile);
+  const { page } = nova;
+  await openPage(page, `${site.origin}/quasar`);
+  await openPage(page, `${site.origin}/links`);
+  await page.locator('.nova-nav-btn[title="Back"]').click();
+  await expect(omnibox(page)).toHaveValue(`${site.origin}/quasar`, { timeout: 15_000 });
+
+  await page.locator('.nova-menu-btn').click();
+  const menu = page.locator('.nova-context-menu');
+  await expect(menu).toContainText('New incognito tab');
+  await expect(menu).toContainText('Copy page address');
+  await menu.getByText('Settings', { exact: true }).click();
+  await expect(omnibox(page)).toHaveValue('nova://settings', { timeout: 15_000 });
+});

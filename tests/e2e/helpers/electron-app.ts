@@ -18,6 +18,9 @@ const PIXEL_PNG = Buffer.from(
 const html = (title: string, body: string, head = ''): string =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>${head}</head><body><h1>${title}</h1>${body}</body></html>`;
 
+/** The bytes /report.bin serves (every byte value, twice). */
+const REPORT_BYTES = Buffer.from(Array.from({ length: 512 }, (_, i) => i % 256));
+
 const QUASAR_TEXT = 'The quasar is a luminous galactic nucleus powered by a supermassive black hole at the centre of a distant galaxy. ';
 
 interface TestSite {
@@ -40,6 +43,9 @@ async function startTestSite(): Promise<TestSite> {
       res.end(body);
     };
     switch (url.pathname) {
+      case '/report.bin': // a download: saved by Chromium's downloader, never drawn as a page
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.bin"', 'cache-control': 'no-store' });
+        return res.end(REPORT_BYTES);
       case '/quasar':
         return send('text/html; charset=utf-8', html('Quasar notes', `<p>${QUASAR_TEXT.repeat(12)}</p>`));
       case '/engine':
@@ -237,6 +243,7 @@ async function openPage(page: Page, url: string): Promise<void> {
   await expect(omnibox(page)).toHaveValue(url, { timeout: 15_000 });
 }
 
+export { REPORT_BYTES };
 export {
   startTestSite, launchNova, omnibox, dropdown, typeInOmnibox, submitInOmnibox, openPage, readResolverEvents, archiveKeys, plantArchiveRecord,
   LINK_AT, IMAGE_AT, EMPTY_AT, TEXT_AT, PAST_TEXT_END, pagePointToClient, rightClickPage,

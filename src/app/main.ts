@@ -164,6 +164,7 @@ import type { IDesktopLayout } from '../ui/layout/desktop-layout';
 import { BrowserWindowPage } from '../ui/pages/browser-window';
 import type { IBrowserWindowPage } from '../ui/pages/browser-window';
 import { isNativeHostPresent, installAndroidNativeBridge } from './android-native-bridge';
+import { nativeDownloads } from '../browser/downloads/native-downloads';
 
 // Auth
 import { AuthManager } from '../browser/auth/auth-manager';
@@ -969,6 +970,8 @@ class ApplicationBootstrap {
     page.setNavigationController(navController);
     page.setPaintEngine(paintEngine);
     page.setDownloadManager(downloadManager);
+    // Windows app: files Chromium's downloader saves show up in nova://downloads.
+    nativeDownloads()?.onEvent((e) => downloadManager.mirror(e));
     page.setBookmarkService(bookmarkService);
     page.setHistoryService(historyServiceInstance);
 

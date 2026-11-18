@@ -82,6 +82,23 @@ const appBridge = Object.freeze({
   },
 })
 
+/** Downloads saved by Chromium's downloader (electron/downloads.cjs). */
+const downloadsBridge = Object.freeze({
+  /** True when a page fetch was just handed to the downloader (the engine then shows an empty page). */
+  handedOffRecently() {
+    return ipcRenderer.invoke('nova:download:handed-off')
+  },
+  cancel(id) { return ipcRenderer.invoke('nova:download:cancel', String(id)) },
+  show(file) { return ipcRenderer.invoke('nova:download:show', String(file)) },
+  open(file) { return ipcRenderer.invoke('nova:download:open', String(file)) },
+  /** Progress of every download. Returns an unsubscribe. */
+  onEvent(handler) {
+    const listener = (_event, data) => handler(data)
+    ipcRenderer.on('nova:download', listener)
+    return () => ipcRenderer.removeListener('nova:download', listener)
+  },
+})
+
 /* -------------------------------------------------------------------------- */
 /*  process — frozen diagnostics snapshot, no event-surface                   */
 /* -------------------------------------------------------------------------- */
@@ -106,6 +123,7 @@ const processSnapshot = Object.freeze({
 contextBridge.exposeInMainWorld('nova', {
   ipc: ipcBridge,
   app: appBridge,
+  downloads: downloadsBridge,
   require: safeRequire,
   process: processSnapshot,
 })

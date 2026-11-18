@@ -998,6 +998,37 @@ describe('BrowserWindowPage — search wiring', () => {
     expect(searchBox()!.value).toBe('newtab');
   });
 
+  describe('☰ menu (Android parity)', () => {
+    const items = () => [...document.querySelectorAll('.nova-context-menu > div')].map((d) => d.textContent?.trim()).filter(Boolean);
+    const openMenu = () => container.querySelector<HTMLButtonElement>('.nova-menu-btn')!.click();
+
+    it('opens the main menu; page items only on a web page', async () => {
+      openMenu();
+      expect(items()).toEqual(['＋New tab', '🕶New incognito tab', '★Bookmarks', '🕘History', '⬇Downloads', '⚙Settings']);
+      const settings = [...document.querySelectorAll<HTMLElement>('.nova-context-menu > div')].find((d) => d.textContent?.includes('Settings'))!;
+      settings.click();
+      await settle(10);
+      expect(document.querySelector('.nova-context-menu')).toBeNull();
+      expect(area().textContent).toContain('Privacy & Security'); // the settings page
+    });
+
+    it('the toolbar buttons reach the window: Back goes back (it did nothing before the relay)', async () => {
+      await page.navigate('nova://search?q=one');
+      await page.navigate('nova://search?q=two');
+      container.querySelector<HTMLButtonElement>('.nova-nav-btn[title="Back"]')!.click();
+      await settle(10);
+      expect(searchBox()?.value).toBe('one');
+    });
+
+    it('"New incognito tab" turns incognito on and opens a tab', async () => {
+      openMenu();
+      [...document.querySelectorAll<HTMLElement>('.nova-context-menu > div')].find((d) => d.textContent?.includes('incognito'))!.click();
+      await settle(10);
+      expect(page.isIncognito()).toBe(true);
+      expect(container.querySelectorAll('.nova-tab').length).toBe(2);
+    });
+  });
+
   describe('"indexing is on" notice on the home page', () => {
     const notice = () => area().querySelector('.new-tab-page .ns-notice .ns-card');
     const button = (label: string) => [...area().querySelectorAll<HTMLButtonElement>('.ns-notice button')].find((b) => b.textContent === label)!;
