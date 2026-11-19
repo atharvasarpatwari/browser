@@ -53,6 +53,9 @@ export class CssParser {
   private sourceOrder: number;
   private sourceUrl: string | null;
 
+  /** Set when parseSelector met something it cannot read (the selector is then dropped). */
+  private invalidSelector = false;
+
   constructor() {
     this.tokens = [];
     this.pos = 0;
@@ -87,8 +90,11 @@ export class CssParser {
 
     this.tokens = tokens;
     this.pos = 0;
+    this.invalidSelector = false;
 
-    return this.consumeSelector();
+    const selector = this.consumeSelector();
+    // A selector the parser cannot read invalidates its rule (CSS spec): dropped, never half-matched.
+    return this.invalidSelector ? null : selector;
   }
 
   /** Parse inline style attribute value into declarations. */
@@ -345,6 +351,12 @@ export class CssParser {
           this.pos += 2;
           const pc = this.consumePseudoClassFunction(next.value.toLowerCase());
           if (pc) pseudoClasses.push(pc);
+        } else {
+          // A colon followed by anything else: nothing above advanced, so this looped forever on the same token
+          // (a selector in Yahoo's 573 KB stylesheet froze the whole browser). Invalid: stop here.
+          this.invalidSelector = true;
+          this.pos = this.tokens.length;
+          break;
         }
         continue;
       }
