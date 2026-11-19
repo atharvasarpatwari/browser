@@ -53,7 +53,7 @@ function installDownloads({ app, ipcMain, shell, win }) {
     return true
   }
 
-  session.on('will-download', (_event, item) => {
+  function onWillDownload(_event, item) {
     const dir = process.env.NOVA_DOWNLOAD_DIR || app.getPath('downloads') // the env knob keeps tests out of the real folder
     const file = uniquePath(dir, item.getFilename())
     item.setSavePath(file)
@@ -73,7 +73,8 @@ function installDownloads({ app, ipcMain, shell, win }) {
       if (state === 'completed') saved.add(file)
       send(state) // completed | cancelled | interrupted
     })
-  })
+  }
+  session.on('will-download', onWillDownload)
 
   for (const channel of ['nova:download:handed-off', 'nova:download:cancel', 'nova:download:show', 'nova:download:open']) ipcMain.removeHandler(channel) // a recreated window re-installs
   ipcMain.handle('nova:download:handed-off', () => Date.now() - lastHandoff < HANDOFF_WINDOW_MS)
@@ -81,7 +82,10 @@ function installDownloads({ app, ipcMain, shell, win }) {
   ipcMain.handle('nova:download:show', (_e, file) => { if (saved.has(String(file))) shell.showItemInFolder(String(file)); return saved.has(String(file)) })
   ipcMain.handle('nova:download:open', async (_e, file) => (saved.has(String(file)) ? (await shell.openPath(String(file))) === '' : false))
 
-  return { noteRequest, takeAttachment }
+  /** Saves another session's downloads the same way (the compatibility view's). */
+  const watch = (other) => other.on('will-download', onWillDownload)
+
+  return { noteRequest, takeAttachment, watch }
 }
 
 module.exports = { installDownloads, uniquePath, headerValue }

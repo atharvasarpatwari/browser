@@ -99,6 +99,32 @@ const downloadsBridge = Object.freeze({
   },
 })
 
+/** Compatibility mode: a Chromium view over the page area for sites the engine cannot run (electron/compat-view.cjs). */
+const rect = (b) => ({ x: Number(b && b.x), y: Number(b && b.y), width: Number(b && b.width), height: Number(b && b.height) })
+const compatBridge = Object.freeze({
+  needs(url) { return ipcRenderer.invoke('nova:compat:needs', String(url)) },
+  open(url, bounds) { return ipcRenderer.invoke('nova:compat:open', String(url), rect(bounds)) },
+  show(bounds) { return ipcRenderer.invoke('nova:compat:show', rect(bounds)) },
+  hide() { return ipcRenderer.invoke('nova:compat:hide') },
+  setBounds(bounds) { return ipcRenderer.invoke('nova:compat:bounds', rect(bounds)) },
+  close() { return ipcRenderer.invoke('nova:compat:close') },
+  go(action) { return ipcRenderer.invoke('nova:compat:go', String(action)) },
+  toggle(url) { return ipcRenderer.invoke('nova:compat:toggle', String(url)) },
+  setBlocking(enabled) { return ipcRenderer.invoke('nova:compat:blocking', !!enabled) },
+  /** Page state (url, title, loading, back/forward, blocked counts). Returns an unsubscribe. */
+  onState(handler) {
+    const listener = (_event, data) => handler(data)
+    ipcRenderer.on('nova:compat', listener)
+    return () => ipcRenderer.removeListener('nova:compat', listener)
+  },
+  /** A link in the compatibility page to an ordinary site. Returns an unsubscribe. */
+  onLeave(handler) {
+    const listener = (_event, data) => handler(String(data && data.url))
+    ipcRenderer.on('nova:compat:leave', listener)
+    return () => ipcRenderer.removeListener('nova:compat:leave', listener)
+  },
+})
+
 /* -------------------------------------------------------------------------- */
 /*  process — frozen diagnostics snapshot, no event-surface                   */
 /* -------------------------------------------------------------------------- */
@@ -124,6 +150,7 @@ contextBridge.exposeInMainWorld('nova', {
   ipc: ipcBridge,
   app: appBridge,
   downloads: downloadsBridge,
+  compat: compatBridge,
   require: safeRequire,
   process: processSnapshot,
 })

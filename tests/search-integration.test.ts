@@ -998,6 +998,16 @@ describe('BrowserWindowPage — search wiring', () => {
     expect(searchBox()!.value).toBe('newtab');
   });
 
+  it('the status bar counts what the shield blocked on the active tab (it always said 0)', async () => {
+    const count = () => [...container.querySelectorAll('.nova-statusbar-item')].find((e) => e.textContent?.includes('blocked'))?.textContent?.trim();
+    expect(count()).toBe('0 blocked');
+    page.recordBlocked('ad');
+    page.recordBlocked('tracker');
+    page.recordBlocked('ad');
+    await settle(300);
+    expect(count()).toBe('3 blocked');
+  });
+
   describe('☰ menu (Android parity)', () => {
     const items = () => [...document.querySelectorAll('.nova-context-menu > div')].map((d) => d.textContent?.trim()).filter(Boolean);
     const openMenu = () => container.querySelector<HTMLButtonElement>('.nova-menu-btn')!.click();

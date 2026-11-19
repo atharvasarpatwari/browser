@@ -46,6 +46,8 @@ async function startTestSite(): Promise<TestSite> {
       case '/report.bin': // a download: saved by Chromium's downloader, never drawn as a page
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.bin"', 'cache-control': 'no-store' });
         return res.end(REPORT_BYTES);
+      case '/tracked': // a page with an analytics image: blocked in compatibility mode before any request leaves
+        return send('text/html; charset=utf-8', html('Tracked page', `<p>${QUASAR_TEXT.repeat(4)}</p><img src="https://www.google-analytics.com/collect?v=1&tid=UA-1" width="1" height="1">`));
       case '/quasar':
         return send('text/html; charset=utf-8', html('Quasar notes', `<p>${QUASAR_TEXT.repeat(12)}</p>`));
       case '/engine':

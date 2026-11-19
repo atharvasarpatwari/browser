@@ -570,3 +570,31 @@ test('the toolbar works: Back goes back, and ☰ opens the main menu', async () 
   await menu.getByText('Settings', { exact: true }).click();
   await expect(omnibox(page)).toHaveValue('nova://settings', { timeout: 15_000 });
 });
+
+test('compatibility mode: the ☰ switch shows the site in a Chromium view over the page area, blocking trackers, and back', async () => {
+  test.setTimeout(180_000);
+  nova = await launchNova(profile);
+  const { app, page } = nova;
+  const url = `${site.origin}/tracked`;
+  await openPage(page, url);
+  const compatUrl = () => app.evaluate(({ BrowserWindow }) => {
+    const views = BrowserWindow.getAllWindows()[0]!.contentView.children as Array<{ webContents?: { getURL(): string }; getVisible?(): boolean }>;
+    const v = views.find((c) => c.webContents);
+    return v ? `${v.getVisible?.() ? 'shown' : 'hidden'} ${v.webContents!.getURL()}` : 'none';
+  });
+  expect(await compatUrl()).toBe('none');
+
+  await page.locator('.nova-menu-btn').click();
+  await page.locator('.nova-context-menu').getByText('Compatibility mode: off').click();
+  await expect.poll(compatUrl, { timeout: 30_000 }).toBe(`shown ${url}`);
+  await expect(page.locator('.nova-tab').first()).toContainText('Tracked page', { timeout: 30_000 }); // the tab follows the view
+  const blocked = page.locator('.nova-statusbar-item', { hasText: 'blocked' });
+  await expect(blocked).toHaveText('1 blocked', { timeout: 30_000 }); // the analytics image, cancelled in the view
+
+  // The menu is a window overlay: the view steps aside while it is open, and the switch turns the site back.
+  await page.locator('.nova-menu-btn').click();
+  await expect.poll(compatUrl).toBe(`hidden ${url}`);
+  await page.locator('.nova-context-menu').getByText('Compatibility mode: on').click();
+  await expect.poll(compatUrl, { timeout: 30_000 }).toBe('none');
+  await expect(page.locator('.content-area canvas').first()).toBeVisible({ timeout: 30_000 }); // Nova's engine again
+});

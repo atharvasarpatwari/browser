@@ -64,6 +64,8 @@ import { NewTabPage } from './new-tab-page';
 import { ResearchPage } from './research-page';
 import { SearchIntegration } from './search-integration';
 import { nativeDownloads } from '../../browser/downloads/native-downloads';
+import { CompatController, compatBridge } from '../components/compat-controller';
+import type { CompatState } from '../components/compat-controller';
 import { SEARCH_SETTINGS, archiveEnabledByDefault } from '../components/search-subsystem';
 
 /** Set once the home page's "indexing is on" notice was dismissed. */
@@ -316,7 +318,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
    */
   private readonly onBridgeNavState = (event: { kind: string; url?: string; error?: Error }): void => {
     const activeTabId = this.tabManager?.activeTabId ?? null;
-    if (event.kind === 'navigationStarted') this.search?.onPageLeaving();
+    if (event.kind === 'navigationStarted') {
+      this.search?.onPageLeaving();
+      if (event.url) void this.compat?.onNavigationStarted(event.url);
+    }
     switch (event.kind) {
       case 'navigationStarted':
       case 'navigationCompleted':
@@ -348,6 +353,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
   private diAdBlocker: IAdBlocker | null = null;
   private researchService: IResearchService | null = null;
   private documentLoader: IPageLoader | null = null;
+  /** Compatibility mode (Windows app only): sites the engine cannot run, in a Chromium view over the page area. */
+  private compat: CompatController | null = null;
+  private lastCompatVisit: string | null = null;
   private downloadsEventHandler: ((event: { kind: string }) => void) | null = null;
   private historyEventHandler: ((event: { kind: string }) => void) | null = null;
   private bookmarkEventHandler: ((event: { kind: string }) => void) | null = null;
@@ -508,10 +516,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
         const toolbar = this.toolbar;
         this.toolbarView.setEventHandler((e) => {
           switch (e.kind) {
-            case 'back': toolbar.goBack(); break;
-            case 'forward': toolbar.goForward(); break;
-            case 'reload': toolbar.reload(); break;
-            case 'stop': toolbar.stop(); break;
+            case 'back': this.goBack(); break;
+            case 'forward': this.goForward(); break;
+            case 'reload': this.reload(); break;
+            case 'stop': this.stop(); break;
             case 'shieldToggle': toolbar.toggleShield(); break;
             case 'bookmarkAdd': toolbar.addBookmark(); break;
             case 'menuClick': toolbar.showMenu(); break;
@@ -579,8 +587,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
     }
 
     this.tabManager.on('tabCreated', () => this.syncAll());
-    this.tabManager.on('tabRemoved', () => this.syncAll());
-    this.tabManager.on('tabActivated', () => { this.search?.onPageLeaving(); this.syncAll(); });
+    const compatTabs = (): void => { void this.compat?.onTabsChanged((this.tabManager?.tabs ?? []).map((t) => t.id)); };
+    this.tabManager.on('tabRemoved', () => { compatTabs(); this.syncAll(); });
+    this.tabManager.on('tabActivated', () => { this.search?.onPageLeaving(); compatTabs(); this.syncAll(); });
 
     // Use DI-provided NavigationController when available (wired to the engine,
     // history service and CSP guards); otherwise fall back to a local controller.
@@ -599,6 +608,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
       const ab = this.diAdBlocker ?? this.adBlocker;
       tb?.setEnabled(enabled);
       ab?.setEnabled(enabled);
+      this.compat?.setBlocking(enabled);
       this.statusBar?.setStatus(enabled ? 'Shield enabled' : 'Shield disabled');
     });
     this.toolbar.on('menuClick', () => this.showMainMenu());
@@ -682,6 +692,21 @@ class BrowserWindowPage implements IBrowserWindowPage {
       if (!this.config.hideChromeUI) this.pageContextMenu.attach();
       this.search?.enableSelection();
 
+      // Compatibility mode: only the Windows app has the Chromium view (never inside the Android shell).
+      const bridge = compatBridge();
+      if (bridge && !this.config.hideChromeUI) {
+        this.compat = new CompatController({
+          bridge,
+          area: () => this.contentArea,
+          activeTabId: () => this.tabManager?.activeTabId ?? null,
+          isIncognito: () => this.isIncognito(),
+          stopEngine: () => this.navigationBridge?.stop(),
+          engineBack: () => this.navigationBridge?.goBack(),
+          navigateEngine: (url) => { void this.navigate(url); },
+          onState: (tabId, state) => this.onCompatState(tabId, state),
+        });
+      }
+
       // Wheel, keys and a scrollbar for pages taller than the viewport (desktop only).
       this.pageScroll = new PageScrollController({
         area: areas.content,
@@ -745,6 +770,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
     this.navigationFetcher?.dispose();
     this.pipelineController?.off('navigationCommitted', this.onNavigationCommitted);
     this.search?.dispose();
+    this.compat?.dispose();
+    this.compat = null;
     this.search = null;
     this.pageContextMenu?.dispose();
     this.pageContextMenu = null;
@@ -1437,19 +1464,39 @@ class BrowserWindowPage implements IBrowserWindowPage {
   }
 
   reload(): void {
+    if (this.compat?.active) { this.compat.go('reload'); return; }
     this.navigationBridge?.reload();
   }
 
   goBack(): void {
+    if (this.compat?.active) { void this.compat.back(); return; }
     this.navigationBridge?.goBack();
   }
 
   goForward(): void {
+    if (this.compat?.active) { this.compat.go('forward'); return; }
     this.navigationBridge?.goForward();
   }
 
   stop(): void {
+    if (this.compat?.active) { this.compat.go('stop'); return; }
     this.navigationBridge?.stop();
+  }
+
+  /** A compatibility page's state: the tab, the address bar, history and the shield count follow it. */
+  private onCompatState(tabId: string, s: CompatState): void {
+    const tab = this.tabManager?.getTab(tabId);
+    if (!tab) return;
+    if (s.url) tab.setUrl(s.url);
+    if (s.title) tab.setTitle(s.title);
+    tab.setLoading(s.loading);
+    if (tabId === this.tabManager?.activeTabId && s.url) this.addressBar?.setValue(s.url);
+    this.tabBlocked.set(tabId, { ads: s.blocked.ads, trackers: s.blocked.trackers });
+    if (!s.loading && s.url && s.url !== this.lastCompatVisit && !this.isIncognito()) {
+      this.lastCompatVisit = s.url;
+      void this.historyService?.addVisit(s.url, s.title || s.url);
+    }
+    this.syncAll();
   }
 
   private syncToolbar(): void {
@@ -1482,6 +1529,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
   }
 
   private emitChromeState(): void {
+    // The status bar's "N blocked" is the active tab's count (it stayed at 0: nothing ever set it).
+    const blocked = this.tabBlocked.get(this.tabManager?.activeTabId ?? '');
+    if (this.statusBar && this.statusBar.state.blockedCount !== (blocked ? blocked.ads + blocked.trackers : 0)) {
+      this.statusBar.setBlockedCount(blocked ? blocked.ads + blocked.trackers : 0);
+      this.statusBarView?.update(this.statusBar.state);
+    }
     if (this.chromeStateHandlers.size === 0) return;
     const snapshot = this.getChromeState();
     for (const handler of this.chromeStateHandlers) {
@@ -1502,6 +1555,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
   recordBlocked(kind: 'ad' | 'tracker'): void {
     const id = this.tabManager?.activeTabId;
     if (!id) return;
+    // A compatibility page counts its own blocks (onCompatState); the engine's stopped load of it must not add to them.
+    if (this.compat?.active) return;
     const counts = this.tabBlocked.get(id) ?? { ads: 0, trackers: 0 };
     if (kind === 'ad') counts.ads++; else counts.trackers++;
     this.tabBlocked.set(id, counts);
@@ -1753,6 +1808,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
         { separator: true },
         { label: 'Find in page…', icon: '🔎', action: () => { this.search?.openFindBar(); } },
         { label: 'Copy page address', icon: '⧉', action: () => this.search?.copyText(url) },
+        // As on Android: moves this site in or out of compatibility mode (a Chromium view), remembered per site.
+        ...(this.compat && !this.isIncognito() ? [{
+          label: this.compat.active ? 'Compatibility mode: on' : 'Compatibility mode: off',
+          icon: this.compat.active ? '☑' : '☐',
+          action: () => { void this.compat?.toggle(url); },
+        }] : []),
       ] : []),
       { separator: true },
       { label: 'Settings', icon: '⚙', action: () => { void this.navigate('nova://settings'); } },

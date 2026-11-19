@@ -1,7 +1,8 @@
 'use strict'
 
-const { app, BrowserWindow, Menu, nativeImage, session, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, Menu, nativeImage, session, ipcMain, shell, WebContentsView } = require('electron')
 const { installDownloads } = require('./downloads.cjs')
+const { installCompat } = require('./compat-view.cjs')
 const path = require('path')
 const url = require('url')
 const fs = require('fs')
@@ -112,6 +113,7 @@ function installSecurityPolicies(win) {
   ].join('; ')
 
   const downloads = installDownloads({ app, ipcMain, shell, win })
+  installCompat({ app, ipcMain, session, WebContentsView, win, downloads })
   win.webContents.session.webRequest.onBeforeSendHeaders((details, callback) => {
     downloads.noteRequest(details)
     callback({ requestHeaders: details.requestHeaders })
