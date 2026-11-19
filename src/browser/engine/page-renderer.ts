@@ -648,13 +648,14 @@ class PageRenderer implements IPageRenderer, IDisposable {
       if (parent && parent.nodeType === 'element' && (parent as DomElement)._dirtyStyle) continue; // its subtree is marked already
       domTree.markStyleDirtyFrom?.(el);
     }
-    // When most of the page is dirty (CNN's scripts touch nearly all of it) the full pass is
-    // cheaper than restyling element by element: it still reuses the stylesheet and its rule index.
+    // Measured on a 4,004-element page: the full pass costs ~0.4 s whatever is dirty, while the
+    // incremental pass costs ~0.12 s at 1% dirty, ~1.1 s at 10% and 3.1-3.7 s at 30%. They cross
+    // near 3%, so anything above 5% takes the full pass (it still reuses the stylesheet and its rule index).
     const dirty = this.collectDirtyNodes(doc).length;
     let total = 0;
     const count = (nodes: readonly DomNode[]): void => { for (const n of nodes) if (n.nodeType === 'element') { total++; count((n as DomElement).children); } };
     count(doc.children);
-    if (total > 0 && dirty / total > 0.4) this.applyComputedStyles(this._lastRules);
+    if (total > 0 && dirty / total > 0.05) this.applyComputedStyles(this._lastRules);
     else this.recalcStylesIncremental();
   }
   private userCss = '';
@@ -1297,6 +1298,11 @@ class PageRenderer implements IPageRenderer, IDisposable {
    */
   getLayoutEngine(): ILayoutEngine {
     return this.deps.layoutEngine;
+  }
+
+  /** The document of the page the renderer holds (null until a document has been parsed). */
+  getDocument(): DomDocument | null {
+    return this.deps.domTree.getDocument() ?? null;
   }
 
   /**

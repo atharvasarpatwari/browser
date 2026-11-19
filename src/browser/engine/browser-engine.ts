@@ -52,9 +52,13 @@ import type {
   NavigationCommittedEvent,
 } from '../navigation/navigation-controller';
 import type { IRouter, RouteResult } from '../navigation/router';
-import { isEngineRendered }           from '../navigation/router';
+import { isEngineRendered, RouteType } from '../navigation/router';
 import type { ILayoutEngine }         from '../rendering/layout-engine';
-import type { DomElement }            from '../rendering/dom-tree';
+import type { DomElement, DomDocument } from '../rendering/dom-tree';
+import { DevTools }                    from '../devtools';
+import { renderDevToolsPage }          from '../devtools/devtools-page';
+import type { DOMNodeLike }            from '../networking/devtools';
+import { setPageConsoleSink }          from '../js/index';
 import type { IPageLoader, PageLoadResult } from './engine-types';
 
 // Re-export shared types (also imported by networking to avoid circular dep).
@@ -130,6 +134,8 @@ interface IPageRenderer {
   render(result: PageLoadResult, signal: AbortSignal): Promise<void>;
   /** The layout engine backing the most recently rendered page (null before any page / for the null renderer). */
   getLayoutEngine(): ILayoutEngine | null;
+  /** The document of the most recently rendered page (null before any page / for the null renderer). */
+  getDocument?(): DomDocument | null;
   /** Fires a UI event at a page element; false when a script cancelled it. */
   dispatchPageEvent?(el: DomElement, type: string): boolean;
   /** Redraw one element whose look changed outside layout (a form control's checked state). */
@@ -327,6 +333,9 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
   private loader:   IPageLoader   = new NullPageLoader();
   private renderer: IPageRenderer = new NullPageRenderer();
 
+  /** The engine's developer tools (Elements and Console are fed by this engine; the rest are not yet wired). */
+  readonly devtools: DevTools;
+
   private _session:         PageLoadSession | null = null;
   private sessionSeq        = 0;
   /** Responses to form POSTs by history entry id (the last 5), so back/forward never resubmit. */
@@ -345,6 +354,11 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     this._router       = router;
     this.config        = config;
     this.bus           = new EngineEventBus();
+
+    // DevTools: the Elements panel reads the current page's document; the Console panel gets
+    // every page console call. The renderer is plugged in later, so the root is looked up lazily.
+    this.devtools = new DevTools(() => (this.renderer.getDocument?.() ?? null) as unknown as DOMNodeLike | null);
+    setPageConsoleSink((level, args) => this.devtools.console[level](...args));
 
     // Defer navigation completion until the page pipeline finishes rendering,
     // so navigationCompleted reflects the real end of a load.
@@ -538,7 +552,10 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
 
     // ── Step 3: Fetch (web content, local files, and network protocols only) ──
     let raw: PageLoadResult | null = null;
-    if (isEngineRendered(routeResult.type)) {
+    if (routeResult.type === RouteType.InternalPage && routeResult.pageId === 'devtools') {
+      // nova://devtools: a snapshot of the engine's DevTools (Elements and Console), rendered like a page.
+      raw = this.devtoolsPage(session.entry.url);
+    } else if (isEngineRendered(routeResult.type)) {
       this.throwIfAborted(signal, session);
       const post = session.entry.postData;
       if (post) {
@@ -577,6 +594,8 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     const elapsedMs     = session.completedAt - session.startedAt;
     this.bus.emit({ kind: 'pageLoadReady', session, elapsedMs });
     this.log(`Page ready: ${session.entry.url} (${elapsedMs}ms)`);
+    // Always on (not only in debug): one line per load, so device timing can be read from logcat.
+    console.info(`[nova-timing] ready ${session.entry.url} ${elapsedMs}ms`);
   }
 
   // ── Private: helpers ───────────────────────────────────────────────────────
@@ -585,6 +604,12 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     if (signal.aborted) {
       throw new PageLoadError(session.id, 'Load was aborted.');
     }
+  }
+
+  /** The nova://devtools document: the current Elements tree and Console log, as HTML. */
+  private devtoolsPage(url: string): PageLoadResult {
+    const body = renderDevToolsPage({ tree: this.devtools.inspector.getTree(), console: this.devtools.console.getEntries() });
+    return { url, statusCode: 200, contentType: 'text/html', body, headers: new Map(), loadedAt: Date.now() };
   }
 
   private assertInitialized(): void {

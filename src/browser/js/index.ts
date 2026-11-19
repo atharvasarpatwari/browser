@@ -177,6 +177,16 @@ function createIntl(): JSObject {
   return intl;
 }
 
+/**
+ * Receives every page `console.log/info/warn/error` call (the engine's DevTools Console panel).
+ * One engine per app, so one module-level sink; null when nothing is listening.
+ */
+export type PageConsoleLevel = 'log' | 'info' | 'warn' | 'error';
+let pageConsoleSink: ((level: PageConsoleLevel, args: unknown[]) => void) | null = null;
+export function setPageConsoleSink(sink: ((level: PageConsoleLevel, args: unknown[]) => void) | null): void {
+  pageConsoleSink = sink;
+}
+
 export function createGlobalEnv(
   doc: DomDocument,
   domTree: IDomTree,
@@ -200,6 +210,7 @@ export function createGlobalEnv(
   consoleObj.properties.set('log', {
     value: createNativeFunction('log', (_this, args) => {
       logs.push(...args);
+      pageConsoleSink?.('log', args);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -207,6 +218,7 @@ export function createGlobalEnv(
   consoleObj.properties.set('error', {
     value: createNativeFunction('error', (_this, args) => {
       logs.push(...args);
+      pageConsoleSink?.('error', args);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -214,6 +226,7 @@ export function createGlobalEnv(
   consoleObj.properties.set('warn', {
     value: createNativeFunction('warn', (_this, args) => {
       logs.push(...args);
+      pageConsoleSink?.('warn', args);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -221,6 +234,7 @@ export function createGlobalEnv(
   consoleObj.properties.set('info', {
     value: createNativeFunction('info', (_this, args) => {
       logs.push(...args);
+      pageConsoleSink?.('info', args);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,

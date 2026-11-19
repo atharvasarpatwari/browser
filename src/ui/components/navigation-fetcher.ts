@@ -101,7 +101,8 @@ class NavigationFetcher implements INavigationFetcher {
    * so the engine's page bitmap (blank, or the previous page) must not replace them.
    */
   private rendersBitmap(session: PageLoadSession): boolean {
-    return !session.routeResult || isEngineRendered(session.routeResult.type);
+    // nova://devtools is the exception: the engine renders it (a snapshot of its DevTools, browser-engine.ts).
+    return !session.routeResult || isEngineRendered(session.routeResult.type) || session.routeResult.pageId === 'devtools';
   }
 
   private renderFromEngine(session: PageLoadSession, freshCanvas: boolean): void {

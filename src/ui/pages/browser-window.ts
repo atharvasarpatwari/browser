@@ -941,6 +941,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     // `nova://search?q=x` → `nova://search`: pages that take parameters read them from `url`.
     switch (page.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase()) {
       case 'about:blank':
+      case 'nova://devtools': // drawn by the engine (its DevTools snapshot), like a web page
         break;
 
       case 'about:newtab':

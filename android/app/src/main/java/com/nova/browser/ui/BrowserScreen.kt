@@ -133,6 +133,8 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
                             MenuEntry("Find in page", Icons.Filled.Search) { close(); viewModel.openFind() }
                             MenuEntry("Share page", Icons.Filled.Share) { close(); viewModel.shareUrl(pageTitle, pageUrl) }
                             MenuEntry("Copy link", Icons.Filled.ContentCopy) { close(); viewModel.copyToClipboard("URL", pageUrl) }
+                            // Nova's inspector: the page's element tree and console log (the engine's nova://devtools snapshot).
+                            if (!compatActive) MenuEntry("Developer tools", Icons.Filled.Code) { close(); viewModel.navigate("nova://devtools") }
                             // Sites Nova's engine can't run (Gmail…) open in the system WebView; this moves
                             // the current site in or out of that mode, and remembers the choice.
                             if (!viewModel.incognito.value && (compatActive || pageUrl.startsWith("http"))) {
