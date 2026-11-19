@@ -19,6 +19,8 @@ data class Tab(
     /** Ads and trackers Nova's engine blocked in this tab since it was opened (snapshot `blocked`). */
     val adsBlocked: Int = 0,
     val trackersBlocked: Int = 0,
+    /** The page is a bot check (Cloudflare's "Just a moment…") the engine can't run: compatibility mode passes it. */
+    val needsCompat: Boolean = false,
 )
 
 /** Ads and trackers blocked in one tab: the engine's and compatibility mode's together. */

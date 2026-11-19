@@ -64,7 +64,7 @@ import { NewTabPage } from './new-tab-page';
 import { ResearchPage } from './research-page';
 import { SearchIntegration } from './search-integration';
 import { nativeDownloads } from '../../browser/downloads/native-downloads';
-import { CompatController, compatBridge } from '../components/compat-controller';
+import { CompatController, compatBridge, isBotChallenge } from '../components/compat-controller';
 import type { CompatState } from '../components/compat-controller';
 import { SEARCH_SETTINGS, archiveEnabledByDefault } from '../components/search-subsystem';
 
@@ -124,6 +124,8 @@ interface ChromeStateSnapshot {
     readonly error: { readonly code: string; readonly description: string; readonly url: string } | null;
     /** Ads and trackers the blockers stopped in this tab since it was opened. */
     readonly blocked: { readonly ads: number; readonly trackers: number };
+    /** The page is a bot check only a full browser engine passes: open it in compatibility mode (Android). */
+    readonly needsCompat: boolean;
   }>;
   readonly activeTabId: string | null;
   readonly addressValue: string;
@@ -278,6 +280,19 @@ class BrowserWindowPage implements IBrowserWindowPage {
   private blockedPushTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Engine-bus handlers (unregistered on re-set so a long-lived page leaks no subscriptions). */
+  /** Tabs whose page is a bot check only a full browser engine can pass: the Android shell opens them in compatibility mode. */
+  private readonly challengedTabs = new Set<string>();
+
+  private readonly engineFetchedHandler = (event: EngineEvent): void => {
+    if (event.kind !== 'pageLoadFetched') return;
+    const id = this.tabManager?.activeTabId;
+    if (!id) return;
+    if (!isBotChallenge(event.raw.headers)) { this.challengedTabs.delete(id); return; }
+    this.challengedTabs.add(id);
+    if (!this.isIncognito()) void this.compat?.open(event.session.entry.url); // the Windows app's own view
+    this.emitChromeState();
+  };
+
   private readonly engineLoadErrorHandler = (event: EngineEvent): void => {
     if (event.kind !== 'pageLoadError') return;
     this.search?.onContentReplaced();
@@ -1577,7 +1592,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
       loading: t.loading,
       error: this.tabErrors.get(t.id) ?? null,
       blocked: { ...(this.tabBlocked.get(t.id) ?? { ads: 0, trackers: 0 }) },
+      needsCompat: this.challengedTabs.has(t.id),
     }));
+    for (const id of [...this.challengedTabs]) if (!currentTabs.some((t) => t.id === id)) this.challengedTabs.delete(id); // closed tabs
     if (this.tabBlocked.size > 0) {
       const open = new Set(currentTabs.map((t) => t.id));
       for (const id of [...this.tabBlocked.keys()]) if (!open.has(id)) this.tabBlocked.delete(id); // closed tabs
@@ -2175,11 +2192,13 @@ class BrowserWindowPage implements IBrowserWindowPage {
     // Unsubscribe previous engine (a long-lived page may be re-wired). Optional
     // chaining keeps the call robust to hit-test-only fakes in tests.
     this.browserEngine?.off?.('pageLoadError', this.engineLoadErrorHandler);
+    this.browserEngine?.off?.('pageLoadFetched', this.engineFetchedHandler);
     this.browserEngine?.off?.('pageLoadStarted', this.engineLoadStartedHandler);
     this.browserEngine?.off?.('pageLoadReady', this.enginePageHandler);
     this.browserEngine?.off?.('pageRepainted', this.enginePageHandler);
     this.browserEngine = engine;
     engine.on?.('pageLoadError', this.engineLoadErrorHandler);
+    engine.on?.('pageLoadFetched', this.engineFetchedHandler);
     engine.on?.('pageLoadStarted', this.engineLoadStartedHandler);
     engine.on?.('pageLoadReady', this.enginePageHandler);
     engine.on?.('pageRepainted', this.enginePageHandler);

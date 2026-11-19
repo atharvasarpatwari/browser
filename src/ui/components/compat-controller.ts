@@ -31,6 +31,16 @@ interface CompatBridge {
   onLeave(handler: (url: string) => void): () => void;
 }
 
+/**
+ * A bot-check page (Cloudflare's "Just a moment…", marked `cf-mitigated: challenge`): it needs a full browser engine to
+ * run, so the site goes to compatibility mode, where the challenge runs as in any browser. Stack Overflow showed a
+ * blank page because of it.
+ */
+function isBotChallenge(headers: ReadonlyMap<string, string>): boolean {
+  for (const [name, value] of headers) if (name.toLowerCase() === 'cf-mitigated' && /challenge/i.test(value)) return true;
+  return false;
+}
+
 /** The Windows app's compatibility view, or null (Android, the web build, tests). */
 function compatBridge(): CompatBridge | null {
   return (globalThis as { nova?: { compat?: CompatBridge } }).nova?.compat ?? null;
@@ -162,5 +172,5 @@ class CompatController {
   }
 }
 
-export { CompatController, compatBridge };
+export { CompatController, compatBridge, isBotChallenge };
 export type { CompatBridge, CompatState, CompatControllerDeps };

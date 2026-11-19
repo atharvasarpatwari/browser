@@ -1086,8 +1086,21 @@ describe('BrowserWindowPage — search wiring', () => {
       const ready = (type: RouteType, url: string) => {
         for (const h of handlers.pageLoadReady ?? []) h({ kind: 'pageLoadReady', elapsedMs: 1, session: { entry: { url }, routeResult: { type, pageId: 'p', title: 't' } } });
       };
-      return { ready };
+      const fetched = (url: string, headers: Record<string, string>) => {
+        for (const h of handlers.pageLoadFetched ?? []) h({ kind: 'pageLoadFetched', session: { entry: { url } }, raw: { url, statusCode: 403, contentType: 'text/html', body: '', headers: new Map(Object.entries(headers)), loadedAt: 0 } });
+      };
+      return { ready, fetched };
     };
+
+    it('marks a tab whose page is a Cloudflare bot check, for compatibility mode (Stack Overflow was blank)', async () => {
+      const { fetched } = withEngine();
+      const tabState = () => page.getChromeState().tabs.find((t) => t.active)!;
+      expect(tabState().needsCompat).toBe(false);
+      fetched('https://stackoverflow.com/questions', { 'Cf-Mitigated': 'challenge', Server: 'cloudflare' });
+      expect(tabState().needsCompat).toBe(true);
+      fetched('https://example.com/', { 'content-type': 'text/html' }); // the next page is ordinary
+      expect(tabState().needsCompat).toBe(false);
+    });
 
     it('keeps the start screen when a tab commits its initial about:blank', async () => {
       await settle();

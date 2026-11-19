@@ -406,6 +406,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 error = parsePageError(t),
                 adsBlocked = t.optJSONObject("blocked")?.optInt("ads", 0) ?: 0,
                 trackersBlocked = t.optJSONObject("blocked")?.optInt("trackers", 0) ?: 0,
+                needsCompat = t.optBoolean("needsCompat", false),
             )
         }
         tabs.clear()
@@ -438,7 +439,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         // Gmail) switches over. The engine only stops loading the page it can't run: stepping it
         // back here moved the tab to another tab's page, because the engine keeps one back/forward
         // history for the whole window (an outside Gmail link opened as "www.gmai").
-        if (active != null && !incognito.value && !compatActive && needsCompat(active.url) && (active.id to active.url) !in leftCompat) {
+        if (active != null && !incognito.value && !compatActive && (needsCompat(active.url) || active.needsCompat) && (active.id to active.url) !in leftCompat) {
             openCompat(active.url)
             callEngine("window.novaNative && window.novaNative.stop();")
         }
@@ -612,7 +613,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             // past it in this tab's own history (per tab since 1.90), or to the new-tab page when the
             // tab was opened straight onto Gmail.
             val tab = activeTab
-            if (tab != null && needsCompat(tab.url)) {
+            if (tab != null && (needsCompat(tab.url) || tab.needsCompat)) {
                 leftCompat.add(tab.id to tab.url)
                 if (canGoBack.value) callEngine("window.novaNative && window.novaNative.back();")
                 else callEngine("window.novaNative && window.novaNative.navigate(${jsString(homeUrl.value)});")

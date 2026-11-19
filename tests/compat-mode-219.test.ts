@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
-import { CompatController } from '../src/ui/components/compat-controller';
+import { CompatController, isBotChallenge } from '../src/ui/components/compat-controller';
 import type { CompatBridge, CompatState } from '../src/ui/components/compat-controller';
 
 const sites = createRequire(import.meta.url)('../electron/compat-sites.cjs') as {
@@ -41,6 +41,15 @@ describe('compat-sites.cjs (Android CompatSites / AdHosts)', () => {
     expect(sites.classify('https://www.google-analytics.com/g/collect')).toBe('tracker');
     expect(sites.classify('https://www.facebook.com/tr?id=1')).toBe('tracker');
     expect(sites.classify('https://www.youtube.com/watch?v=x')).toBeNull();
+  });
+});
+
+describe('isBotChallenge', () => {
+  it('spots Cloudflare challenge responses by their cf-mitigated header, in any case', () => {
+    expect(isBotChallenge(new Map([['Cf-Mitigated', 'challenge']]))).toBe(true);
+    expect(isBotChallenge(new Map([['cf-mitigated', 'Challenge']]))).toBe(true);
+    expect(isBotChallenge(new Map([['server', 'cloudflare'], ['cf-ray', 'x']]))).toBe(false);
+    expect(isBotChallenge(new Map())).toBe(false);
   });
 });
 
