@@ -437,7 +437,7 @@ class ResearchPage implements IResearchPage {
         closeList();
         const num = line.match(/^\s*\d+\.\s+(.*)/);
         if (num) {
-          out.push(`<p style="margin:8px 0;">${num[1]}</p>`);
+          out.push(`<p style="margin:8px 0;">${this.inlineMarkdown(num[1])}</p>`);
         }
         continue;
       }
