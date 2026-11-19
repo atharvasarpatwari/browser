@@ -61,6 +61,24 @@ Whole-window capture (main process capturePage): the view covers exactly the con
 the status bar), the same centred column engine pages use.
 ```
 
+## Installer 2.16.2 (phases 1 and 2)
+`package.json` 2.16.1 → **2.16.2** (desktop-only patch; Android stays 2.16).
+```
+npx vite build                                                                  -> exit 0
+npx electron-builder --win --dir -c.directories.output=%TEMP%\nova-win-2162     -> win-unpacked\Nova Browser.exe (electron 41.7.1)
+  (a first attempt exited 1 before writing any output; the re-run succeeded unchanged)
+npx electron-builder --win nsis --prepackaged <win-unpacked> -c.directories.output=%TEMP%\nova-win-2162
+                                                                                -> Nova Browser Setup 2.16.2.exe, 97,892,675 bytes
+SHA-256 272fa361ee4f36deb1d6dc91316ffd699b9fb7915da90ccc2e4f4128d3774d49
+Get-AuthenticodeSignature -> NotSigned (SmartScreen will warn); ProductVersion 2.16.2.0
+Packaged app, fresh profile, local page (Playwright, executablePath = win-unpacked\Nova Browser.exe):
+  {"home":true,
+   "menu":"＋ New tab 🕶 New incognito tab ★ Bookmarks 🕘 History ⬇ Downloads 🔎 Find in page… ⧉ Copy page address ☐ Compatibility mode: off ⚙ Settings",
+   "compat":"http://127.0.0.1:<port>/",   (the view opened at the page's address after the ☰ switch)
+   "download":1000}                        (file.bin saved, 1,000 bytes, into NOVA_DOWNLOAD_DIR)
+```
+Copied to the worktree root. Not installed on this machine. Also contains the earlier uncommitted engine changes in this worktree (see the 2.16.1 note in `2026-11-18-nova-windows-phase-1-indexing-default-backfill.md`).
+
 ## Not done (recorded)
 - Real Gmail / YouTube / Google sign-in were not opened in this session (the scenario uses a local page through the ☰ switch); the default list and rules are unit-tested.
 - Find in page (Ctrl+F) on a compatibility page searches the engine's page, not the view. Zoom does not apply to the view.
