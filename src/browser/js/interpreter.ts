@@ -737,7 +737,7 @@ export class Interpreter {
     env.declare(stmt.id.name, fn, 'var');
   }
 
-  private execClassDecl(stmt: AST.ClassDeclaration, env: Environment): void {
+  private execClassDecl(stmt: AST.ClassDeclaration | AST.ClassExpression, env: Environment): JSObject {
     const className = stmt.id?.name ?? '';
     const classProto = createObject(null);
 
@@ -838,6 +838,7 @@ export class Interpreter {
     env.declare(className, classObj, 'var');
     // Static fields run once, with `this` = the class, after the class exists (`static x = A.y`).
     this.initFields({ __fields: staticFields, __fieldEnv: classEnv } as unknown as JSValue, classObj);
+    return classObj;
   }
 
   /** Initialize a class's instance fields on `instance` (`this` inside initializers is the instance). */
@@ -1404,6 +1405,8 @@ export class Interpreter {
       case 'ObjectExpression': return this.evalObject(expr, env);
       case '__NovaValue' as AST.Expression['type']: return (expr as unknown as { value: JSValue }).value;
       case 'FunctionExpression': return this.evalFunctionExpr(expr, env);
+      // A named class expression's name is visible only inside the class: its own scope.
+      case 'ClassExpression': return this.execClassDecl(expr, new Environment(env));
       case 'ArrowFunctionExpression': return this.evalArrowFunction(expr, env);
       case 'SequenceExpression': return this.evalSequence(expr, env);
       case 'TemplateLiteral': return this.evalTemplateLiteral(expr, env);

@@ -188,6 +188,11 @@ export class Parser {
       case TokenType.Function:
         return this.parseFunctionExpression();
 
+      // `(g.TextEncoder = class { … })`, `x ? class {} : …`: a class in expression position fell to
+      // the default branch, became `null` and left the class body behind as a syntax error.
+      case TokenType.Class:
+        return { ...this.parseClassDeclaration(), type: 'ClassExpression' };
+
       // `async function` in expression position (`(async function(){ … })()`): it failed to parse.
       case TokenType.Async:
         if (this.peek(1).type === TokenType.Function) return this.parseFunctionExpression();

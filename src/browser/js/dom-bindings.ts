@@ -199,6 +199,40 @@ function topAncestor(el: DomElement): DomElement {
 /** The current document's URL, for resolving `a.href`, `img.src` … (set by createDocumentBinding). */
 let documentUrl: () => string = () => '';
 
+/**
+ * The <script> element whose code is running (document.currentScript), set by the page renderer around each run; null
+ * otherwise. It did not exist, so bundlers that find their own file through it failed: Turbopack (DuckDuckGo) threw
+ * "chunk path empty but not in a worker" in every chunk and re-inserted them in a loop.
+ */
+let currentScriptEl: DomElement | null = null;
+export function setCurrentScript(el: DomElement | null): void { currentScriptEl = el; }
+
+/** Where each script's document.write output ends, so a second write follows the first. */
+const writeTail = new WeakMap<DomElement, DomNode>();
+
+/**
+ * document.write while the page runs its scripts: the markup goes where the parser is, right after
+ * the running script (or at the end of <body>). It re-parsed the whole page and rebuilt the DOM,
+ * which dropped every change scripts had made and made every <script> new, so all of them ran
+ * again: DuckDuckGo's Intl loader writes a <script> and the page's scripts ran 11 times over.
+ * ponytail: each call is parsed as a whole fragment; a tag split across two writes is not joined.
+ */
+export function insertWrittenHtml(html: string, domTree: IDomTree, doc: DomDocument): void {
+  const nodes = parseHtmlFragment(html, domTree);
+  const script = currentScriptEl;
+  const parent = script?.parent?.nodeType === 'element' ? (script.parent as DomElement) : doc.bodyElement;
+  if (!parent || nodes.length === 0) return;
+  let ref: DomNode | null = null;
+  if (script && script.parent === parent) {
+    let after = writeTail.get(script);
+    if (after?.parent !== parent) after = script;
+    const kids = parent.children;
+    ref = kids[kids.indexOf(after) + 1] ?? null;
+    writeTail.set(script, nodes[nodes.length - 1]);
+  }
+  for (const n of nodes) domTree.insertBefore(parent, n, ref);
+}
+
 /** The page viewport, for the root element's clientWidth / clientHeight (set by createGlobalEnv). */
 let rootViewport: () => { width: number; height: number } = () => ({ width: 0, height: 0 });
 export function setRootViewport(viewport: () => { width: number; height: number }): void { rootViewport = viewport; }
@@ -379,6 +413,10 @@ export function createDocumentBinding(
   live('images', 'img');
   live('links', 'a[href], area[href]');
   live('scripts', 'script');
+  docObj.properties.set('currentScript', {
+    value: undefined, enumerable: true, configurable: true, writable: false,
+    getter: createNativeFunction('get currentScript', () => (currentScriptEl ? wrapElement(currentScriptEl, domTree) : null)),
+  });
 
   // readyState
   docObj.properties.set('readyState', {
@@ -469,7 +507,10 @@ const elementCache = new WeakMap<DomElement, JSObject>();
 // Wrappers link to them so `x instanceof HTMLElement` works and `Element.prototype.foo = …`
 // polyfills reach every element (the interfaces did not exist: instanceof threw).
 const INTERFACE_PARENT: Record<string, string | null> = {
-  EventTarget: null, Node: 'EventTarget', Element: 'Node', HTMLElement: 'Element', Text: 'Node', Document: 'Node',
+  EventTarget: null, Node: 'EventTarget', Element: 'Node', HTMLElement: 'Element', Document: 'Node',
+  // DuckDuckGo's polyfills patch `[Element, CharacterData, DocumentType].prototype` and
+  // `DocumentFragment.prototype`; with these undefined the whole polyfill script threw.
+  CharacterData: 'Node', Text: 'CharacterData', Comment: 'CharacterData', DocumentType: 'Node', DocumentFragment: 'Node',
   HTMLMediaElement: 'HTMLElement', HTMLVideoElement: 'HTMLMediaElement', HTMLAudioElement: 'HTMLMediaElement',
 };
 const TAG_INTERFACE: Record<string, string> = {
@@ -481,6 +522,7 @@ const TAG_INTERFACE: Record<string, string> = {
   canvas: 'HTMLCanvasElement', video: 'HTMLVideoElement', audio: 'HTMLAudioElement', body: 'HTMLBodyElement', html: 'HTMLHtmlElement',
   head: 'HTMLHeadElement', template: 'HTMLTemplateElement', h1: 'HTMLHeadingElement', h2: 'HTMLHeadingElement', h3: 'HTMLHeadingElement',
   h4: 'HTMLHeadingElement', h5: 'HTMLHeadingElement', h6: 'HTMLHeadingElement', br: 'HTMLBRElement', hr: 'HTMLHRElement', svg: 'SVGElement',
+  '#document-fragment': 'DocumentFragment',
 };
 export const DOM_INTERFACE_NAMES = [...new Set([...Object.keys(INTERFACE_PARENT), ...Object.values(TAG_INTERFACE)])];
 const interfaceProtos = new Map<string, JSObject>();
@@ -792,6 +834,12 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
       domTree.setTextContent(el, val);
     }),
   });
+  // `script.text = '…'` (how loaders fill a script they insert) only set a plain property, so the
+  // inserted script was empty and never ran. HTMLScriptElement.text is its text content.
+  if (el.tagName.toLowerCase() === 'script') {
+    const tc = obj.properties.get('textContent')!;
+    obj.properties.set('text', { ...tc, value: undefined });
+  }
 
 
   // getAttribute
@@ -2360,11 +2408,17 @@ function getTextContent(el: DomElement): string {
 // innerHTML round trip re-parsed into two line breaks.
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 
+// HTML §13.3: text inside these is written as is. A <script>'s innerHTML came back with `&&` as
+// `&amp;&amp;`, so Bing's deferred code (read from <script type="text/rms"> and run) did not parse.
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext', 'noscript']);
+
 function getInnerHTML(el: DomElement): string {
   let html = '';
+  const raw = RAW_TEXT_TAGS.has(el.tagName.toLowerCase());
   for (const child of el.children) {
     if (child.nodeType === 'text') {
-      html += escapeHTML((child as DomNode & { text?: string }).text ?? '');
+      const text = (child as DomNode & { text?: string }).text ?? '';
+      html += raw ? text : escapeHTML(text);
     } else if (child.nodeType === 'element') {
       html += outerHTMLOf(child as DomElement);
     }

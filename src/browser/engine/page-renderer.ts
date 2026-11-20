@@ -68,7 +68,7 @@ import { ImageDecoder } from '../image/decoder';
 import { loadCssImages, decodeDataUrl, type CssImage, type CssImageFetch } from '../rendering/css-images';
 import type { LayerCompositor } from '../rendering/compositing/layer-compositor';
 import { CssAnimationAnimator } from '../rendering/css-animations';
-import { setAnimationRuntime, dispatchAnimationEventToElement, dispatchDomEvent } from '../js/dom-bindings';
+import { setAnimationRuntime, dispatchAnimationEventToElement, dispatchDomEvent, setCurrentScript } from '../js/dom-bindings';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTRUCTOR PARAMETERS
@@ -723,8 +723,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
     const ctx = this.insertedScripts;
     if (!ctx || ctx.loop !== this.pageEventLoop || this.disposed) return;
     const { domTree, htmlParser } = this.deps;
-    const run = (source: string, what: string): void => {
-      const result = ctx.loop.runWithInterpreter(() => runJS(source, { document: ctx.doc, domTree, eventLoop: ctx.loop, globalEnv: ctx.env, htmlParser }));
+    const run = (source: string, what: string, el: DomElement): void => {
+      setCurrentScript(el);
+      let result: ReturnType<typeof runJS>;
+      try { result = ctx.loop.runWithInterpreter(() => runJS(source, { document: ctx.doc, domTree, eventLoop: ctx.loop, globalEnv: ctx.env, htmlParser })); } finally { setCurrentScript(null); }
       if (result.error) console.error(`[ScriptEngine] Error executing ${what}: ${result.error.message}`);
     };
     for (const el of domTree.getElementsByTagName('script')) {
@@ -736,7 +738,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       if (src === undefined) {
         let source = '';
         for (const child of el.children) if (child.nodeType === 'text') source += (child as unknown as { text: string }).text;
-        if (source.trim()) run(source, 'inserted inline script');
+        if (source.trim()) run(source, 'inserted inline script', el);
         continue;
       }
       const url = ctx.allowed(src);
@@ -745,7 +747,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       this.deps.resourceLoader.loadScript(url).then((source) => {
         if (ctx.loop !== this.pageEventLoop || this.disposed) return;
         if (!source) { fire('error'); return; }
-        run(source, `inserted script ${url}`);
+        run(source, `inserted script ${url}`, el);
         fire('load');
         this.requestReflow();
       }, () => fire('error'));
@@ -859,7 +861,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       if (change.type === 'attributes' && change.attributeName === 'src') this.loadOffPageImage(change.target as DomElement, baseUrl, eventLoop);
     }) ?? null;
 
-    type Entry = { source: string; inline: boolean; nonce?: string; url?: string };
+    type Entry = { source: string; inline: boolean; nonce?: string; url?: string; el: DomElement };
     const blockingScripts: Entry[] = [];
     const deferScripts: Entry[] = [];
     const asyncScripts: Entry[] = [];
@@ -933,7 +935,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
             }
           }
 
-          const entry: Entry = { source, inline: false, url: fullUrl };
+          const entry: Entry = { source, inline: false, url: fullUrl, el: script };
           if (isAsync) {
             asyncScripts.push(entry);
           } else if (isDefer) {
@@ -959,7 +961,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
         if (source === '') continue;
 
         // Inline scripts without defer/async are blocking by default
-        blockingScripts.push({ source, inline: true, nonce: script.attributes.get('nonce') ?? undefined });
+        blockingScripts.push({ source, inline: true, nonce: script.attributes.get('nonce') ?? undefined, el: script });
       }
     }
 
@@ -977,7 +979,9 @@ class PageRenderer implements IPageRenderer, IDisposable {
         }
       }
       const started = Date.now();
-      const result = runJS(entry.source, { document: doc, domTree, eventLoop, globalEnv: env, htmlParser: this.deps.htmlParser });
+      setCurrentScript(entry.el);
+      let result: ReturnType<typeof runJS>;
+      try { result = runJS(entry.source, { document: doc, domTree, eventLoop, globalEnv: env, htmlParser: this.deps.htmlParser }); } finally { setCurrentScript(null); }
       const took = Date.now() - started;
       if (took > 500) console.warn(`[ScriptEngine] Slow ${kind} script: ${took} ms, ${entry.source.length} chars, ${entry.url ?? 'inline'}`);
       if (result.error) {

@@ -4,7 +4,7 @@ import type { INavigationController } from '../navigation/navigation-controller'
 import { Lexer } from './lexer';
 import { Parser } from './parser';
 import { Interpreter, stringMethods, functionMethod, jsToPlain, plainToJS } from './interpreter';
-import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport } from './dom-bindings';
+import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, insertWrittenHtml } from './dom-bindings';
 import { getPreferredColorScheme, getPrimaryPointer } from '../rendering/color-scheme';
 import { parseColor, isParsableColor } from '../rendering/rasterizer';
 import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
@@ -2166,9 +2166,11 @@ export function createGlobalEnv(
 
   // document.write() / document.open() — requires an HtmlParser
   if (htmlParser) {
+    let opened = false; // document.open() was called: write() builds a new document
     docBinding.properties.set('write', {
       value: createNativeFunction('write', (_this, args) => {
-        const str = toString(args[0]);
+        const str = args.map((a) => toString(a)).join('');
+        if (!opened) { insertWrittenHtml(str, domTree, doc); return undefined; }
         htmlParser.write(str);
         const updatedDoc = htmlParser.getCurrentDocument() as HtmlDocument;
         const newDoc = domTree.buildFromHtml(updatedDoc);
@@ -2186,6 +2188,7 @@ export function createGlobalEnv(
     });
     docBinding.properties.set('open', {
       value: createNativeFunction('open', () => {
+        opened = true;
         htmlParser.open();
         const newDoc = domTree.buildFromHtml(htmlParser.getCurrentDocument() as HtmlDocument);
         docBinding.properties.set('body', { value: null, writable: true, enumerable: true, configurable: true });

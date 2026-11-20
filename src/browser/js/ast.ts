@@ -39,7 +39,8 @@ export type Expression =
   | PropertyDefinition
   | SuperExpression
   | AwaitExpression
-  | YieldExpression;
+  | YieldExpression
+  | ClassExpression;
 
 export interface Identifier {
   type: 'Identifier';
@@ -465,6 +466,10 @@ export interface ClassDeclaration {
   superClass: Expression | null;
   body: ClassBody;
   loc?: SourceLocation;
+}
+
+export interface ClassExpression extends Omit<ClassDeclaration, 'type'> {
+  type: 'ClassExpression';
 }
 
 export interface ClassBody {
