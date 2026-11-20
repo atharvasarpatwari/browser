@@ -1,5 +1,5 @@
 import type { SearchHit, SearchOptions } from './bm25-index';
-import { canonicalUrl } from '../omnibox/omnibox';
+import { canonicalUrl, samePageKey } from '../omnibox/omnibox';
 
 /**
  * Nova's own search results: what the personal archive (BM25 over the full text of pages you have visited), your bookmarks and
@@ -69,8 +69,10 @@ function mergeResults(hits: readonly SearchHit[], saved: SavedMatches | null, ta
   const out: NovaResult[] = [];
   const add = (r: NovaResult): void => {
     const key = canonicalUrl(r.url);
-    if (seen.has(key)) return;
+    const page = samePageKey(r.url, r.title); // one page under several query strings shows once (Bing's ?redig=)
+    if (seen.has(key) || (page && seen.has(page))) return;
     seen.add(key);
+    if (page) seen.add(page);
     out.push(r);
   };
   const bookmarks = saved?.bookmarks ?? [];
