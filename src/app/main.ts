@@ -947,12 +947,22 @@ class ApplicationBootstrap {
     });
     engine.setPageRenderer(pageRenderer);
 
-    // Android: lay pages out at the phone's size and density (see PageRenderer.setViewport);
-    // desktop keeps the 1920-wide layout scaled into the window.
-    if (isNativeHostPresent()) {
-      const fitViewport = (): void => pageRenderer.setViewport(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+    // Pages are laid out at the size and density they are shown at: the Android WebView, or the desktop content area.
+    // Desktop laid out at a fixed 1920×1080 and scaled that into the window (object-fit: contain), so a window shorter
+    // than 16:9 got white bands at the sides and text ~35% too small (Windows, bing.com in 1266×559: 993 px wide).
+    {
+      const area = isNativeHostPresent() ? null : document.querySelector<HTMLElement>('.content-area');
+      const fitViewport = (): void => {
+        const w = area ? area.clientWidth : window.innerWidth;
+        const h = area ? area.clientHeight : window.innerHeight;
+        if (w > 0 && h > 0) pageRenderer.setViewport(w, h, window.devicePixelRatio || 1);
+      };
       fitViewport();
-      window.addEventListener('resize', fitViewport);
+      // A resize relays the page out: once the window stops changing size, not on every step of a drag.
+      let settle: ReturnType<typeof setTimeout> | undefined;
+      const refit = (): void => { clearTimeout(settle); settle = setTimeout(fitViewport, 150); };
+      window.addEventListener('resize', refit); // also a move to a screen with another density
+      if (area && typeof ResizeObserver !== 'undefined') new ResizeObserver(refit).observe(area); // devtools, sidebar
     }
     page.setPageDocumentProvider(() => domTree.getDocument());
     // Desktop: an address the app was started with, or that a second launch handed over, opens in a tab.

@@ -1,6 +1,6 @@
 'use strict'
 
-const { app, BrowserWindow, Menu, nativeImage, session, ipcMain, shell, WebContentsView } = require('electron')
+const { app, BrowserWindow, Menu, nativeImage, nativeTheme, session, ipcMain, shell, WebContentsView } = require('electron')
 const { installDownloads } = require('./downloads.cjs')
 const { installCompat } = require('./compat-view.cjs')
 const path = require('path')
@@ -188,12 +188,25 @@ const WATCHDOG_INTERVAL_MS = 5000
 const PROBE_TIMEOUT_MS = 2000
 const UNRESPONSIVE_ESCALATION_MS = 15000
 
+/**
+ * Windows: the system's own minimize / maximize / close (with snap layouts) drawn over the right end of the tab row,
+ * as in Edge and Chrome, instead of a full title bar above an in-page one with macOS-style dots. Colours follow the
+ * tab row (`--bg-chrome`, `--tx-primary` in styles.css), which follows the system light/dark setting; height is
+ * `--h-tabbar`.
+ */
+function windowControlsOverlay() {
+  return nativeTheme.shouldUseDarkColors
+    ? { color: '#0a0d17', symbolColor: '#ebebeb', height: 38 }
+    : { color: '#ffffff', symbolColor: '#1f1f1f', height: 38 }
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 800,
     minHeight: 600,
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: windowControlsOverlay() } : {}),
     title: APP_TITLE,
     icon: resolveIcon(),
     backgroundColor: '#1e1e1e',
@@ -217,6 +230,12 @@ function createWindow() {
   })
 
   installSecurityPolicies(win)
+
+  if (process.platform === 'win32') {
+    const recolor = () => { if (!win.isDestroyed()) win.setTitleBarOverlay(windowControlsOverlay()) }
+    nativeTheme.on('updated', recolor)
+    win.on('closed', () => nativeTheme.off('updated', recolor))
+  }
 
   if (DEV_SERVER_URL) {
     win.loadURL(DEV_SERVER_URL)

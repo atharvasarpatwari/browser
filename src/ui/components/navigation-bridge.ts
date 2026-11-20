@@ -40,6 +40,7 @@ import type { IAddressBar, AddressBarEventUnion } from './address-bar/address-ba
 import type { IToolbar, ToolbarEventUnion } from './toolbar/toolbar';
 import type { IStatusBar } from './status-bar/status-bar';
 import type { ISearchEngineManager } from '../../browser/omnibox/search-engine';
+import { internalPageTitle } from '../../browser/omnibox/omnibox';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -662,6 +663,9 @@ class NavigationBridge implements INavigationBridge {
    * the order of the navigate() result and the completion event doesn't matter.
    */
   private _titleFor(entry: { url: string; title: string; parsedUrl?: { hostname?: string } }): string {
+    // Nova's own pages have no <title>, and the host-name fallback named them "search" and "about:blank".
+    const internal = internalPageTitle(entry.url);
+    if (internal) return internal;
     const current = this.nav.getCurrentEntry?.();
     const title = current && current.url === entry.url ? current.title : entry.title;
     return title || entry.parsedUrl?.hostname || entry.url;

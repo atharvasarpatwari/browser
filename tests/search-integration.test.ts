@@ -954,7 +954,9 @@ describe('BrowserWindowPage — search wiring', () => {
     await settle();
     expect(heading()).toBe('Nova Search');
     expect(searchBox()!.value).toBe('hello world');
-    expect(box.value).toContain('nova://search?q=hello');
+    // The address bar shows the search words, as browsers do; the page address stays nova://search?q=… underneath.
+    expect(box.value).toBe('hello world');
+    expect(container.querySelector('.nova-tab.active')?.textContent).toContain('hello world - Nova Search');
   });
 
   it('typing a built-in address renders that page (the address bar used to bypass page rendering)', async () => {

@@ -345,6 +345,14 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
   /** Bound reference kept so we can unsubscribe in shutdown(). */
   private readonly navCommittedHandler: (e: NavigationEvent) => void;
 
+  /**
+   * A stopped navigation ends its page load, whoever stopped it. The toolbar's Stop and compatibility mode stop the
+   * controller directly (only `stop()` here aborted the load), so the page went on loading, running its scripts and
+   * drawing: under Windows' compatibility view Nova's engine rendered all of YouTube, its script text on show.
+   * A new navigation stops the previous one before it commits, so this only ever ends the load being replaced.
+   */
+  private readonly navStoppedHandler = (): void => { this._session?.abortController.abort(); };
+
   constructor(
     navController: INavigationController,
     router: IRouter,
@@ -377,6 +385,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
   async initialize(): Promise<void> {
     if (this._initialized) return;
     this.navController.on('navigationCommitted', this.navCommittedHandler);
+    this.navController.on('navigationStopped', this.navStoppedHandler);
     this._initialized = true;
     this.log('Initialized');
   }
@@ -390,6 +399,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     }
 
     this.navController.off('navigationCommitted', this.navCommittedHandler);
+    this.navController.off('navigationStopped', this.navStoppedHandler);
     this._router.disconnectController(this.navController);
     this.bus.dispose();
     this._initialized = false;

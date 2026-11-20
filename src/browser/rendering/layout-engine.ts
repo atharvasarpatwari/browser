@@ -197,6 +197,9 @@ function inFixedBox(el: DomElement): boolean {
 /** A CSS math function in a value. */
 const MATH_FN = /(?:^|[^a-z-])(calc|min|max|clamp)\(/i;
 
+/** Width keywords that size a box to its content (CSS Sizing 3 §2.1). */
+const INTRINSIC_WIDTH = /^(fit-content|max-content|min-content)$|^fit-content\(/;
+
 /**
  * Transform functions that change nothing: `rotate(0)`, `skewX(0deg)`, `scaleX(1)`, `scale(1, 1)`. Tailwind v3
  * writes every `translate-*` class as `translate(x,y) rotate(0) skewX(0) skewY(0) scaleX(1) scaleY(1)`, which
@@ -534,7 +537,7 @@ class LayoutEngine implements ILayoutEngine {
     let borderWidthBox: number;
     // width: fit-content / max-content / min-content size the box to its content (CSS Sizing 3
     // §2.1). They resolved as lengths, to 0, so `width: fit-content` tags and pills had no width.
-    const intrinsicWidth = specWidth !== undefined && /^(fit-content|max-content|min-content)$|^fit-content\(/.test(specWidth.trim());
+    const intrinsicWidth = specWidth !== undefined && INTRINSIC_WIDTH.test(specWidth.trim());
     if (intrinsicWidth) {
       const frame = paddingLeft + paddingRight + borderLeft + borderRight;
       const flex = classifyDisplay(display) === 'flex';
@@ -1152,7 +1155,8 @@ class LayoutEngine implements ILayoutEngine {
     const specWidth = elStyle.get('width');
     let borderWidthBox: number;
 
-    if (specWidth && specWidth !== 'auto') {
+    // A float's fit-content width is its shrink-to-fit width (the auto branch); as a length it was 0.
+    if (specWidth && specWidth !== 'auto' && !INTRINSIC_WIDTH.test(specWidth.trim())) {
       const specified = resolve('width', '0');
       if (boxSizing === 'border-box') {
         borderWidthBox = specified;
@@ -3036,8 +3040,18 @@ class LayoutEngine implements ILayoutEngine {
     const boxSizing = style.get('box-sizing') ?? 'content-box';
     const specWidth = style.get('width');
     let borderWidthBox: number;
+    // fit-content / max-content / min-content size the box to its content (CSS Sizing 3 §2.1), as in the flow. They
+    // resolved as lengths, to 0: Bing's `position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content`
+    // search box had no width, so it started at the middle of the page and ran off its right edge.
+    const intrinsicWidth = specWidth !== undefined && INTRINSIC_WIDTH.test(specWidth.trim());
 
-    if (specWidth && specWidth !== 'auto') {
+    if (intrinsicWidth) {
+      const frame = paddingLeft + paddingRight + borderLeft + borderRight;
+      const flex = display === 'flex' || display === 'inline-flex';
+      borderWidthBox = frame + (specWidth!.trim() === 'min-content'
+        ? this.measureContentWidth(node, 1, fontSize, domTree, flex, true)
+        : this.measureContentWidth(node, Math.max(0, availableWidth - frame - marginLeft - marginRight), fontSize, domTree, flex));
+    } else if (specWidth && specWidth !== 'auto') {
       const specified = resolve('width', '0');
       if (boxSizing === 'border-box') {
         borderWidthBox = specified;

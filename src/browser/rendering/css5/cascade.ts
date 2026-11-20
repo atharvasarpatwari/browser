@@ -172,9 +172,14 @@ function evaluateMediaFeature(
     return deviceDpi === targetDpi;
   }
 
-  // Boolean features (no value) — return true for screen context
+  // Chromium's own vendor features, which pages pair with standard ones. ponytail: the pixel-ratio family is true at
+  // any ratio (as before); compare with the real device pixel ratio if a page's high-density rules misfire.
+  if (/^-webkit-(min-|max-)?device-pixel-ratio$/.test(name) || name === '-webkit-transform-3d') return true;
+
+  // Boolean context, `(hover)`: true unless the feature has its "none" value on this screen (Media Queries 4 §2.4.2),
+  // so `(forced-colors)`, `(prefers-reduced-motion)`, `(monochrome)` are false. An unknown feature is false.
   if (!feature.value || feature.value === '') {
-    return true;
+    return TRUE_IN_BOOLEAN_CONTEXT.has(name);
   }
 
   // Color / color-gamut / prefers-color-scheme / prefers-contrast /
@@ -217,9 +222,18 @@ function evaluateMediaFeature(
     case 'color-gamut':
       return true;
     default:
-      return true;
+      // An unknown feature makes the query false (Media Queries 4 §3.2), as in browsers. It was true, so Bing's
+      // `(-ms-high-contrast:black-on-white)` block applied and painted its logo as a black box.
+      return false;
   }
 }
+
+/** Features that are true in a boolean context on a colour, mouse-driven screen (no value given: `(hover)`). */
+const TRUE_IN_BOOLEAN_CONTEXT = new Set([
+  'width', 'height', 'aspect-ratio', 'orientation', 'resolution', 'color', 'color-gamut', 'hover', 'any-hover', 'pointer',
+  'any-pointer', 'update', 'update-frequency', 'overflow-block', 'overflow-inline', 'display-mode', 'prefers-color-scheme',
+  'dynamic-range', 'scan',
+]);
 
 function evaluateMediaType(mediaType: string): boolean {
   switch (mediaType) {
