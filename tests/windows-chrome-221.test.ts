@@ -21,6 +21,7 @@ import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
+import { parseGradient, evaluateGradient } from '../src/browser/rendering/css-gradients';
 
 describe('what the address bar and the tab show for Nova pages', () => {
   it('a Nova Search page shows its search words; the tab says "<words> - Nova Search"', () => {
@@ -84,9 +85,48 @@ describe('width: fit-content on positioned and floated boxes', () => {
     expect(Math.round(box('s').x)).toBe(Math.round((1583 - 760) / 2));
   });
 
+  it("max-width caps a positioned box's fit-content width, so it centres (Bing's search box measured 1023 px)", async () => {
+    const box = await boxes('<div id="s" style="position:fixed;top:0;left:0;right:0;margin:0 auto;width:fit-content;max-width:975px"><div style="width:1023px;height:10px"></div></div>', 1280);
+    expect(Math.round(box('s').width)).toBe(975);
+    expect(Math.round(box('s').x)).toBe(153);
+  });
+
+  it("a positioned box's percentage height is of its containing block's height, not its width (Bing's shades)", async () => {
+    const box = await boxes('<div style="position:absolute;top:0;left:0;width:100%;height:691px"><div id="t" style="position:absolute;top:0;left:0;width:100%;height:28%"></div></div>', 1280);
+    expect(Math.round(box('t').height)).toBe(193);
+  });
+
+  it("a positioned svg keeps its own height; its shapes don't stretch it (Bing's logo sat low)", async () => {
+    const box = await boxes('<div style="position:relative;line-height:39px"><svg id="g" viewBox="0 0 24 24" style="position:absolute;width:24px;height:24px"><g><path d="M0 0h11v11H0z"/></g></svg></div>', 800);
+    expect(Math.round(box('g').height)).toBe(24);
+  });
+
+  it('inline blocks do not wrap where white-space is nowrap (Bing\'s "…" menu item)', async () => {
+    const box = await boxes('<div style="width:200px;white-space:nowrap"><span id="a" style="display:inline-block;width:100px;height:10px"></span><span id="b" style="display:inline-block;width:100px;height:10px"></span><span id="c" style="display:inline-block;width:100px;height:10px"></span></div>', 800);
+    expect([box('a').y, box('b').y, box('c').y]).toEqual([0, 0, 0]);
+    expect(Math.round(box('c').x)).toBe(200);
+  });
+
   it('a float with width: fit-content is as wide as its content', async () => {
     const box = await boxes('<div id="f" style="float:left;width:fit-content"><div style="width:120px;height:10px"></div></div>', 800);
     expect(Math.round(box('f').width)).toBe(120);
+  });
+});
+
+describe("corner gradients follow the box's shape (Bing's shades drew a line across the picture)", () => {
+  it('`to bottom left` on a wide box: transparent along the bottom edge, dark in the top-right corner', () => {
+    const g = parseGradient('linear-gradient(to bottom left, rgba(0,0,0,.5) -20%, transparent 30%)')!;
+    expect(evaluateGradient(g, 640, 192, 1280, 193).a).toBe(0);
+    expect(evaluateGradient(g, 1279, 192, 1280, 193).a).toBe(0);
+    expect(evaluateGradient(g, 1279, 1, 1280, 193).a).toBeGreaterThan(0.2);
+  });
+
+  it('on a square box a corner direction is still the diagonal (45° steps)', () => {
+    const corner = parseGradient('linear-gradient(to top right, #000, #fff)')!;
+    const deg45 = parseGradient('linear-gradient(45deg, #000, #fff)')!;
+    for (const [x, y] of [[10, 90], [50, 50], [90, 10]]) {
+      expect(evaluateGradient(corner, x!, y!, 100, 100)).toEqual(evaluateGradient(deg45, x!, y!, 100, 100));
+    }
   });
 });
 

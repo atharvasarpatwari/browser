@@ -2438,7 +2438,7 @@ class LayoutEngine implements ILayoutEngine {
       lineAlign: va === 'middle' || va === 'top' || va === 'bottom' ? va as 'middle' | 'top' | 'bottom' : undefined,
     };
 
-    ifc.addBox(inlineBox);
+    ifc.addBox(inlineBox, !!el.parent && el.parent.nodeType === 'element' && noWrap(el.parent as DomElement));
 
     // Register element for hit testing
     this.layoutBoxes.set(el.domId, box);
@@ -2577,7 +2577,8 @@ class LayoutEngine implements ILayoutEngine {
 
     const va = elStyle.get('vertical-align');
     const lineAlign = va === 'middle' || va === 'top' || va === 'bottom' ? va : undefined;
-    ifc.addBox({ element: el, box, baselineOffset: Math.min(box.height, elFontSize * 0.8 + borderT + padT), isAnonymous: false, lineAlign });
+    ifc.addBox({ element: el, box, baselineOffset: Math.min(box.height, elFontSize * 0.8 + borderT + padT), isAnonymous: false, lineAlign },
+      !!el.parent && el.parent.nodeType === 'element' && noWrap(el.parent as DomElement));
     this.pendingInlineBlocks.push(el);
   }
 
@@ -3070,6 +3071,16 @@ class LayoutEngine implements ILayoutEngine {
       borderWidthBox = availableWidth;
     }
 
+    // min-width / max-width cap the width found above (CSS 2.2 §10.4), as in the flow; they were not applied here, so
+    // Bing's `width: fit-content; max-width: 975px` search box measured 1023 px and sat 24 px left of centre.
+    if (intrinsicWidth || (specWidth && specWidth !== 'auto') || !(isInsetSet(style, 'left') && isInsetSet(style, 'right'))) {
+      const extras = boxSizing === 'border-box' ? 0 : paddingLeft + paddingRight + borderLeft + borderRight;
+      const maxW = style.get('max-width');
+      if (maxW && maxW !== 'none' && !maxW.includes('content')) borderWidthBox = Math.min(borderWidthBox, resolve('max-width', '0') + extras);
+      const minW = style.get('min-width');
+      if (minW && minW !== 'auto' && !minW.includes('content')) borderWidthBox = Math.max(borderWidthBox, resolve('min-width', '0') + extras);
+    }
+
     // ── Register box at initial (0,0) — resolveOutOfFlow will reposition ─
     const box: LayoutBox = {
       x: 0,
@@ -3131,12 +3142,16 @@ class LayoutEngine implements ILayoutEngine {
     } else {
       let specifiedContentHeight: number;
       if (specHeight && specHeight !== 'auto') {
-        if (boxSizing === 'border-box') {
-          specifiedContentHeight = resolve('height', '0')
-            - paddingTop - paddingBottom - borderTop - borderBottom;
-        } else {
-          specifiedContentHeight = resolve('height', '0');
-        }
+        // A percentage height is of the containing block's height (CSS 2.2 §10.5), the viewport's without one. It
+        // was of its width: Bing's `height: 28%` corner shades were 358 px instead of 193 inside a 691 px layer, so
+        // they reached the bottom of the 240 px top band and drew a seam across the picture.
+        const cbHeight = containingBlock
+          ? Math.max(0, (cbBox?.height ?? 0) - (cbBox?.borderTop ?? 0) - (cbBox?.borderBottom ?? 0))
+          : this.config.viewportHeight;
+        const height = this.resolveLength(specHeight, fontSize, cbHeight);
+        specifiedContentHeight = boxSizing === 'border-box'
+          ? height - paddingTop - paddingBottom - borderTop - borderBottom
+          : height;
       } else {
         specifiedContentHeight = 0; // computed from children
       }
@@ -3144,7 +3159,10 @@ class LayoutEngine implements ILayoutEngine {
       // A specified height holds when the box clips its overflow; only a visible-overflow box keeps
       // the grow-to-content allowance. Positioned boxes always grew, so the `height: 1px;
       // overflow: hidden` visually-hidden labels (W3C's skip link, icon labels) were 300px columns.
-      const clips = /hidden|clip|scroll|auto/.test(style.get('overflow') ?? style.get('overflow-y') ?? 'visible');
+      // An <svg> is drawn as an image of its own size: its shapes never stretch it. They were laid out as text, so Bing's
+      // `height: 24px` logo grew to its 39 px line-height and sat lower than the menu beside it.
+      const clips = /hidden|clip|scroll|auto/.test(style.get('overflow') ?? style.get('overflow-y') ?? 'visible')
+        || node.tagName.toLowerCase() === 'svg';
       const contentHeight = specHeight && specHeight !== 'auto' && clips
         ? specifiedContentHeight : Math.max(specifiedContentHeight, childY - contentY);
       box.height = contentHeight + paddingTop + paddingBottom + borderTop + borderBottom;

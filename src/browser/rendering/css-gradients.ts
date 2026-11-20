@@ -22,6 +22,8 @@ export interface GradientInfo {
   rawStops?: ColorStop[];
   /** Explicit radial size (`120% 140%`, `40px`), as fractions of the box (rx of width, ry of height). */
   radii?: { rx: number; ry: number; px?: { rx: number; ry: number } };
+  /** `to <corner>`: the direction, as x (1 right, -1 left) and y (1 bottom, -1 top); the angle depends on the box. */
+  corner?: { x: 1 | -1; y: 1 | -1 };
 }
 
 export function isGradientValue(val: string): boolean {
@@ -130,12 +132,15 @@ export function parseGradient(value: string): GradientInfo | null {
   let size = 'farthest-corner';
   let cx = 0.5, cy = 0.5;
   let radii: GradientInfo['radii'];
+  let corner: GradientInfo['corner'];
 
   let remainder = inner;
   if (gtype === 'linear' || gtype === 'repeating-linear') {
     const angleMatch = inner.match(/^\s*(to\s+(?:top|right|bottom|left)(?:\s+(?:top|right|bottom|left))?|-?\d+(?:\.\d+)?(?:deg|rad|grad|turn))\s*,\s*/);
     if (angleMatch) {
       angle = parseAngle(angleMatch[1]);
+      const words = angleMatch[1].toLowerCase();
+      if (/^to\s+\w+\s+\w+$/.test(words)) corner ={ x: words.includes('right') ? 1 : -1, y: words.includes('bottom') ? 1 : -1 };
       remainder = inner.substring(angleMatch[0].length);
     }
   } else {
@@ -175,6 +180,7 @@ export function parseGradient(value: string): GradientInfo | null {
     type: gtype, angle, shape, size, position: { cx, cy }, stops, repetitions: repeating,
     ...(rawStops.some((st) => st.px !== undefined) ? { rawStops } : {}),
     ...(radii ? { radii } : {}),
+    ...(corner ? { corner } : {}),
   };
 }
 
@@ -189,7 +195,10 @@ export function evaluateGradient(grad: GradientInfo, x: number, y: number, w: nu
     // The gradient line through the centre, long enough to reach the corners (CSS Images §3.1.1).
     // t was scaled to run from -0.5 to 1.5 across the box, so every linear gradient changed colour
     // in its middle half only.
-    const rad = angle * Math.PI / 180;
+    // `to top right` and the other corners: the line is perpendicular to the one through the two neighbouring corners
+    // (CSS Images 3 §3.1.1), so its angle depends on the box. A fixed 45° was right for squares only: Bing's wide
+    // `to bottom left` corner shades stayed dark along their bottom edge and drew a line across the picture.
+    const rad = grad.corner ? Math.atan2(grad.corner.x * h, -grad.corner.y * w) : angle * Math.PI / 180;
     const nx = Math.sin(rad);
     const ny = -Math.cos(rad);
     const length = Math.abs(w * nx) + Math.abs(h * ny) || 1;

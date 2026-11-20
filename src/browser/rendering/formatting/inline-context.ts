@@ -121,7 +121,7 @@ export class InlineFormattingContext {
    * If the box doesn't fit on the current line, a new line is started.
    * Returns the line box where the element was placed.
    */
-  addBox(box: InlineLevelBox): LineBox {
+  addBox(box: InlineLevelBox, noWrap = false): LineBox {
     const lb = box.box;
 
     const marginBoxWidth = lb.width + lb.marginLeft + lb.marginRight;
@@ -131,7 +131,9 @@ export class InlineFormattingContext {
     // If this box doesn't fit, wrap to a new line. Any content counts, not only boxes: a line
     // holding just text never wrapped, so a width:100% inline-block sat after it and ran off the
     // page (Wikipedia's sister-project sidebar, 900px wide at x=645).
-    if (this.currentLine.usedWidth + marginBoxWidth > availWidth &&
+    // Not where white-space forbids soft wraps (nowrap / pre): the line overflows instead. Inline blocks wrapped there,
+    // so Bing's `white-space: nowrap` menu put its "…" item on a second line.
+    if (!noWrap && this.currentLine.usedWidth + marginBoxWidth > availWidth &&
         this.currentLine.usedWidth > 0) {
       this.startNewLine();
     }
