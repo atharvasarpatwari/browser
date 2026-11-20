@@ -868,6 +868,21 @@ export function* iterateJS(value: JSValue): Generator<JSValue, void, undefined> 
   }
 }
 
+/**
+ * `for await`: the value's `[Symbol.asyncIterator]().next`, or null when it has none (the loop then
+ * awaits each value of its ordinary iterator, as §14.7.5.6 does for sync iterables).
+ */
+export function asyncIteratorNext(value: JSValue): (() => JSValue) | null {
+  if (!value || typeof value !== 'object') return null;
+  const method = getProp(value as JSObject, 'Symbol(asyncIterator)');
+  if (!method || typeof method !== 'object' || !('closure' in method)) return null;
+  const it = callJSFunction(method as JSFunction, value, []);
+  if (!it || typeof it !== 'object') throw new TypeError('Result of the Symbol.asyncIterator method is not an object');
+  const next = getProp(it as JSObject, 'next');
+  if (!next || typeof next !== 'object' || !('closure' in next)) throw new TypeError('iterator.next is not a function');
+  return () => callJSFunction(next as JSFunction, it, []);
+}
+
 /** An array that is also its own iterator (`.next()`, `[Symbol.iterator]()`), for Map/Set entries() etc. */
 export function createIteratorArray(values: JSValue[]): JSObject {
   const arr = createArray(values);

@@ -129,7 +129,9 @@ export class Lexer {
 
     // ?. and ?? must be checked before the two-char switch because ? falls through to single-char
     if (ch === '?') {
-      if (this.peek(1) === '.') {
+      // `x?.5:1` is a conditional and the number .5: `?.` before a digit is not optional chaining
+      // (Yahoo's `"prod"===env?.1:1` failed with "Expected RParen, got Colon").
+      if (this.peek(1) === '.' && !/[0-9]/.test(this.peek(2) ?? '')) {
         this.advance(2);
         return this.makeToken(TokenType.QuestionDot, '?.', startLine, startCol);
       }

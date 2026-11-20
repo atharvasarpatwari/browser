@@ -852,30 +852,24 @@ export class Parser {
         if (this.is(TokenType.Comma)) this.advance();
         continue;
       }
-      const keyTok = this.peek();
-      if (keyTok.type === TokenType.Identifier) {
+      // Any property name: an identifier, a keyword (`{ async: t = !0 }`, `{ default: { … } = {} }`),
+      // a string or a number. Keyword and string keys took a separate path with no `= default`,
+      // so Yahoo's chunks failed with "Expected Colon, got Bang / LBrace".
+      const key = this.parsePropertyKey() as AST.Identifier;
+      let value: AST.Identifier | AST.AssignmentPattern | AST.ArrayPattern | AST.ObjectPattern | AST.RestElement;
+      let shorthand = false;
+      if (this.is(TokenType.Colon)) {
         this.advance();
-        const key: AST.Identifier = { type: 'Identifier', name: keyTok.value, loc: { line: keyTok.line, column: keyTok.column } };
-        let value: AST.Identifier | AST.AssignmentPattern | AST.ArrayPattern | AST.ObjectPattern | AST.RestElement;
-        let shorthand = false;
-        if (this.is(TokenType.Colon)) {
-          this.advance();
-          value = this.parseBindingName();
-        } else {
-          shorthand = true;
-          value = key;
-        }
-        if (this.is(TokenType.Equal)) {
-          this.advance();
-          value = { type: 'AssignmentPattern', left: value as AST.Identifier, right: this.parseExpression(2) };
-        }
-        properties.push({ type: 'Property', key, value: value as any, shorthand, computed: false, loc: { line: tok.line, column: tok.column } });
+        value = this.parseBindingName();
       } else {
-        const key = this.parseExpression();
-        this.expect(TokenType.Colon);
-        const value = this.parseBindingName();
-        properties.push({ type: 'Property', key, value: value as any, shorthand: false, computed: false, loc: { line: tok.line, column: tok.column } });
+        shorthand = true;
+        value = key;
       }
+      if (this.is(TokenType.Equal)) {
+        this.advance();
+        value = { type: 'AssignmentPattern', left: value as AST.Identifier, right: this.parseExpression(2) };
+      }
+      properties.push({ type: 'Property', key, value: value as any, shorthand, computed: false, loc: { line: tok.line, column: tok.column } });
       if (this.is(TokenType.Comma)) this.advance();
     }
     this.expect(TokenType.RBrace);
@@ -1055,6 +1049,9 @@ export class Parser {
   private parseForStatement(): AST.Statement {
     const tok = this.peek();
     this.advance();
+    // `for await (const x of stream)` failed with "Expected LParen, got Await" (Yahoo's chunks).
+    const isAwait = this.is(TokenType.Await);
+    if (isAwait) this.advance();
     this.expect(TokenType.LParen);
 
     // for-in / for-of
@@ -1074,7 +1071,7 @@ export class Parser {
         const right = this.parseExpression();
         this.expect(TokenType.RParen);
         const body = this.parseStatement()!;
-        return { type: 'ForOfStatement', left: { type: 'VariableDeclaration', declarations: [{ type: 'VariableDeclarator', id, init: null }], kind: kind as 'var' | 'let' | 'const' }, right, body, await: false, loc: { line: tok.line, column: tok.column } };
+        return { type: 'ForOfStatement', left: { type: 'VariableDeclaration', declarations: [{ type: 'VariableDeclarator', id, init: null }], kind: kind as 'var' | 'let' | 'const' }, right, body, await: isAwait, loc: { line: tok.line, column: tok.column } };
       }
       // for (var x = ..., y = ...; ...): every declarator, not just the first (jQuery's
       // `for (var n = +t.length, r = 0, i = e.length; ...)` failed with "Expected Semicolon").
@@ -1118,7 +1115,7 @@ export class Parser {
         const right = this.parseExpression();
         this.expect(TokenType.RParen);
         const body = this.parseStatement()!;
-        return { type: 'ForOfStatement', left: { type: 'Identifier', name }, right, body, await: false, loc: { line: tok.line, column: tok.column } };
+        return { type: 'ForOfStatement', left: { type: 'Identifier', name }, right, body, await: isAwait, loc: { line: tok.line, column: tok.column } };
       }
       this.pos = savedPos;
     }

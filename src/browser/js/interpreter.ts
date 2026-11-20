@@ -2,7 +2,7 @@ import type * as AST from './ast';
 import {
   Environment,
   type JSValue, type JSObject, type JSFunction, type NativeFunction,
-  toBoolean, toNumber, toString, toPrimitive, iterateJS, ITERATOR_KEY, getType, instanceofCheck,
+  toBoolean, toNumber, toString, toPrimitive, iterateJS, asyncIteratorNext, ITERATOR_KEY, getType, instanceofCheck,
   createObject, createArray, createFunction, createNativeFunction,
   isBreakSignal, isContinueSignal, isReturnSignal, isThrowSignal, isAwaitSignal,
   type BreakSignal, type ContinueSignal, type ReturnSignal, type ThrowSignal, type AwaitSignal,
@@ -197,7 +197,7 @@ function hasSuspend(node: unknown): boolean {
   const cached = suspendCache.get(node as object);
   if (cached !== undefined) return cached;
   const n = node as Record<string, unknown>;
-  let found = n.type === 'AwaitExpression' || n.type === 'YieldExpression';
+  let found = n.type === 'AwaitExpression' || n.type === 'YieldExpression' || (n.type === 'ForOfStatement' && n.await === true);
   if (!found && !OPAQUE_NODES.has(n.type as string)) {
     for (const k in n) {
       if (k === 'loc' || k === '__labels') continue;
@@ -1128,6 +1128,29 @@ export class Interpreter {
       case 'ForOfStatement':
       case 'ForInStatement': {
         const right = yield* this.evalR(stmt.right, env);
+        if (stmt.type === 'ForOfStatement' && stmt.await) {
+          // `for await`: each step's result (or each value of a sync iterable) is awaited.
+          // ponytail: async generators run as plain generators here, so their own awaits yield.
+          const next = asyncIteratorNext(right);
+          const sync = next ? null : iterateJS(right);
+          for (;;) {
+            let v: JSValue;
+            if (next) {
+              const r = (yield { kind: 'await', value: next() }) as JSValue;
+              if (!r || typeof r !== 'object') throw new TypeError(`Iterator result ${toString(r)} is not an object`);
+              if (toBoolean((r as JSObject).properties.get('done')?.value)) break;
+              v = (r as JSObject).properties.get('value')?.value;
+            } else {
+              const s = sync!.next();
+              if (s.done) break;
+              v = (yield { kind: 'await', value: s.value }) as JSValue;
+            }
+            const sig = this.loopSignal(stmt, yield* this.execR(stmt.body, this.bindLoopTarget(stmt.left, v, env)));
+            if (sig === 'exit') return undefined;
+            if (sig !== 'next') return sig;
+          }
+          return undefined;
+        }
         const values = stmt.type === 'ForOfStatement' ? iterateJS(right) : forInKeys(right);
         for (const v of values) {
           const iterEnv = this.bindLoopTarget(stmt.left, v, env);
