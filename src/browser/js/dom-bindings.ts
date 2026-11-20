@@ -883,6 +883,24 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
     writable: true, enumerable: true, configurable: true,
   });
 
+  // replaceChild(new, old): new takes old's place; returns old. It was missing, so a page swapping a failed
+  // image for a fallback threw in its error handler (Bing).
+  obj.properties.set('replaceChild', {
+    value: createNativeFunction('replaceChild', (_this, args) => {
+      const newChild = args[0] as JSObject;
+      const oldChild = args[1] as JSObject;
+      const node = (v: JSObject): DomNode | null => (typeof v === 'object' && v !== null && '__domNode' in v) ? (v as JSObject & { __domNode: DomNode }).__domNode : null;
+      const newNode = node(newChild);
+      const oldNode = node(oldChild);
+      if (newNode && oldNode && oldNode.parent === el && newNode !== oldNode) {
+        for (const n of expandFragment(newNode)) domTree.insertBefore(el, n, oldNode);
+        domTree.removeChild(el, oldNode);
+      }
+      return args[1];
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+
   // cloneNode
   obj.properties.set('cloneNode', {
     value: createNativeFunction('cloneNode', (_this, args) => {

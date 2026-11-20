@@ -255,6 +255,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
     };
 
     // 1. Parse HTML
+    this.pageUrl = result.url;
     const parseResult = htmlParser.parse(result.body, result.url);
     const htmlDoc = parseResult.document;
 
@@ -333,6 +334,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
     // schedule a reflow frame so the decoded resource appears on screen.
     lazyLoader.onAnyLoad((event) => {
       const el = event.target as DomElement;
+      // The page's own load / error listeners hear it too: `img.onload` never fired for images on the page.
+      if (this.pageEventLoop && (event.type === 'load' || event.type === 'error')) this.dispatchPageEvent(el, event.type);
       this.reflowController?.invalidatePaint(el);
       this.reflowController?.requestFrame();
     });
@@ -397,7 +400,14 @@ class PageRenderer implements IPageRenderer, IDisposable {
     // Notify the UI (via the engine) when a reflow frame repaints the page.
     // A script editing an svg's shapes or attributes (charts, progress rings) redraws it.
     this.svgMutationOff?.();
-    this.svgMutationOff = domTree.onMutation?.((change) => invalidateInlineSvgAt(change.target)) ?? null;
+    this.svgMutationOff = domTree.onMutation?.((change) => {
+      invalidateInlineSvgAt(change.target);
+      // A <style> added, removed or edited after load: its rules are read on the next frame (recalcStylesIncremental).
+      const isStyle = (n: DomNode | null | undefined): boolean => n?.nodeType === 'element' && (n as DomElement).tagName.toLowerCase() === 'style';
+      if (isStyle(change.added) || isStyle(change.removed) || isStyle(change.target) || (change.type === 'characterData' && isStyle(change.target.parent))) {
+        if (!this.stylesheetsChanged) { this.stylesheetsChanged = true; this.requestReflow(); }
+      }
+    }) ?? null;
     controller.setFrameCallback(() => {
       this.deps.onFrameRendered?.();
       // Svgs shown, inserted, resized or recoloured since: draw them (one pass at a time).
@@ -562,10 +572,30 @@ class PageRenderer implements IPageRenderer, IDisposable {
    * Incremental style recalc: walks only elements with _dirtyStyle flag,
    * recomputes their computed styles and used styles, and clears the flag.
    */
+  /** The shown page address (resolves the url()s of stylesheets added after load). */
+  private pageUrl: string | null = null;
+  /** A `<style>` changed since the rules were last read (set by the DOM change listener). */
+  private stylesheetsChanged = false;
+
   private recalcStylesIncremental(): void {
     const { domTree, cssParser } = this.deps;
     const doc = domTree.getDocument();
     if (!doc) return;
+
+    // Stylesheets a script adds or edits after load are read and the page restyled, as after the start-up scripts.
+    // They were ignored, so Bing's image of the day (`#img_cont { background-image: … }`, added once the picture
+    // loads) never showed. The images the new rules name are then loaded (they were loaded once, at first render).
+    if (this.stylesheetsChanged) {
+      this.stylesheetsChanged = false;
+      this._lastRules = this.rulesFromDomStyles(this._lastRules);
+      this.applyComputedStyles(this._lastRules);
+      const base = this.pageUrl;
+      if (base) {
+        void loadCssImages(doc.children, this.cssImageFetch, this.dpr, base, this.cssImageCache)
+          .then((n) => { if (n > 0 && !this.disposed) this.requestReflow(); }, () => {});
+      }
+      return;
+    }
 
     const bodyEl = doc.bodyElement;
     const containerWidth = bodyEl?.layoutBox?.width ?? this.viewport.width;
@@ -821,6 +851,13 @@ class PageRenderer implements IPageRenderer, IDisposable {
 
     // Scripts the page adds later (injected ad/analytics loaders, lazy widgets) run from here on.
     this.insertedScripts = { loop: eventLoop, env, doc, handled: new Set(scripts), allowed: (src) => allowedScriptUrl(src) };
+
+    // Images a script points somewhere while they are off the page (`new Image().src = …`: preloaders, format tests)
+    // load and fire load / error. They were never fetched, so code waiting on onload stalled: Bing's image of the day.
+    this.imageSrcOff?.();
+    this.imageSrcOff = domTree.onMutation?.((change) => {
+      if (change.type === 'attributes' && change.attributeName === 'src') this.loadOffPageImage(change.target as DomElement, baseUrl, eventLoop);
+    }) ?? null;
 
     type Entry = { source: string; inline: boolean; nonce?: string; url?: string };
     const blockingScripts: Entry[] = [];
@@ -1101,6 +1138,26 @@ class PageRenderer implements IPageRenderer, IDisposable {
   private svgPass: Promise<void> | null = null;
   private lazyLoader: LazyLoader | null = null;
   private svgMutationOff: (() => void) | null = null;
+  private imageSrcOff: (() => void) | null = null;
+
+  /** An off-page `<img>` whose src a script set: fetched and decoded like a CSS image, then load or error fires. */
+  private loadOffPageImage(el: DomElement, base: string, loop: JsEventLoop): void {
+    if (el.nodeType !== 'element' || el.tagName.toLowerCase() !== 'img' || this.deps.domTree.isConnected(el)) return;
+    const src = el.attributes.get('src')?.trim();
+    if (!src) return;
+    // Only if it is still this page, and still this image's address (a later src replaces the request).
+    const fire = (type: 'load' | 'error'): void => {
+      if (loop === this.pageEventLoop && !this.disposed && el.attributes.get('src')?.trim() === src) this.dispatchPageEvent(el, type);
+    };
+    let url: string;
+    try { url = new URL(src, base).href; } catch { fire('error'); return; }
+    this.cssImageFetch(url, { width: 300, height: 150 }).then((img) => { // the size only scales an SVG
+      if (!img) { fire('error'); return; }
+      el.imageData = img.image;
+      el.loadingState = 'loaded';
+      fire('load');
+    }, () => fire('error'));
+  }
   private readonly svgDecode: SvgDecode = (markup) => this.deps.svgDecode
     ? this.deps.svgDecode(markup)
     : new ImageDecoder().decode(new TextEncoder().encode(markup), 'image/svg+xml');
@@ -1427,6 +1484,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
     this.reflowController = null;
     this.svgMutationOff?.();
     this.svgMutationOff = null;
+    this.imageSrcOff?.();
+    this.imageSrcOff = null;
   }
 }
 

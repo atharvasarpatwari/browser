@@ -898,7 +898,7 @@ export function createGlobalEnv(
   dateCtorObj.type = 'function';
   dateCtorObj.callable = true;
   dateCtorObj.nativeFn = dateCtor.nativeFn;
-  const dateMethods = ['toString', 'toISOString', 'toDateString', 'toTimeString', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'valueOf', 'getTime', 'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds', 'getUTCFullYear', 'getUTCMonth', 'getUTCDate', 'getUTCDay', 'getUTCHours', 'getUTCMinutes', 'getUTCSeconds', 'getUTCMilliseconds', 'getTimezoneOffset', 'setTime', 'setFullYear', 'setMonth', 'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds', 'setUTCFullYear', 'setUTCMonth', 'setUTCDate', 'setUTCHours', 'setUTCMinutes', 'setUTCSeconds', 'setUTCMilliseconds', 'toJSON'];
+  const dateMethods = ['toString', 'toISOString', 'toUTCString', 'toGMTString', 'toDateString', 'toTimeString', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'valueOf', 'getTime', 'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds', 'getUTCFullYear', 'getUTCMonth', 'getUTCDate', 'getUTCDay', 'getUTCHours', 'getUTCMinutes', 'getUTCSeconds', 'getUTCMilliseconds', 'getTimezoneOffset', 'setTime', 'setFullYear', 'setMonth', 'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds', 'setUTCFullYear', 'setUTCMonth', 'setUTCDate', 'setUTCHours', 'setUTCMinutes', 'setUTCSeconds', 'setUTCMilliseconds', 'toJSON'];
   for (const method of dateMethods) {
     dateProto.properties.set(method, {
       value: createNativeFunction(method, (_this, args) => {
@@ -907,6 +907,8 @@ export function createGlobalEnv(
         switch (method) {
           case 'toString': return d.toString();
           case 'toISOString': return d.toISOString();
+          // toGMTString is toUTCString (ECMA-262 Annex B); Bing's cookie code calls it, and both were missing.
+          case 'toUTCString': case 'toGMTString': return d.toUTCString();
           case 'toDateString': return d.toDateString();
           case 'toTimeString': return d.toTimeString();
           case 'toLocaleString': return d.toLocaleString();

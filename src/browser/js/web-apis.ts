@@ -525,6 +525,24 @@ export function createPerformanceObject() {
     writable: true, enumerable: true, configurable: true,
   });
 
+  // timeOrigin and the legacy Navigation Timing objects. Pages read `performance.timing.navigationStart` (Bing's
+  // start-up script threw on it and stopped). ponytail: every timestamp is the page's start; real phase times if a
+  // site's own timing logic needs them.
+  const origin = Date.now() - performance.now();
+  perfObj.properties.set('timeOrigin', { value: origin, writable: false, enumerable: true, configurable: true });
+  const timing = createObject(null);
+  for (const k of ['navigationStart', 'unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'fetchStart',
+    'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart',
+    'responseStart', 'responseEnd', 'domLoading', 'domInteractive', 'domContentLoadedEventStart',
+    'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd']) {
+    timing.properties.set(k, { value: k.startsWith('unload') || k.startsWith('redirect') ? 0 : Math.round(origin), writable: false, enumerable: true, configurable: true });
+  }
+  perfObj.properties.set('timing', { value: timing, writable: false, enumerable: true, configurable: true });
+  const navigation = createObject(null);
+  navigation.properties.set('type', { value: 0, writable: false, enumerable: true, configurable: true });
+  navigation.properties.set('redirectCount', { value: 0, writable: false, enumerable: true, configurable: true });
+  perfObj.properties.set('navigation', { value: navigation, writable: false, enumerable: true, configurable: true });
+
   perfObj.properties.set('mark', {
     value: createNativeFunction('mark', (_this, args) => {
       const name = toString(args[0] ?? '');
@@ -648,7 +666,7 @@ export function createPerformanceObject() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function createPerformanceObserverConstructor() {
-  return createNativeFunction('PerformanceObserver', (_this, args) => {
+  const ctor = createNativeFunction('PerformanceObserver', (_this, args) => {
     const callback = args[0] as JSFunction;
     const observerObj = createObject(null);
 
@@ -667,6 +685,12 @@ export function createPerformanceObserverConstructor() {
 
     return observerObj;
   });
+  // The entry types Nova records (performance.mark/measure). It was undefined, so feature checks such as Bing's
+  // `PerformanceObserver.supportedEntryTypes.indexOf("element")` threw and its image-of-the-day script stopped.
+  const fn = ctor as unknown as JSObject;
+  if (!fn.properties) fn.properties = new Map();
+  fn.properties.set('supportedEntryTypes', { value: createArray(['mark', 'measure']), writable: false, enumerable: true, configurable: true });
+  return ctor;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

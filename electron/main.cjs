@@ -102,7 +102,9 @@ function installSecurityPolicies(win) {
     "default-src 'self' https: http:",
     "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: https: http:",
+    // blob: is how the engine rasterizes inline <svg> (the markup as an object URL in an <img>). Without it
+    // every inline SVG on Windows was refused, so logos and icons (Bing's four squares) never appeared.
+    "img-src 'self' data: blob: https: http:",
     "media-src 'self' https: http:",
     "connect-src 'self' https: http: wss: ws:",
     "font-src 'self' data: https:",
