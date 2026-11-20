@@ -51,6 +51,11 @@ describe('isBotChallenge', () => {
     expect(isBotChallenge(new Map([['server', 'cloudflare'], ['cf-ray', 'x']]))).toBe(false);
     expect(isBotChallenge(new Map())).toBe(false);
   });
+
+  it("spots DataDome's block/captcha response (NYTimes) by x-dd-b, not by its everyday headers", () => {
+    expect(isBotChallenge(new Map([['server', 'DataDome'], ['x-datadome', 'protected'], ['X-DD-B', '2']]))).toBe(true);
+    expect(isBotChallenge(new Map([['x-datadome', 'protected'], ['x-datadome-cid', 'abc']]))).toBe(false);
+  });
 });
 
 describe('CompatController', () => {

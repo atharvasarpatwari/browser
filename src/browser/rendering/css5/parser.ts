@@ -164,7 +164,7 @@ export class CssParser {
     this.sourceOrder = 0;
 
     // Strip comments first
-    const cleaned = stripComments(css);
+    const cleaned = hexEscapeDelimiters(stripComments(css));
 
     // Pre-process CSS nesting (flatten nested rules)
     const flattened = flattenCSSNesting(cleaned);
@@ -978,6 +978,31 @@ function stripComments(css: string): string {
   });
 }
 
+/**
+ * `\'`, `\"`, `\{`, `\}` and `\;` outside a string are escaped characters of a name (CSS Syntax §4.3.7), but
+ * the text scanners below took them for a string start or a block edge: Tailwind's
+ * `.bg-\[url\(\'https…\'\)\]` opened a "string" that swallowed the rest of Yahoo's 573 KB stylesheet (2,269
+ * of 4,745 rules, `md:hidden` among them). As hex escapes (`\27 `) they mean the same and scan safely.
+ */
+function hexEscapeDelimiters(css: string): string {
+  if (!/\\['"{};]/.test(css)) return css;
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i]!;
+    if (ch === '\\' && i + 1 < css.length) {
+      const next = css[i + 1]!;
+      out += !quote && `'"{};`.includes(next) ? `\\${next.charCodeAt(0).toString(16)} ` : ch + next;
+      i++;
+      continue;
+    }
+    if (quote) { if (ch === quote || ch === '\n') quote = ''; } // an unescaped newline ends a (bad) string
+    else if (ch === '"' || ch === "'") quote = ch;
+    out += ch;
+  }
+  return out;
+}
+
 function isWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
 }
@@ -1173,20 +1198,16 @@ function consumeStringLiteral(css: string, start: number): { value: string; end:
  * If no & is present, prepend the parent selector with a descendant combinator.
  */
 function resolveNestingSelector(nestedSelector: string, parentSelector: string): string {
-  if (nestedSelector.includes('&')) {
-    // Replace & with parent selector. Handle cases like:
-    //   & .foo → parent .foo
-    //   &.foo  → parent.foo
-    //   & > .foo → parent > .foo
-    return nestedSelector.replace(/&/g, parentSelector);
+  // Lists on either side multiply out: `.a, .b { .c, &:hover {} }` → `.a .c, .b .c, .a:hover, .b:hover`.
+  // Joined as text, `.a, .b { .c {} }` became `.a, .b .c` and styled every `.a` itself.
+  const parents = splitTopLevelCommas(parentSelector).map((p) => p.trim());
+  const out: string[] = [];
+  for (const part of splitTopLevelCommas(nestedSelector)) {
+    const nested = part.trim();
+    // `&.foo` → parent.foo, `& > .foo` → parent > .foo; without `&`, a descendant (or `> .foo` → parent > .foo).
+    for (const p of parents) out.push(nested.includes('&') ? nested.replace(/&/g, p) : `${p} ${nested}`);
   }
-  // Implicit nesting: prepend parent with descendant combinator
-  // Handle leading combinators like > .foo → parent > .foo
-  const trimmed = nestedSelector.trim();
-  if (/^[>+~]/.test(trimmed)) {
-    return `${parentSelector} ${trimmed}`;
-  }
-  return `${parentSelector} ${trimmed}`;
+  return out.join(', ');
 }
 
 /**
@@ -1444,6 +1465,13 @@ function flattenCSSNesting(css: string): string {
 
       // Output desugared nested rules (recursively flattened)
       for (const nr of nestedRules) {
+        if (nr.selector.startsWith('@')) {
+          // A nested at-rule wraps its parent (CSS Nesting §3.2): `.p { @media (q) { color: red } }` is
+          // `@media (q) { .p { color: red } }`; the at-rule's own parse flattens what is inside. Joined as
+          // a selector it read `.p @media (q)`, was dropped, and before that looped forever (Yahoo).
+          result.push(`${nr.selector} { ${selectorText.trim()} { ${nr.body} } }`);
+          continue;
+        }
         const resolvedSelector = resolveNestingSelector(nr.selector, selectorText.trim());
         const nestedCss = `${resolvedSelector} { ${nr.body} }`;
         const recursivelyFlattened = flattenCSSNesting(nestedCss);

@@ -34,10 +34,14 @@ interface CompatBridge {
 /**
  * A bot-check page (Cloudflare's "Just a moment…", marked `cf-mitigated: challenge`): it needs a full browser engine to
  * run, so the site goes to compatibility mode, where the challenge runs as in any browser. Stack Overflow showed a
- * blank page because of it.
+ * blank page because of it. DataDome's block/captcha response carries `x-dd-b` (NYTimes: 403, an interstitial from
+ * captcha-delivery.com, a blank page in the engine).
  */
 function isBotChallenge(headers: ReadonlyMap<string, string>): boolean {
-  for (const [name, value] of headers) if (name.toLowerCase() === 'cf-mitigated' && /challenge/i.test(value)) return true;
+  for (const [name, value] of headers) {
+    const n = name.toLowerCase();
+    if ((n === 'cf-mitigated' && /challenge/i.test(value)) || n === 'x-dd-b') return true;
+  }
   return false;
 }
 

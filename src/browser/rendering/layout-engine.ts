@@ -197,6 +197,13 @@ function inFixedBox(el: DomElement): boolean {
 /** A CSS math function in a value. */
 const MATH_FN = /(?:^|[^a-z-])(calc|min|max|clamp)\(/i;
 
+/**
+ * Transform functions that change nothing: `rotate(0)`, `skewX(0deg)`, `scaleX(1)`, `scale(1, 1)`. Tailwind v3
+ * writes every `translate-*` class as `translate(x,y) rotate(0) skewX(0) skewY(0) scaleX(1) scaleY(1)`, which
+ * was not "only translations", so none moved: Yahoo's slide-out menu (`-translate-x-full`) stayed open.
+ */
+const IDENTITY_TRANSFORM_FN = /\b(?:rotate[xyz]?|skew[xy]?)\(\s*[-+]?0*\.?0*(?:deg|rad|grad|turn)?\s*(?:,\s*[-+]?0*\.?0*(?:deg|rad|grad|turn)?\s*)?\)|\bscale[xyz]?\(\s*1(?:\.0*)?\s*(?:,\s*1(?:\.0*)?\s*)?\)/gi;
+
 /** Block-level displays whose auto width fills the containing block. */
 // Not 'table': an auto-width table shrinks to its columns, so its box is its extent. Counted as
 // filling, it measured to its last cell's edge, without the trailing border-spacing, so a table in a
@@ -1021,7 +1028,7 @@ class LayoutEngine implements ILayoutEngine {
       const t = v.trim();
       return t.endsWith('%') && !MATH_FN.test(t) ? parseFloat(t) / 100 * along : this.resolveLength(t, fontSize, along);
     };
-    const transform = style.get('transform');
+    const transform = style.get('transform')?.replace(IDENTITY_TRANSFORM_FN, '').trim();
     if (transform && transform !== 'none') {
       const fns = [...transform.matchAll(/(translate(?:X|Y|3d)?)\(([^()]*(?:\([^()]*\)[^()]*)*)\)/gi)];
       if (fns.length === 0 || transform.replace(/(translate(?:X|Y|3d)?)\(([^()]*(?:\([^()]*\)[^()]*)*)\)/gi, '').trim() !== '') {
