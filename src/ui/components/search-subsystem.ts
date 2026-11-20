@@ -46,13 +46,10 @@ const SEARCH_SETTINGS = {
 } as const;
 
 /**
- * Indexing visited pages is on by default on desktop (the Windows app and the web build), where Nova's own search
- * engine is the front page, and stays opt-in in the Android app (this UI runs there inside the native shell, which
- * injects `NovaStateBridge`). The user's own choice, once made, always wins.
+ * Indexing visited pages is on by default everywhere: Nova Search is the default search engine in the Windows app and,
+ * since 2.17, in the Android app, and it can only find what was indexed. The user's own choice, once made, always wins.
  */
-function archiveEnabledByDefault(): boolean {
-  return typeof (globalThis as { NovaStateBridge?: unknown }).NovaStateBridge === 'undefined';
-}
+const ARCHIVE_ON_BY_DEFAULT = true;
 
 interface SettingsPort {
   getBoolean(key: string, fallback?: boolean): boolean;
@@ -153,7 +150,7 @@ class SearchSubsystem implements IDisposable {
 
     this.archive = new PersonalSearchArchive({
       storage: deps.archiveStorage ?? new IndexedDbIndexStorage(),
-      isEnabled: () => flag(SEARCH_SETTINGS.archive, archiveEnabledByDefault()),
+      isEnabled: () => flag(SEARCH_SETTINGS.archive, ARCHIVE_ON_BY_DEFAULT),
       isIncognito: deps.isIncognito,
     });
 
@@ -282,5 +279,5 @@ class SearchSubsystem implements IDisposable {
   }
 }
 
-export { SearchSubsystem, TypedSearchProvider, SEARCH_SETTINGS, archiveEnabledByDefault };
+export { SearchSubsystem, TypedSearchProvider, SEARCH_SETTINGS, ARCHIVE_ON_BY_DEFAULT };
 export type { SearchSubsystemDeps, SearchEngineInfo, SettingsPort, HistoryPort, BookmarkPort };

@@ -297,14 +297,14 @@ describe('SearchPage', () => {
       return l.querySelector('input[type="checkbox"]') as HTMLInputElement;
     };
 
-    it('reflects the current values: indexing on by default on desktop, off inside the Android shell', () => {
+    it('reflects the current values: indexing on by default, on desktop and inside the Android shell', () => {
       mount('x');
       expect(checkbox('Index pages I visit').checked).toBe(true);
       page.dispose();
       (globalThis as { NovaStateBridge?: unknown }).NovaStateBridge = {};
       try {
         mount('x');
-        expect(checkbox('Index pages I visit').checked).toBe(false);
+        expect(checkbox('Index pages I visit').checked).toBe(true);
       } finally {
         delete (globalThis as { NovaStateBridge?: unknown }).NovaStateBridge;
       }

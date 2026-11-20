@@ -139,14 +139,15 @@ fun BottomChrome(
                         .padding(start = 12.dp, end = 2.dp),
                 ) {
                     val secure = url.startsWith("https://")
+                    val searchWords = novaSearchQuery(url)
                     if (!editing) {
                         Icon(
                             imageVector = when {
-                                !showUrl -> Icons.Filled.Search
+                                !showUrl || searchWords != null -> Icons.Filled.Search
                                 secure -> Icons.Filled.Lock
                                 else -> Icons.Filled.Info
                             },
-                            contentDescription = if (!showUrl) null else if (secure) "Secure" else "Not secure",
+                            contentDescription = if (!showUrl) null else if (searchWords != null) "Nova Search" else if (secure) "Secure" else "Not secure",
                             tint = if (showUrl && secure) SuccessGreen else content.copy(alpha = 0.7f),
                             modifier = Modifier.size(16.dp),
                         )
@@ -179,7 +180,7 @@ fun BottomChrome(
                             .semantics { contentDescription = "Address bar" }
                             .onFocusChanged { state ->
                                 if (state.isFocused && !editing) {
-                                    val start = if (showUrl) url else ""
+                                    val start = if (showUrl) novaSearchQuery(url) ?: url else "" // edit the search words, not the address
                                     draft = TextFieldValue(start, TextRange(0, start.length))
                                 }
                                 editing = state.isFocused
@@ -288,6 +289,13 @@ private fun SuggestionRow(s: AddressSuggestion, content: Color, onClick: () -> U
     }
 }
 
-/** Scheme and trailing slash dropped for a cleaner read-only display. */
+/** Scheme and trailing slash dropped for a cleaner read-only display; a Nova Search page shows its search words. */
 private fun displayUrl(url: String): String =
-    url.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")
+    novaSearchQuery(url) ?: url.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")
+
+/** The words of a Nova Search results address (`nova://search?q=…`); null for any other page. */
+internal fun novaSearchQuery(url: String): String? {
+    if (!url.startsWith("nova://search?")) return null
+    val q = url.substringAfter('?').substringBefore('#').split('&').firstOrNull { it.startsWith("q=") } ?: return null
+    return runCatching { java.net.URLDecoder.decode(q.removePrefix("q="), "UTF-8") }.getOrNull()?.takeIf { it.isNotBlank() }
+}

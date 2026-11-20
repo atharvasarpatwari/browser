@@ -6,7 +6,7 @@ import { detectInstantAnswer } from '../../browser/omnibox/instant-answers';
 import { searchArchive, mergeResults, paginate } from '../../browser/search/nova-results';
 import type { NovaResult, ResultTab, SavedMatches } from '../../browser/search/nova-results';
 import { appendRanges } from '../components/highlight';
-import { SEARCH_SETTINGS, archiveEnabledByDefault } from '../components/search-subsystem';
+import { SEARCH_SETTINGS, ARCHIVE_ON_BY_DEFAULT } from '../components/search-subsystem';
 import type { BackfillStats } from '../../browser/search/archive-backfill';
 import type { SettingsPort } from '../components/search-subsystem';
 import { SuggestionsDropdown } from '../components/suggestions-dropdown';
@@ -202,7 +202,7 @@ class SearchPage implements IDisposable {
   // ── searching ─────────────────────────────────────────────────────────────
 
   private archiveEnabled(): boolean {
-    return this.deps.settings()?.getBoolean(SEARCH_SETTINGS.archive, archiveEnabledByDefault()) ?? archiveEnabledByDefault();
+    return this.deps.settings()?.getBoolean(SEARCH_SETTINGS.archive, ARCHIVE_ON_BY_DEFAULT) ?? ARCHIVE_ON_BY_DEFAULT;
   }
 
   /** The archive part of a search (synchronous); bookmarks and history are kept. */
@@ -436,7 +436,7 @@ class SearchPage implements IDisposable {
       return wrap;
     };
 
-    details.appendChild(toggle(SEARCH_SETTINGS.archive, archiveEnabledByDefault(), 'Index pages I visit',
+    details.appendChild(toggle(SEARCH_SETTINGS.archive, ARCHIVE_ON_BY_DEFAULT, 'Index pages I visit',
       'Lets you search the full text of visited pages. Stored only on this device; skipped in private windows and for pages with password fields.'));
     this.statusEl = el('div', 'ns-result-meta');
     this.statusEl.style.margin = '-4px 0 12px 26px';

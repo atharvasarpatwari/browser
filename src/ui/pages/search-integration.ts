@@ -10,6 +10,16 @@ import type { FetchedDocument } from '../../browser/search/archive-backfill';
 
 /** How long after startup the history/bookmarks backfill begins. */
 const BACKFILL_DELAY_MS = 20_000;
+
+/**
+ * Mobile data or Data Saver (the Android app): the automatic backfill can download a few hundred pages, so it waits for
+ * another start on Wi-Fi. Turning indexing on from the search page still starts it, and pages you visit are indexed.
+ * ponytail: checked at start only; switching to mobile data mid-run finishes the run (capped at 300 pages).
+ */
+function onMeteredConnection(): boolean {
+  const c = (globalThis.navigator as { connection?: { type?: string; saveData?: boolean } } | undefined)?.connection;
+  return c?.type === 'cellular' || c?.saveData === true;
+}
 import { SearchPage } from './search-page';
 import type { SettingsWritePort } from './search-page';
 import { FindInPage } from '../../browser/navigation-controls/find-in-page';import { createDomFindSource } from '../../browser/navigation-controls/find-page-source';
@@ -161,7 +171,10 @@ class SearchIntegration implements IDisposable {
     // Once the archive is restored, index history and bookmarks visited before indexing was on — after a pause, so
     // startup and the first page load are not slowed by it.
     void this.subsystem.archive.load().then(() => {
-      this.backfillTimer = setTimeout(() => { this.backfillTimer = null; void this.subsystem?.backfill?.start(); }, BACKFILL_DELAY_MS);
+      this.backfillTimer = setTimeout(() => {
+        this.backfillTimer = null;
+        if (!onMeteredConnection()) void this.subsystem?.backfill?.start();
+      }, BACKFILL_DELAY_MS);
     });
 
     this.keyHandler = (e) => this.onKeyDown(e);

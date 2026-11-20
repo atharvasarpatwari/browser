@@ -66,7 +66,7 @@ import { SearchIntegration } from './search-integration';
 import { nativeDownloads } from '../../browser/downloads/native-downloads';
 import { CompatController, compatBridge, isBotChallenge } from '../components/compat-controller';
 import type { CompatState } from '../components/compat-controller';
-import { SEARCH_SETTINGS, archiveEnabledByDefault } from '../components/search-subsystem';
+import { SEARCH_SETTINGS, ARCHIVE_ON_BY_DEFAULT } from '../components/search-subsystem';
 
 /** Set once the home page's "indexing is on" notice was dismissed. */
 const INDEX_NOTICE_SEEN = 'archiveNoticeSeen';
@@ -769,8 +769,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
         return true;
       },
       warmHost: (host) => dnsPrefetchHint(host),
-      // Desktop only: inside the Android shell every fetch shares the bridge's small queue with the page being viewed.
-      fetchDocument: this.config.hideChromeUI ? undefined : (url, signal) => {
+      // The backfill's fetch. In the Android app it shares the fetch bridge's 8 slots with the page being viewed, but
+      // takes at most one: one document at a time, with a pause between them.
+      fetchDocument: (url, signal) => {
         if (!this.documentLoader) return Promise.reject(new Error('No document loader'));
         return this.documentLoader.load(url, signal);
       },
@@ -2168,14 +2169,14 @@ class BrowserWindowPage implements IBrowserWindowPage {
 
   /**
    * Indexing is on by default on desktop: the home page says so once, with a one-click "Turn off", until dismissed.
-   * Not in private windows (nothing is indexed there) or inside the Android shell (off by default there).
+   * Not in private windows (nothing is indexed there) or inside the Android shell (its home page is native).
    */
   private refreshIndexNotice(): void {
     const page = this.activeNewTabPage;
     const s = this.settingsService;
     if (!page) return;
     const show = !!s && !this.config.hideChromeUI && !this.isIncognito()
-      && s.getBoolean(SEARCH_SETTINGS.archive, archiveEnabledByDefault()) && !s.getBoolean(INDEX_NOTICE_SEEN, false);
+      && s.getBoolean(SEARCH_SETTINGS.archive, ARCHIVE_ON_BY_DEFAULT) && !s.getBoolean(INDEX_NOTICE_SEEN, false);
     if (!show || !s) { page.setNotice(null); return; }
     const dismiss = (): void => { s.setValue(INDEX_NOTICE_SEEN, true); this.refreshIndexNotice(); };
     page.setNotice({

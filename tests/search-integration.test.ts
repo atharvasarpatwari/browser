@@ -1657,13 +1657,13 @@ describe('BrowserWindowPage — search wiring', () => {
       expect(area().querySelector('article a')?.textContent).toBe('Quasar notes');
     });
 
-    it('is off by default inside the Android shell (NovaStateBridge present)', async () => {
+    it('is on by default inside the Android shell too (NovaStateBridge present): Nova Search is its engine since 2.17', async () => {
       (globalThis as { NovaStateBridge?: unknown }).NovaStateBridge = {};
       try {
         page.onPageDocumentReady('https://astro.example.com/quasars', doc());
         await settle(10);
         await page.navigate('nova://search?q=quasar');
-        expect(area().querySelector('article')).toBeNull();
+        expect(area().querySelector('article')).not.toBeNull();
       } finally {
         delete (globalThis as { NovaStateBridge?: unknown }).NovaStateBridge;
       }
