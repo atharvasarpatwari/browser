@@ -199,6 +199,10 @@ function topAncestor(el: DomElement): DomElement {
 /** The current document's URL, for resolving `a.href`, `img.src` … (set by createDocumentBinding). */
 let documentUrl: () => string = () => '';
 
+/** The page viewport, for the root element's clientWidth / clientHeight (set by createGlobalEnv). */
+let rootViewport: () => { width: number; height: number } = () => ({ width: 0, height: 0 });
+export function setRootViewport(viewport: () => { width: number; height: number }): void { rootViewport = viewport; }
+
 /** A form control's validity state: required, email/url types, pattern and min/max length. */
 function validityOf(el: DomElement): { valid: boolean; valueMissing: boolean; typeMismatch: boolean; patternMismatch: boolean; tooShort: boolean; tooLong: boolean } {
   const attr = (n: string) => el.attributes.get(n);
@@ -2037,8 +2041,11 @@ function defineTreeApis(obj: JSObject, el: DomElement, domTree: IDomTree): void 
   getter('offsetLeft', () => Math.round((box()?.x ?? 0) - (offsetParentEl()?.layoutBox?.x ?? 0)));
   getter('offsetTop', () => Math.round((box()?.y ?? 0) - (offsetParentEl()?.layoutBox?.y ?? 0)));
   getter('offsetParent', () => wrapNode(offsetParentEl(), domTree));
-  const clientW = () => { const b = box(); return b ? Math.round(b.width - b.borderLeft - b.borderRight) : 0; };
-  const clientH = () => { const b = box(); return b ? Math.round(b.height - b.borderTop - b.borderBottom) : 0; };
+  // The root element's client size is the viewport's (CSSOM View §6): `documentElement.clientWidth`, the usual way
+  // scripts read the viewport width, was 0.
+  const isRoot = () => el.tagName.toLowerCase() === 'html' && el.parent?.nodeType !== 'element';
+  const clientW = () => { if (isRoot()) return Math.round(rootViewport().width); const b = box(); return b ? Math.round(b.width - b.borderLeft - b.borderRight) : 0; };
+  const clientH = () => { if (isRoot()) return Math.round(rootViewport().height); const b = box(); return b ? Math.round(b.height - b.borderTop - b.borderBottom) : 0; };
   getter('clientWidth', clientW);
   getter('clientHeight', clientH);
   getter('clientLeft', () => Math.round(box()?.borderLeft ?? 0));

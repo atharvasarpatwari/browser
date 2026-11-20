@@ -37,7 +37,7 @@ import type { IUrlParser } from '../browser/navigation/url-parser';
 import { NavigationController } from '../browser/navigation/navigation-controller';
 import type { INavigationController } from '../browser/navigation/navigation-controller';
 import { NavigationType } from '../browser/navigation/navigation-controller';
-import { setPreferredColorScheme } from '../browser/rendering/color-scheme';
+import { setPreferredColorScheme, setPrimaryPointer } from '../browser/rendering/color-scheme';
 import { Router } from '../browser/navigation/router';
 import type { IRouter } from '../browser/navigation/router';
 import { BrowserEngine } from '../browser/engine/browser-engine';
@@ -834,6 +834,8 @@ class ApplicationBootstrap {
     const darkQuery = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
     setPreferredColorScheme(darkQuery?.matches ? 'dark' : 'light');
     darkQuery?.addEventListener?.('change', (e) => setPreferredColorScheme(e.matches ? 'dark' : 'light'));
+    // Pages see the platform's pointer: touch in the Android app, a mouse on desktop (the default).
+    if (isNativeHostPresent()) setPrimaryPointer('coarse');
 
     // Wire navigation controller to history service
     const navController = this.container.resolve<INavigationController>(Tokens.NavigationController);

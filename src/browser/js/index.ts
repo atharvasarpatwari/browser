@@ -4,8 +4,8 @@ import type { INavigationController } from '../navigation/navigation-controller'
 import { Lexer } from './lexer';
 import { Parser } from './parser';
 import { Interpreter, stringMethods, functionMethod, jsToPlain, plainToJS } from './interpreter';
-import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData } from './dom-bindings';
-import { getPreferredColorScheme } from '../rendering/color-scheme';
+import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport } from './dom-bindings';
+import { getPreferredColorScheme, getPrimaryPointer } from '../rendering/color-scheme';
 import { parseColor, isParsableColor } from '../rendering/rasterizer';
 import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
 import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from './history-bindings';
@@ -2211,6 +2211,7 @@ export function createGlobalEnv(
       windowObj.properties.set(name, { value: undefined, writable: true, enumerable: true, configurable: true, getter: createNativeFunction(`get ${name}`, fn) });
     const wmethod = (name: string, fn: NativeFunction) =>
       windowObj.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: true, configurable: true });
+    setRootViewport(viewport); // documentElement.clientWidth / clientHeight
     getter('innerWidth', () => viewport().width);
     getter('innerHeight', () => viewport().height);
     getter('outerWidth', () => viewport().width);
@@ -2280,8 +2281,9 @@ export function createGlobalEnv(
             case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= parseFloat(raw);
             case 'prefers-color-scheme': return raw === getPreferredColorScheme();
             case 'prefers-reduced-motion': case 'prefers-contrast': case 'forced-colors': return raw === 'no-preference' || raw === 'none';
-            case 'hover': case 'any-hover': return raw === 'none';
-            case 'pointer': case 'any-pointer': return raw === 'coarse';
+            // The platform's pointer, as CSS sees it (it was always touch here and always a mouse in CSS).
+            case 'hover': case 'any-hover': return raw === (getPrimaryPointer() === 'fine' ? 'hover' : 'none');
+            case 'pointer': case 'any-pointer': return raw === getPrimaryPointer();
             default: return false;
           }
         });

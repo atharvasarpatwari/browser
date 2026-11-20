@@ -765,7 +765,9 @@ class DomTree implements IDomTree {
     return doc;
   }
 
-  private findDomElement(children: DomNode[], tagName: string, id?: string | null): DomElement | null {
+  // No id given means any id. It meant "no id attribute", so `<body id="bpage">` (Bing's phone page) or any <head>/<body>
+  // with an id left document.body / document.head null, and every script reading them threw.
+  private findDomElement(children: DomNode[], tagName: string, id: string | null = null): DomElement | null {
     for (const child of children) {
       if (child.nodeType === 'element') {
         const el = child as DomElement;

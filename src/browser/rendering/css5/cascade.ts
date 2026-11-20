@@ -27,7 +27,7 @@ import type {
 
 import { cssPropName, splitOnSemicolon } from './parser';
 import { matchesSelectorList, matchesSelectorListForPseudo, selectorPseudoElement } from './selector';
-import { getPreferredColorScheme } from '../color-scheme';
+import { getPreferredColorScheme, getPrimaryPointer } from '../color-scheme';
 import { controlUaDefaults } from '../form-controls';
 import { isInheritedProperty, getInitialValue, getInheritedProperties, getAllPropertyDefinitions } from './property-definitions';
 import { processCSSWideKeywords, type KeywordContext } from './css-wide-keywords';
@@ -179,6 +179,7 @@ function evaluateMediaFeature(
   // Boolean context, `(hover)`: true unless the feature has its "none" value on this screen (Media Queries 4 §2.4.2),
   // so `(forced-colors)`, `(prefers-reduced-motion)`, `(monochrome)` are false. An unknown feature is false.
   if (!feature.value || feature.value === '') {
+    if (name === 'hover' || name === 'any-hover') return getPrimaryPointer() === 'fine'; // touch: `hover: none`
     return TRUE_IN_BOOLEAN_CONTEXT.has(name);
   }
 
@@ -203,13 +204,11 @@ function evaluateMediaFeature(
     case 'inverted-colors':
       return val === 'none';
     case 'pointer':
-      return val === 'fine'; // Assume mouse
-    case 'hover':
-      return val === 'hover'; // Assume hover capable
     case 'any-pointer':
-      return val === 'fine';
+      return val === getPrimaryPointer(); // the platform's (a mouse on Windows, touch in the Android app)
+    case 'hover':
     case 'any-hover':
-      return val === 'hover';
+      return val === (getPrimaryPointer() === 'fine' ? 'hover' : 'none');
     case 'update-frequency':
       return val === 'fast';
     case 'overflow-block':
