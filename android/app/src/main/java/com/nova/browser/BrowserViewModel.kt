@@ -205,6 +205,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         onItemRemoved = { id -> downloads.removeAll { it.id == id } }
     )
 
+    init { downloader.restoreCompleted() } // finished downloads survive a restart
+
     /** Shared with NovaFetchBridge so attachment responses can hand off to the native downloader. */
     internal val nativeDownloader: NativeDownloader get() = downloader
 

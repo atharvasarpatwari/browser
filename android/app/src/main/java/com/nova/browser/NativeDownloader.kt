@@ -158,6 +158,27 @@ class NativeDownloader(
         }
     }
 
+    /**
+     * Lists the files already in the Downloads folder as completed downloads. The list lived only in memory, so
+     * after a restart the Downloads sheet said "No downloads yet" with the files still there (found by the
+     * emulator feature test, U4). The folder is the record: removing a download or "Clear completed" deletes
+     * its file. ponytail: a restored item has no source URL (nothing stored it); open, share and delete work.
+     */
+    fun restoreCompleted() {
+        for (file in finishedDownloadFiles(downloadsDir())) {
+            val id = "dl-file-${file.name}"
+            if (states.containsKey(id) || states.values.any { it.finalFile == file }) continue
+            val state = State(
+                id = id, url = "", filename = file.name, mimeType = mimeTypeFor(file.name),
+                partFile = File(file.path + ".part"), finalFile = file, createdAt = file.lastModified(),
+                requestHeaders = emptyMap(), receivedBytes = file.length(), totalBytes = file.length(),
+                state = DownloadState.COMPLETED, completedAt = file.lastModified()
+            )
+            states[id] = state
+            emit(state)
+        }
+    }
+
     fun activeCount(): Int = states.values.count { it.state.isActive }
 
     // ── Internals ────────────────────────────────────────────────────────────
@@ -429,6 +450,10 @@ private object FileProviderCompat {
             file
         )
 }
+
+/** The finished downloads in [dir], oldest first: every file but the ".part" of an unfinished or interrupted one. */
+internal fun finishedDownloadFiles(dir: File): List<File> =
+    (dir.listFiles() ?: emptyArray()).filter { it.isFile && !it.name.endsWith(".part") }.sortedBy { it.lastModified() }
 
 /** "report.pdf", 2 -> "report (2).pdf"; n == 0 returns the name unchanged. */
 internal fun numberedFilename(name: String, n: Int): String {

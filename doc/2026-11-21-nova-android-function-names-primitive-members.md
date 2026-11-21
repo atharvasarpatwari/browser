@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-21
 **Session:** "keep improving the nova app and update analytics.html and test on device" (follows `2026-11-21-nova-android-yahoo-parser-gaps.md`)
-**Status:** In Progress. The fixes are committed with tests; the full suite, the APK build and the emulator test were not run (usage limit).
+**Status:** Completed. Committed with tests; the full suite, the APK build and the emulator test ran in the end-to-end pass that followed (`2026-11-21-end-to-end-test-pass-windows-android.md`).
 
 ---
 
@@ -30,7 +30,17 @@ Two engine fixes, found from the emulator's remaining script errors:
 **Fix:** non-object primitives go to `getPropertyValue`.
 
 ## Found, not fixed
-- Yahoo, offline: behind that error, an inline script now fails with "TypeError: Incorrect invocation". The text is in neither the page nor the engine source, so it is probably a host built-in called detached. Next step: find which.
+- **Yahoo, offline: "TypeError: Incorrect invocation"** now shows behind that error. Traced with an instrumented copy of the script:
+  - It is thrown by core-js's `anInstance` check in Yahoo's `polyfills-….js` (the blocking polyfill bundle, 112 KB).
+  - The object passed in has a prototype carrying `constructor`, core-js's polyfilled `Symbol(Symbol.toStringTag)_1`/`Symbol(Symbol.iterator)_1`, `values`/`keys`/`entries`, and the proposal methods `deleteAll`/`emplace`.
+  - The expected prototype is Nova's native `Map.prototype` (`get|set|has|delete|clear|size|…`).
+  - So core-js has replaced Nova's `Symbol` (its feature checks fail) and decorates a Map prototype that is not the one Nova's native `Map` instances use.
+  - Ruled out with small cases, all correct in Nova:
+    - `X.prototype.isPrototypeOf(new X())`;
+    - core-js's `uncurryThis` (`Function.prototype.bind.bind(call, call)`);
+    - reassigning `C.prototype` (before or after reads, through `(f = …).prototype = c`, `defineProperty`);
+    - native `Map.prototype` identity.
+  - Next step: run core-js's Symbol and collection feature checks in Nova to see which fail, and fix the built-in rather than the polyfill path.
 - All 93 saved site scripts (DuckDuckGo, Bing, Yahoo, Microsoft, Wikipedia) parse with this parser.
 
 ## Files Modified
@@ -52,5 +62,7 @@ npx vitest run (6 JS test files incl. the new one)      -> 6 files, 91 tests pas
 Wikipedia bundle (967 KB) through Nova's parser         -> before: "Expected LParen, got Set" at 901:300; after: parses
 93 saved site scripts through Nova's parser             -> all parse
 Yahoo offline probe                                     -> "'type' in 1" gone; "TypeError: Incorrect invocation" remains
-Full suite, APK build, emulator                         -> not run (usage limit)
+Full suite (in the end-to-end pass)                     -> Test Files 365 passed (365); Tests 11620 passed (11620)
+Emulator, en.m.wikipedia.org                            -> 0 script errors (was 1: "Expected LParen, got Set")
+Emulator, www.yahoo.com                                 -> 1 error, "TypeError: Incorrect invocation" (core-js, open)
 ```

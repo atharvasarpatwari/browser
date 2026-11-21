@@ -428,8 +428,14 @@ class NavigationBridge implements INavigationBridge {
 
       const tab = this.tabs.activeTab;
       if (tab) {
+        const before = { url: tab.url, title: tab.title };
         tab.setUrl(result.entry.url);
-        tab.setTitle(this._titleFor(result.entry));
+        // The host-name fallback never replaces a real title the tab already has for this page: compatibility
+        // mode stops Nova's own load (2.16.5), which then completes here with no title and named the tab
+        // "127.0.0.1" over the title the compatibility view had just set.
+        const title = this._titleFor(result.entry);
+        const fallback = title === (result.entry.parsedUrl?.hostname || result.entry.url);
+        if (!(fallback && before.url === result.entry.url && before.title)) tab.setTitle(title);
         tab.setLoading(false);
       }
 

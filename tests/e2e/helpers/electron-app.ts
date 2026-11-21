@@ -145,16 +145,24 @@ async function submitInOmnibox(page: Page, text: string): Promise<void> {
 }
 
 /**
- * Page-bitmap coordinates (CSS px of the 1920-wide page) inside the `/links` page's link block and image: the heading
- * and the 300 px spacer put the link at about y 390–590 and the image at about 590–890 (generous: ±60 px of slack).
+ * Page-bitmap coordinates inside the `/links` page's link block and image: the heading and the 300 px spacer put the
+ * link at about y 390–590 and the image at about 590–890 (generous: ±60 px of slack).
+ * Since 2.16.5 the page is laid out at the window's width and drawn 1:1, so the bitmap is the content area: about
+ * 1280×691 for the 1280×800 test window. Points must lie inside it: the old 1920-wide page's x 1800 and y 740–900
+ * were off the bitmap, and a drag ended outside the window, so selecting and right-clicking failed.
  */
 const LINK_AT = { x: 400, y: 490 };
-/** On the first word ("Alpha") of the `/select` page's line of text; a point far to the right of that line is past its end. */
-const TEXT_AT = { x: 40, y: 452 };
-const PAST_TEXT_END = { x: 1800, y: 452 };
-const IMAGE_AT = { x: 150, y: 740 };
-/** A page point nothing is at. */
-const EMPTY_AT = { x: 1500, y: 900 };
+/**
+ * On the first word ("Alpha") of the `/select` page's line of text, whose glyphs span y 391–429 (measured: the
+ * heading, then the 300 px spacer); a point to the right of that line is past its end (it ends near x 700).
+ * y 452 was below the glyphs: a double-click there still picked the nearest line, but a right-click there is
+ * off the selection, so the menu (rightly) cleared it and offered no "Search for …".
+ */
+const TEXT_AT = { x: 40, y: 410 };
+const PAST_TEXT_END = { x: 1200, y: 410 };
+const IMAGE_AT = { x: 150, y: 640 };
+/** A page point nothing is at (right of the image, below the full-width link, below the `/select` line). */
+const EMPTY_AT = { x: 1000, y: 650 };
 
 /**
  * Where a point of the page bitmap lands in the window: the bitmap is scaled into the content area with

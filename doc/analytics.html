@@ -613,6 +613,40 @@ kbd{background:rgba(255,255,255,0.08);border:1px solid var(--glass-border);borde
 </script>
 <!-- ROOT-CAUSE-TRACKER:END -->
 
+<!-- E2E-RUNS:START -->
+<div class="insights-card glass" id="e2eRuns">
+  <h3>🧪 End-to-End Test Runs</h3>
+  <div class="todo-sub">Each end-to-end pass over the real apps: the Windows app driven by Playwright, and the Android app on a device or the emulator (smoke test, feature test, live sites). One row per suite and run; newest first. Rows come from the <code>e2eData</code> block below.</div>
+  <div class="todo-input-row">
+    <input type="search" id="e2eFilter" placeholder="Filter runs (e.g. Windows, emulator, Yahoo)" style="flex:1;min-width:0;padding:8px 10px;border-radius:8px;border:1px solid var(--border, #444);background:transparent;color:inherit">
+    <span id="e2eCount" style="align-self:center;white-space:nowrap"></span>
+  </div>
+  <div class="table-scroll table-scroll--tall">
+    <table class="leader-table" id="e2eTable">
+      <thead><tr><th>Date</th><th>Platform</th><th>Device</th><th>Suite</th><th>Passed</th><th>Failed</th><th>Skipped</th><th>Notes</th><th>Change log</th></tr></thead>
+      <tbody id="e2eBody"></tbody>
+    </table>
+  </div>
+</div>
+<script type="application/json" id="e2eData">[{"date":"2026-11-19","platform":"Windows","device":"this PC (Electron)","suite":"Playwright Electron E2E","passed":19,"failed":0,"skipped":0,"notes":"Phase 2 compatibility mode run (the suite had 19 tests then)","doc":"2026-11-19-nova-windows-phase-2-compatibility-mode.md"},{"date":"2026-11-21","platform":"Windows","device":"this PC (Electron, 1280×800 @125%)","suite":"Playwright Electron E2E — first run","passed":4,"failed":1,"skipped":16,"notes":"Stale address-bar expectation (search words since 2.16.5); the serial suite stopped there","doc":"2026-11-21-end-to-end-test-pass-windows-android.md"},{"date":"2026-11-21","platform":"Windows","device":"this PC (Electron, 1280×800 @125%)","suite":"Playwright Electron E2E — final","passed":21,"failed":0,"skipped":0,"notes":"After test points fitted the 1:1 page and the compatibility-mode tab title fix. Intermittent in 5 runs: archive save on fast close (1), fidelity 'overflow' fixture (1)","doc":"2026-11-21-end-to-end-test-pass-windows-android.md"},{"date":"2026-11-21","platform":"Android","device":"emulator NovaEmu (Android 14, swiftshader)","suite":"Smoke test (install, launch, boot, bridge, tabs)","passed":10,"failed":0,"skipped":0,"notes":"Cold start 6.7 s; a slow first frame no longer fails the launch check","doc":"2026-11-21-end-to-end-test-pass-windows-android.md"},{"date":"2026-11-21","platform":"Android","device":"emulator NovaEmu (Android 14, swiftshader)","suite":"Feature test + UI checks — first run","passed":13,"failed":6,"skipped":1,"notes":"U2–U4 looked for toolbar buttons now in the ⋮ menu; #5 script error","doc":"2026-11-21-end-to-end-test-pass-windows-android.md"},{"date":"2026-11-21","platform":"Android","device":"emulator NovaEmu (Android 14, swiftshader)","suite":"Feature test + UI checks — final","passed":16,"failed":3,"skipped":1,"notes":"Open: #5 no position on the emulator, #6 combined camera+mic is all-or-nothing (and no mic with -no-audio), #13 first launch frame; #3 needs a release APK. Downloads now survive a restart (U4)","doc":"2026-11-21-end-to-end-test-pass-windows-android.md"},{"date":"2026-11-21","platform":"Android","device":"emulator NovaEmu (Android 14, swiftshader)","suite":"Live sites (load with no script errors)","passed":3,"failed":1,"skipped":0,"notes":"en.m.wikipedia.org 40.0 s, 0 errors (was 1); www.bing.com 4.7 s, 0; duckduckgo.com 7.5 s, 0; www.yahoo.com 29.6 s, 1 (core-js \"Incorrect invocation\", open)","doc":"2026-11-21-end-to-end-test-pass-windows-android.md"}]</script>
+<script>
+(function(){
+  var rows=[];try{rows=JSON.parse(document.getElementById('e2eData').textContent)}catch(e){return}
+  var body=document.getElementById('e2eBody'),count=document.getElementById('e2eCount'),input=document.getElementById('e2eFilter');
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+  function num(n,color){return n>0&&color?'<b style="color:var('+color+')">'+n+'</b>':String(n)}
+  function render(){
+    var q=(input.value||'').toLowerCase().trim();
+    var shown=rows.filter(function(r){return !q||(r.date+' '+r.platform+' '+r.device+' '+r.suite+' '+r.notes+' '+r.doc).toLowerCase().indexOf(q)>=0}).slice().reverse();
+    body.innerHTML=shown.map(function(r){return '<tr><td>'+esc(r.date)+'</td><td>'+esc(r.platform)+'</td><td>'+esc(r.device)+'</td><td><b>'+esc(r.suite)+'</b></td><td>'+num(r.passed,'--green')+'</td><td>'+num(r.failed,'--red')+'</td><td>'+num(r.skipped,'--amber')+'</td><td>'+esc(r.notes)+'</td><td><a href="'+encodeURI(r.doc)+'">'+esc(r.doc.replace(/\.md$/,''))+'</a></td></tr>'}).join('');
+    var p=0,f=0;shown.forEach(function(r){p+=r.passed;f+=r.failed});
+    count.textContent=shown.length+' of '+rows.length+' runs · '+p+' passed, '+f+' failed';
+  }
+  input.addEventListener('input',render);render();
+})();
+</script>
+<!-- E2E-RUNS:END -->
+
 <div class="todo-section glass" id="todo">
   <h3>🌙 Tomorrow's To-Do List</h3>
   <div class="todo-sub" id="todoDateLabel">Plan for tomorrow</div>
@@ -1335,7 +1369,8 @@ const DOCS = [
 {file:"2026-11-20-nova-android-body-id-root-viewport-pointer.md",date:"2026-11-20",title:"Nova Android: document.body Null on body id, Root Element Viewport Size, Platform Pointer (Emulator)",category:"Android",tests:4,status:"Completed",rootCauses:3,filesModified:6,filesCreated:2},
 {file:"2026-11-21-nova-android-class-expressions-document-write.md",date:"2026-11-21",title:"Nova Android: DuckDuckGo Script Loop: Class Expressions, document.write, currentScript; Script innerHTML (Emulator)",category:"Android",tests:8,status:"Completed",rootCauses:6,filesModified:6,filesCreated:2},
 {file:"2026-11-21-nova-android-yahoo-parser-gaps.md",date:"2026-11-21",title:"Nova Android: Yahoo Chunks Parse: ?. Before a Digit, Keyword Keys With Defaults, for await (Emulator)",category:"Android",tests:4,status:"Completed",rootCauses:3,filesModified:4,filesCreated:2},
-{file:"2026-11-21-nova-android-function-names-primitive-members.md",date:"2026-11-21",title:"Nova Android: Function Expressions Named set, Property Reads on Numbers (Wikipedia, Yahoo)",category:"Android",tests:2,status:"In Progress",rootCauses:2,filesModified:2,filesCreated:2}
+{file:"2026-11-21-nova-android-function-names-primitive-members.md",date:"2026-11-21",title:"Nova Android: Function Expressions Named set, Property Reads on Numbers (Wikipedia, Yahoo)",category:"Android",tests:2,status:"Completed",rootCauses:2,filesModified:2,filesCreated:2},
+{file:"2026-11-21-end-to-end-test-pass-windows-android.md",date:"2026-11-21",title:"End-to-End Test Pass: Windows (Playwright 21/21) and Android Emulator (Smoke, Feature, Live Sites)",category:"Android",tests:3,status:"Completed",rootCauses:4,filesModified:10,filesCreated:1}
 
 ];
 

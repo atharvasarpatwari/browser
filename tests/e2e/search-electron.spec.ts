@@ -63,7 +63,7 @@ test('plain text lands on Nova search; the search page is rendered by the window
   await submitInOmnibox(page, 'hello world');
   await expect(page.locator('.content-area h1')).toHaveText('Nova Search', { timeout: 30_000 });
   await expect(page.locator('.content-area input[type="search"]')).toHaveValue('hello world');
-  await expect(omnibox(page)).toHaveValue('nova://search?q=hello%20world');
+  await expect(omnibox(page)).toHaveValue('hello world'); // the search words, not nova://search?q=… (2.16.5)
 });
 
 test('a local page is painted by the engine and can be searched with Ctrl+F', async () => {
@@ -294,7 +294,7 @@ test('text on a rendered page can be selected, copied, and searched from the rig
   await expect(menu.getByText(/^Ask Nova AI about “Alpha bravo charlie/)).toBeVisible();
   await menu.getByText(/^Search Nova for “Alpha bravo charlie/).click();
   await expect(page.locator('.nova-tab')).toHaveCount(2);
-  await expect(omnibox(page)).toHaveValue(/^nova:\/\/search\?q=Alpha%20bravo/, { timeout: 30_000 });
+  await expect(omnibox(page)).toHaveValue(/^Alpha bravo/, { timeout: 30_000 }); // the search words (2.16.5)
 
   // Back on the first tab, a click elsewhere ends the selection; Ctrl+A selects the whole page's text.
   await page.locator('.nova-tab').first().click();
@@ -344,7 +344,8 @@ test('a long page scrolls with the wheel, the keys and the scrollbar; clicks lan
   await expect.poll(redPixels, { timeout: 15_000 }).toBeGreaterThan(50_000);
 
   // Clicks land on what is shown: the link, at the bottom of the page, is found by a right-click there.
-  const onLink = await pagePointToClient(page, { x: 400, y: 1000 });
+  // At the bottom, the 200 px link fills the last 200 px of the ~691 px bitmap (the page is drawn 1:1 since 2.16.5).
+  const onLink = await pagePointToClient(page, { x: 400, y: 600 });
   await page.mouse.click(onLink.x, onLink.y, { button: 'right' });
   await expect(menu.getByText('Open link in new tab', { exact: true })).toBeVisible(); // found at its scrolled position
   await expect(menu.getByText(/^Search Nova for “Read about quasars”/)).toBeVisible();
@@ -425,14 +426,15 @@ test('the + button and Ctrl+T open a new tab showing the New Tab page', async ()
 
   await page.locator('.nova-new-tab').click();
   await expect(page.locator('.nova-tab')).toHaveCount(2);
-  await expect(omnibox(page)).toHaveValue('about:newtab');
-  await expect(page.getByText('Nova Browser', { exact: true }).first()).toBeVisible({ timeout: 15_000 }); // the page, not a spinner
+  await expect(omnibox(page)).toHaveValue(''); // a new tab shows an empty box with its placeholder (2.16.5)
+  // The page, not a spinner: the search-engine home (phase 1) has the Nova heading and its search box.
+  await expect(page.getByRole('textbox', { name: 'Search Nova or type a web address' }).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Loading', { exact: false })).toHaveCount(0);
 
   await page.locator('.content-area').click({ position: { x: 5, y: 5 } });
   await page.keyboard.press('Control+t');
   await expect(page.locator('.nova-tab')).toHaveCount(3);
-  await expect(omnibox(page)).toHaveValue('about:newtab');
+  await expect(omnibox(page)).toHaveValue('');
 });
 
 test('right-clicking a rendered page offers its links, its images and the page itself', async () => {

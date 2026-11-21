@@ -370,6 +370,25 @@ describe('NavigationBridge', () => {
       expect(tab.calls.setUrl).toContain('https://example.com/');
     });
 
+    it('navigate() does not replace a real title with the host-name fallback for the same page (compatibility mode)', async () => {
+      const { bridge, nav, tab } = buildBridge();
+      // Compatibility mode titled the tab from its own view; Nova's stopped load then completes with no title.
+      tab.tabState.url = 'https://example.com/';
+      tab.tabState.title = 'Tracked page';
+      nav.navigate.mockResolvedValueOnce({ success: true, entry: makeEntry('https://example.com', { title: '' }), error: undefined, state: 'complete' });
+      await bridge.navigate('https://example.com');
+      expect(tab.title).toBe('Tracked page');
+    });
+
+    it('navigate() still names an untitled new page after its host', async () => {
+      const { bridge, nav, tab } = buildBridge();
+      tab.tabState.url = 'https://old.example/';
+      tab.tabState.title = 'Old page';
+      nav.navigate.mockResolvedValueOnce({ success: true, entry: makeEntry('https://example.com', { title: '' }), error: undefined, state: 'complete' });
+      await bridge.navigate('https://example.com');
+      expect(tab.title).toBe('example.com');
+    });
+
     it('navigate() should emit urlNavigated event', async () => {
       const { bridge } = buildBridge();
       const handler = vi.fn();
