@@ -617,7 +617,9 @@ export class Parser {
     let generator = false;
     if (this.is(TokenType.Generator) || this.is(TokenType.Star)) { this.advance(); generator = true; }
     let id: AST.Identifier | null = null;
-    if (this.is(TokenType.Identifier)) {
+    // Any name, contextual keywords included: Wikipedia's `set: function set(key, value) {…}` failed
+    // with "Expected LParen, got Set" and took its whole module bundle with it.
+    if (!this.is(TokenType.LParen) && /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(this.peek().value ?? '')) {
       id = { type: 'Identifier', name: this.peek().value };
       this.advance();
     }

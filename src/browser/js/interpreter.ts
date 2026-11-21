@@ -1966,6 +1966,9 @@ export class Interpreter {
     const key = expr.computed
       ? toString(this.evalExpr(expr.property, env))
       : (expr.property as AST.Identifier).name;
+    // A number or boolean (`n.foo`, `flag.toString`): it fell into the object path, whose
+    // `'type' in obj` threw the host's "Cannot use 'in' operator to search for 'type' in 1" (Yahoo).
+    if (typeof obj !== 'object') return this.getPropertyValue(obj, key);
 
     // Closure (function) objects: provide .length, .name, .prototype, .constructor
     if ('type' in (nativeObj as any) && (nativeObj as any).type === 'closure') {
