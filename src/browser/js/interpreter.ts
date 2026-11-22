@@ -1454,7 +1454,11 @@ export class Interpreter {
       // A regex literal: build a real RegExp through the page's RegExp constructor. It used to
       // evaluate to its source string, so /re/.test() was undefined and "s".match(/re/) failed.
       const re = expr.value as { type: string; pattern?: string; flags?: string };
-      const ctor = env.get('RegExp') as { nativeFn?: (t: JSValue, a: JSValue[]) => JSValue } | undefined;
+      // The built-in RegExp, not whatever `RegExp` names now: core-js replaces the global with its own wrapper
+      // (no native constructor), and every regex literal after that became its source string (Yahoo, BBC).
+      let root = env;
+      while (root.parent) root = root.parent;
+      const ctor = (root.regExpIntrinsic ?? env.get('RegExp')) as { nativeFn?: (t: JSValue, a: JSValue[]) => JSValue } | undefined;
       if (re.type === 'RegExp' && ctor?.nativeFn) return ctor.nativeFn(undefined, [re.pattern ?? '', re.flags ?? '']);
       return expr.raw;
     }
@@ -1564,9 +1568,17 @@ export class Interpreter {
       case '>>': return toNumber(left) >> toNumber(right);
       case '>>>': return toNumber(left) >>> toNumber(right);
       case 'instanceof': return instanceofCheck(left, right);
-      case 'in': return typeof right === 'object' && right !== null
-        ? (right as JSObject).properties.has(toString(left))
-        : false;
+      case 'in': {
+        // The prototype chain counts (`'has' in Map.prototype`, `'toString' in obj`), and a function without a
+        // property map yet (they get one lazily) has its built-in ones. It read only own properties, and threw the
+        // host's "Cannot read properties of undefined (reading 'has')" on such a function: core-js stopped there.
+        if (typeof right !== 'object' || right === null) return false;
+        const key = toString(left);
+        for (let o: JSObject | null = right as JSObject, d = 0; o && d < 64; o = o.prototype ?? null, d++) {
+          if (o.properties?.has(key)) return true;
+        }
+        return 'closure' in (right as object) && ['length', 'name', 'prototype', 'call', 'apply', 'bind'].includes(key);
+      }
       default: return undefined;
     }
   }
@@ -1956,11 +1968,7 @@ export class Interpreter {
       if (key === 'length') return (obj as string).length;
       const idx = parseInt(key, 10);
       if (!isNaN(idx)) return (obj as string)[idx] ?? undefined;
-      const strMethods = stringMethods(obj as string);
-      if (Object.prototype.hasOwnProperty.call(strMethods, key)) {
-        return createNativeFunction(key, strMethods[key]);
-      }
-      return undefined;
+      return this.stringMember(obj as string, key);
     }
     const nativeObj = obj as JSObject;
     const key = expr.computed
@@ -2014,14 +2022,29 @@ export class Interpreter {
     return objectPrototypeMember(key);
   }
 
+  /**
+   * A string primitive's member: String.prototype's, whose methods take `this` and where polyfills are added, else
+   * the built-in method. It was always a method bound to that one string, so `''.slice.call(s, 8, -1)` sliced ''
+   * (core-js's classof() then named every object '', and its RegExp getters threw), and methods core-js added
+   * to String.prototype were missing on strings.
+   */
+  private stringMember(s: string, key: string): JSValue {
+    let root: Environment = this.globalEnv;
+    while (root.parent) root = root.parent;
+    for (let p: JSObject | null = root.stringPrototype, d = 0; p && d < 8; p = p.prototype ?? null, d++) {
+      const desc = p.properties.get(key);
+      if (desc) return desc.getter ? callJSFunction(desc.getter, s, []) : desc.value;
+    }
+    const strMethods = stringMethods(s);
+    return Object.prototype.hasOwnProperty.call(strMethods, key) ? createNativeFunction(key, strMethods[key]) : undefined;
+  }
+
   private getPropertyValue(obj: JSValue, key: string): JSValue {
     if (typeof obj === 'string') {
-      const strMethods = stringMethods(obj as string);
       if (key === 'length') return (obj as string).length;
       const idx = parseInt(key, 10);
       if (!isNaN(idx)) return (obj as string)[idx] ?? undefined;
-      if (Object.prototype.hasOwnProperty.call(strMethods, key)) return createNativeFunction(key, strMethods[key]);
-      return undefined;
+      return this.stringMember(obj as string, key);
     }
     if (typeof obj === 'number') {
       const numMethods: Record<string, NativeFunction> = {

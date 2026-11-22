@@ -586,18 +586,27 @@ export function createGlobalEnv(
       if (!jsObj.properties) (jsObj as { properties: Map<string, unknown> }).properties = new Map();
       if (typeof desc === 'object' && desc !== null) {
         const d = desc as JSObject;
-        const val = d.properties.get('value');
+        const field = (k: string) => d.properties.get(k);
         // Accessor descriptors: `get`/`set` were dropped, so a defined getter read undefined.
         const isFn = (v: unknown): v is JSFunction => typeof v === 'object' && v !== null && (v as { type?: string }).type === 'closure';
-        const getter = d.properties.get('get')?.value;
-        const setter = d.properties.get('set')?.value;
+        const getter = field('get')?.value;
+        const setter = field('set')?.value;
+        const isAccessor = field('get') !== undefined || field('set') !== undefined;
+        const isData = field('value') !== undefined || field('writable') !== undefined;
+        // An existing property keeps every attribute the descriptor leaves out (ECMA-262 §10.1.6.3). It was
+        // rebuilt from the descriptor alone, so `defineProperty(F, 'prototype', { writable: false })` (Babel's
+        // _createClass, core-js) set F.prototype to undefined: class methods vanished, and core-js's Map
+        // wrapper lost Map.prototype (Yahoo's and BBC's "Incorrect invocation").
+        const old = jsObj.properties.get(prop);
+        const keepData = old && !isAccessor && !(old.getter || old.setter);
+        const keepAccessor = old && !isData && (old.getter || old.setter);
         jsObj.properties.set(prop, {
-          value: val ? val.value : undefined,
-          writable: !!(d.properties.get('writable')?.value),
-          enumerable: !!(d.properties.get('enumerable')?.value),
-          configurable: !!(d.properties.get('configurable')?.value),
-          ...(isFn(getter) ? { getter } : {}),
-          ...(isFn(setter) ? { setter } : {}),
+          value: field('value') ? field('value')!.value : keepData ? old.value : undefined,
+          writable: field('writable') ? !!field('writable')!.value : keepData ? old.writable : false,
+          enumerable: field('enumerable') ? !!field('enumerable')!.value : old ? old.enumerable : false,
+          configurable: field('configurable') ? !!field('configurable')!.value : old ? old.configurable : false,
+          ...(isFn(getter) ? { getter } : keepAccessor && old.getter ? { getter: old.getter } : {}),
+          ...(isFn(setter) ? { setter } : keepAccessor && old.setter ? { setter: old.setter } : {}),
         });
       }
       return jsObj;
@@ -849,6 +858,11 @@ export function createGlobalEnv(
     }),
     writable: true, enumerable: false, configurable: true,
   });
+  // `Symbol.prototype` was undefined, so core-js's check `Object(Symbol()) instanceof Symbol` failed: it judged
+  // Symbol broken and replaced it, and with it Map, Set, Promise… (Yahoo's and BBC's "Incorrect invocation").
+  // ponytail: symbols are objects here, so `Symbol() instanceof Symbol` is true too (false for a real primitive).
+  symbolCtorObj.properties.set('prototype', { value: symbolProto, writable: false, enumerable: false, configurable: false });
+  symbolProto.properties.set('constructor', { value: symbolCtorObj, writable: true, enumerable: false, configurable: true });
   env.setLocal('Symbol', symbolCtorObj);
 
   // Symbol well-known symbols
@@ -1020,6 +1034,7 @@ export function createGlobalEnv(
   }
   regExpCtorObj.properties.set('prototype', { value: regExpProto, writable: false, enumerable: false, configurable: false });
   env.setLocal('RegExp', regExpCtorObj);
+  env.regExpIntrinsic = regExpCtorObj;
 
   // Intl (it did not exist: `new Intl.NumberFormat(...)` threw, and pages that format prices,
   // dates or plurals stopped there). Each constructor wraps the platform's own formatter.
@@ -2030,6 +2045,7 @@ export function createGlobalEnv(
       writable: true, enumerable: false, configurable: true,
     });
   }
+  env.stringPrototype = stringProto;
   arrayProto.properties.set(ITERATOR_KEY, {
     value: createNativeFunction('[Symbol.iterator]', (_this) => {
       if (typeof _this !== 'object' || _this === null) return undefined;

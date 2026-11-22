@@ -240,6 +240,8 @@ function effectiveTextAlign(el: DomElement): string | undefined {
 
 /** Elements whose content is outside CSS (replaced, CSS 2.2 §3.1) or drawn as a control. */
 const REPLACED_TAGS = new Set(['img', 'video', 'canvas', 'iframe', 'embed', 'object', 'svg', 'input', 'select', 'textarea', 'button', 'audio', 'meter', 'progress', 'picture']);
+/** Replaced elements whose content width is their intrinsic width (resolveIntrinsicSize), never their children's. */
+const MEASURED_AS_REPLACED = new Set(['img', 'video', 'canvas', 'iframe', 'embed', 'object', 'svg']);
 
 /** `flex` shorthand → grow, shrink, basis (CSS Flexbox §7.2); null when it doesn't parse. */
 export function parseFlexShorthand(value: string): { grow: number; shrink: number; basis: string } | null {
@@ -2604,6 +2606,13 @@ class LayoutEngine implements ILayoutEngine {
   private measureCache = new Map<string, number>();
 
   private measureContentWidth(el: DomElement, availableWidth: number, fontSize: number, domTree?: IDomTree, flex = false, uncapped = false): number {
+    // A replaced element (img, svg, video…) is as wide as its intrinsic width. It has no laid-out content, so it
+    // measured 0, and every shrink-to-fit box around one collapsed: DuckDuckGo's logo (an svg with
+    // `width: auto; height: 124px` and a viewBox, centred in a flex column) was laid out 0 px wide and never drawn.
+    if (MEASURED_AS_REPLACED.has(el.tagName.toLowerCase())) {
+      const w = this.resolveIntrinsicSize(el).width ?? 0;
+      return uncapped ? w : Math.min(availableWidth, w);
+    }
     if (skipsChildLayout(el)) return 0;
     const cacheKey = `${el.domId}|${availableWidth}|${fontSize}|${flex ? 1 : 0}${uncapped ? 1 : 0}`;
     const known = this.measureCache.get(cacheKey);

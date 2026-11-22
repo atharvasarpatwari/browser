@@ -100,13 +100,38 @@ interface AbortControllerInternal {
 const headersState = new WeakMap<JSObject, HeadersInternal>();
 const responseState = new WeakMap<JSObject, ResponseInternal>();
 const requestState = new WeakMap<JSObject, RequestInternal>();
+
+/**
+ * The classes' prototypes, so `Headers.prototype` exists and instances are `instanceof Headers`. They were missing,
+ * and core-js's fetch wrapper (`uncurryThis(Headers.prototype.has)`, `Request.prototype.constructor = …`) threw
+ * "Cannot read properties of undefined", which stopped Yahoo's and BBC's polyfill bundles part-way.
+ * Headers methods run on any Headers: they call that instance's own method.
+ */
+const HEADERS_PROTO = createObject(null);
+const RESPONSE_PROTO = createObject(null);
+const REQUEST_PROTO = createObject(null);
+for (const name of ['get', 'set', 'has', 'append', 'delete', 'forEach', 'entries', 'keys', 'values']) {
+  HEADERS_PROTO.properties.set(name, {
+    value: createNativeFunction(name, (t, a) => {
+      const own = typeof t === 'object' && t !== null && headersState.has(t as JSObject) ? (t as JSObject).properties.get(name)?.value as JSFunction | undefined : undefined;
+      if (!own?.nativeFn) throw new TypeError(`Headers.prototype.${name}: Illegal invocation`);
+      return own.nativeFn(t, a);
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+}
+function linkPrototype(ctor: JSObject, proto: JSObject): JSObject {
+  ctor.properties.set('prototype', { value: proto, writable: false, enumerable: false, configurable: false });
+  proto.properties.set('constructor', { value: ctor, writable: true, enumerable: false, configurable: true });
+  return ctor;
+}
 const signalState = new WeakMap<JSObject, AbortSignalInternal>();
 const controllerState = new WeakMap<JSObject, AbortControllerInternal>();
 
 // ── Headers class ────────────────────────────────────────────────────────────
 
 function buildHeadersInstance(eventLoop: EventLoop, internal: HeadersInternal): JSObject {
-  const obj = createObject(null);
+  const obj = createObject(HEADERS_PROTO);
   headersState.set(obj, internal);
 
   obj.properties.set('get', {
@@ -235,13 +260,13 @@ export function createHeadersClass(_eventLoop: EventLoop): JSObject {
 
     return buildHeadersInstance(_eventLoop, internal);
   };
-  return ctor;
+  return linkPrototype(ctor, HEADERS_PROTO);
 }
 
 // ── Response class ───────────────────────────────────────────────────────────
 
 function buildResponseInstance(eventLoop: EventLoop, internal: ResponseInternal): JSObject {
-  const obj = createObject(null);
+  const obj = createObject(RESPONSE_PROTO);
   responseState.set(obj, internal);
 
   // Read-only getters — use PropertyDescriptor getter field so values are live
@@ -432,13 +457,13 @@ export function createResponseClass(eventLoop: EventLoop): JSObject {
     writable: true, enumerable: true, configurable: true,
   });
 
-  return ctor;
+  return linkPrototype(ctor, RESPONSE_PROTO);
 }
 
 // ── Request class ────────────────────────────────────────────────────────────
 
 function buildRequestInstance(eventLoop: EventLoop, internal: RequestInternal): JSObject {
-  const obj = createObject(null);
+  const obj = createObject(REQUEST_PROTO);
   requestState.set(obj, internal);
 
   obj.properties.set('url', {
@@ -551,7 +576,7 @@ export function createRequestClass(eventLoop: EventLoop): JSObject {
     };
     return buildRequestInstance(eventLoop, internal);
   };
-  return ctor;
+  return linkPrototype(ctor, REQUEST_PROTO);
 }
 
 // DOMException shim (simplified) — the runtime represents exceptions as strings

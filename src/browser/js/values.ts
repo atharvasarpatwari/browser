@@ -177,6 +177,10 @@ export class Environment {
   readonly parent: Environment | null;
   /** The root scope's global object (window), whose properties are also global variables. */
   private globalObject: JSObject | null = null;
+  /** The built-in RegExp constructor (root scope only): regex literals are made with it, whatever `RegExp` names now. */
+  regExpIntrinsic: JSValue = undefined;
+  /** The built-in String.prototype (root scope only): where a string primitive's members are looked up. */
+  stringPrototype: JSObject | null = null;
 
   constructor(parent: Environment | null = null) {
     this.parent = parent;
@@ -368,7 +372,10 @@ export function toPrimitive(val: JSValue, hint: 'string' | 'number' | 'default')
       const desc = p.properties?.get(key);
       if (desc) return desc.getter ? callJSFunction(desc.getter, obj, []) : desc.value;
     }
-    return undefined;
+    // Then Object.prototype, as member access does (objectPrototypeMember): a plain object's chain may not reach it,
+    // so String(obj) skipped Object.prototype.toString and its Symbol.toStringTag, and core-js's check
+    // `String(o) === '[object z]'` failed: it replaced Object.prototype.toString with one that said "[object ]".
+    return OBJECT_PROTOTYPE.properties.get(key)?.value;
   };
   for (const key of hint === 'string' ? ['toString', 'valueOf'] : ['valueOf', 'toString']) {
     const fn = find(key);
@@ -444,7 +451,9 @@ export function instanceofCheck(left: JSValue, right: JSValue): boolean {
   const rightObj = right as JSObject;
   const isClass = rightObj.type === 'class';
   const isClosure = 'closure' in right;
-  const isNativeFn = isClosure || (rightObj.type === 'function' && rightObj.callable);
+  // Host classes built as callable objects (Headers, Request…) count too, as they do for typeof.
+  const isNativeFn = isClosure || (rightObj.type === 'function' && rightObj.callable)
+    || (!!rightObj.callable && !!(rightObj as { nativeFn?: unknown }).nativeFn);
   // Classes used to be rejected here, and closures were looked up in a `prototype` property they
   // never have: `x instanceof SomeClass` / `new F() instanceof F` were always false.
   if (!isNativeFn && !isClass) return false;
@@ -1057,6 +1066,13 @@ function describeThrown(value: JSValue): string {
  * own properties only. Before this, `obj.hasOwnProperty(k)` was undefined on every object.
  */
 export const OBJECT_PROTOTYPE: JSObject = createObject(null);
+/** Property key of Symbol.toStringTag (computed keys go through toString, as ITERATOR_KEY). */
+const TO_STRING_TAG_KEY = 'Symbol(toStringTag)';
+/** Object.prototype.toString names of the built-in kinds, by their __type_override. */
+const BUILTIN_TAGS: Record<string, string> = {
+  regexp: 'RegExp', date: 'Date', map: 'Map', set: 'Set', weakmap: 'WeakMap', weakset: 'WeakSet', symbol: 'Symbol',
+  arraybuffer: 'ArrayBuffer', dataview: 'DataView', weakref: 'WeakRef', finalizationregistry: 'FinalizationRegistry',
+};
 {
   const data = (value: JSValue) => ({ value, writable: true, enumerable: false, configurable: true });
   const own = (o: JSValue, key: JSValue): PropertyDescriptor | undefined =>
@@ -1073,9 +1089,21 @@ export const OBJECT_PROTOTYPE: JSObject = createObject(null);
     if (t === null) return '[object Null]';
     if (typeof t !== 'object') return `[object ${typeof t === 'number' ? 'Number' : typeof t === 'string' ? 'String' : typeof t === 'boolean' ? 'Boolean' : 'Object'}]`;
     const o = t as JSObject;
+    // `Symbol.toStringTag` names it (ECMA-262 §20.1.3.6), else the built-in kind. Everything but arrays and
+    // functions said "[object Object]", so core-js's classof() saw no RegExp, Date or Map: its RegExp getters
+    // threw "Incompatible receiver, RegExp required" (Yahoo, BBC) and its Map/Set checks failed.
+    for (let p: JSObject | null = o, d = 0; p && d < 64; p = p.prototype ?? null, d++) {
+      const tag = p.properties?.get(TO_STRING_TAG_KEY);
+      if (tag) {
+        const v = tag.getter ? callJSFunction(tag.getter, o, []) : tag.value;
+        if (typeof v === 'string') return `[object ${v}]`;
+        break;
+      }
+    }
     if (o.type === 'array') return '[object Array]';
     if ('closure' in o || o.type === 'class' || o.type === 'function') return '[object Function]';
-    return '[object Object]';
+    const kind = BUILTIN_TAGS[(o as { __type_override?: string }).__type_override ?? ''];
+    return `[object ${kind ?? 'Object'}]`;
   })));
   OBJECT_PROTOTYPE.properties.set('toLocaleString', data(createNativeFunction('toLocaleString', (t) => toString(t))));
   OBJECT_PROTOTYPE.properties.set('valueOf', data(createNativeFunction('valueOf', (t) => t)));
