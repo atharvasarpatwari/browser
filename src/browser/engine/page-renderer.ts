@@ -70,6 +70,10 @@ import type { LayerCompositor } from '../rendering/compositing/layer-compositor'
 import { CssAnimationAnimator } from '../rendering/css-animations';
 import { setAnimationRuntime, dispatchAnimationEventToElement, dispatchDomEvent, setCurrentScript } from '../js/dom-bindings';
 
+/** " (at <script>:line:column)" for a script error that has a position (runJS sets it). */
+const errorAt = (e: { line?: number; column?: number }, url?: string): string =>
+  e.line != null ? ` (at ${url ?? 'inline'}:${e.line}:${e.column ?? 0})` : '';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTRUCTOR PARAMETERS
 // ─────────────────────────────────────────────────────────────────────────────
@@ -727,7 +731,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       setCurrentScript(el);
       let result: ReturnType<typeof runJS>;
       try { result = ctx.loop.runWithInterpreter(() => runJS(source, { document: ctx.doc, domTree, eventLoop: ctx.loop, globalEnv: ctx.env, htmlParser })); } finally { setCurrentScript(null); }
-      if (result.error) console.error(`[ScriptEngine] Error executing ${what}: ${result.error.message}`);
+      if (result.error) console.error(`[ScriptEngine] Error executing ${what}: ${result.error.message}${errorAt(result.error)}`);
     };
     for (const el of domTree.getElementsByTagName('script')) {
       if (ctx.handled.has(el)) continue;
@@ -985,7 +989,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       const took = Date.now() - started;
       if (took > 500) console.warn(`[ScriptEngine] Slow ${kind} script: ${took} ms, ${entry.source.length} chars, ${entry.url ?? 'inline'}`);
       if (result.error) {
-        console.error(`[ScriptEngine] Error executing ${kind} script: ${result.error.message}`);
+        console.error(`[ScriptEngine] Error executing ${kind} script: ${result.error.message}${errorAt(result.error, entry.url)}`);
       }
     };
 

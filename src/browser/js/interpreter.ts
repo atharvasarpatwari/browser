@@ -2,7 +2,7 @@ import type * as AST from './ast';
 import {
   Environment,
   type JSValue, type JSObject, type JSFunction, type NativeFunction,
-  toBoolean, toNumber, toString, toPrimitive, iterateJS, asyncIteratorNext, ITERATOR_KEY, getType, instanceofCheck,
+  toBoolean, toNumber, toString, toPropertyKey, toPrimitive, iterateJS, asyncIteratorNext, ITERATOR_KEY, getType, instanceofCheck,
   createObject, createArray, createFunction, createNativeFunction,
   isBreakSignal, isContinueSignal, isReturnSignal, isThrowSignal, isAwaitSignal,
   type BreakSignal, type ContinueSignal, type ReturnSignal, type ThrowSignal, type AwaitSignal,
@@ -345,6 +345,11 @@ export class Interpreter {
   private executionStartTime = 0;
   private maxExecutionMs = Interpreter.DEFAULT_MAX_EXECUTION_MS;
   private opCount = 0;
+  /**
+   * Where the statement running last began: the error log names it ("… at 1:46705"). Errors had no position, so a
+   * failure in a 100 KB minified bundle on a device could only be found by rebuilding with probes.
+   */
+  lastLoc: AST.SourceLocation | null = null;
   /** If true, compile and execute programs through the bytecode VM */
   private useVM = false;
   /** The bytecode compiler instance (shared across calls) */
@@ -513,6 +518,8 @@ export class Interpreter {
 
   private exec(stmt: AST.Statement, env: Environment): JSValue | BreakSignal | ContinueSignal | ReturnSignal | ThrowSignal {
     this.checkTimeout();
+    const at = (stmt as { loc?: AST.SourceLocation }).loc ?? (stmt as { expression?: { loc?: AST.SourceLocation } }).expression?.loc;
+    if (at) this.lastLoc = at;
     switch (stmt.type) {
       case 'BlockStatement': return this.execBlock(stmt.body, blockScope(stmt.body, env));
       case 'ExpressionStatement': return this.evalExpr(stmt.expression, env);
@@ -724,7 +731,7 @@ export class Interpreter {
           }
           this.destructPattern(prop.argument, restObj, env, kind);
         } else {
-          const key = prop.key.type === 'Identifier' ? prop.key.name : toString(this.evalExpr(prop.key, env));
+          const key = prop.key.type === 'Identifier' ? prop.key.name : toPropertyKey(this.evalExpr(prop.key, env));
           const propVal = obj?.properties?.get(key)?.value;
           this.destructPattern(prop.value as any, propVal, env, kind);
         }
@@ -783,7 +790,7 @@ export class Interpreter {
     if (stmt.body.type === 'ClassBody') {
       for (const member of stmt.body.body) {
         const key = member.computed || member.key.type !== 'Identifier'
-          ? toString(this.evalExpr(member.key, classEnv))
+          ? toPropertyKey(this.evalExpr(member.key, classEnv))
           : member.key.name;
         if (member.type === 'MethodDefinition') {
           const fn = makeFunction(key, member.value.params, member.value.body, classEnv, !!member.value.async, false, !!member.value.generator, true);
@@ -1496,7 +1503,7 @@ export class Interpreter {
       const target = expr.argument;
       if (target.type !== 'MemberExpression') return target.type !== 'Identifier';
       const obj = this.evalExpr(target.object, env);
-      const key = target.computed ? toString(this.evalExpr(target.property, env)) : (target.property as AST.Identifier).name;
+      const key = target.computed ? toPropertyKey(this.evalExpr(target.property, env)) : (target.property as AST.Identifier).name;
       if (obj === null || obj === undefined) throw new TypeError(`Cannot convert undefined or null to object`);
       const props = typeof obj === 'object' ? (obj as JSObject).properties : undefined;
       const desc = props?.get(key);
@@ -1520,7 +1527,7 @@ export class Interpreter {
       const obj = this.evalExpr(expr.argument.object, env) as JSObject;
       if (typeof obj !== 'object' || obj === null) return 0;
       const key = expr.argument.computed
-        ? toString(this.evalExpr(expr.argument.property, env))
+        ? toPropertyKey(this.evalExpr(expr.argument.property, env))
         : (expr.argument.property as AST.Identifier).name;
       const old = toNumber(obj.properties.get(key)?.value);
       const newVal = expr.operator === '++' ? old + 1 : old - 1;
@@ -1573,7 +1580,7 @@ export class Interpreter {
         // property map yet (they get one lazily) has its built-in ones. It read only own properties, and threw the
         // host's "Cannot read properties of undefined (reading 'has')" on such a function: core-js stopped there.
         if (typeof right !== 'object' || right === null) return false;
-        const key = toString(left);
+        const key = toPropertyKey(left);
         for (let o: JSObject | null = right as JSObject, d = 0; o && d < 64; o = o.prototype ?? null, d++) {
           if (o.properties?.has(key)) return true;
         }
@@ -1637,7 +1644,7 @@ export class Interpreter {
       // (reading 'get')", killing the script; Google's search page died exactly there.
       if (!obj.properties) (obj as { properties: Map<string, unknown> }).properties = new Map();
       const key = expr.left.computed
-        ? toString(this.evalExpr(expr.left.property, env))
+        ? toPropertyKey(this.evalExpr(expr.left.property, env))
         : (expr.left.property as AST.Identifier).name;
       if (expr.operator === '=') {
         const existingDesc = obj.properties.get(key);
@@ -1811,17 +1818,17 @@ export class Interpreter {
       // super.method(): look up method on parent prototype, but use current 'this'
       if (expr.callee.object.type === 'SuperExpression') {
         const superProto = this.evalExpr(expr.callee.object, env);
-        const key = expr.callee.computed ? toString(this.evalExpr(expr.callee.property, env)) : (expr.callee.property as AST.Identifier).name;
+        const key = expr.callee.computed ? toPropertyKey(this.evalExpr(expr.callee.property, env)) : (expr.callee.property as AST.Identifier).name;
         callee = this.getPropertyValue(superProto, key);
         thisObj = env.get('this');
       } else {
         thisObj = this.evalExpr(expr.callee.object, env);
         if (thisObj === undefined || thisObj === null) {
           if (expr.callee.optional) return undefined;
-          const missing = expr.callee.computed ? toString(this.evalExpr(expr.callee.property, env)) : (expr.callee.property as AST.Identifier).name;
+          const missing = expr.callee.computed ? toPropertyKey(this.evalExpr(expr.callee.property, env)) : (expr.callee.property as AST.Identifier).name;
           throw new TypeError(`Cannot read properties of ${thisObj} (reading '${missing}')`);
         }
-        const key = expr.callee.computed ? toString(this.evalExpr(expr.callee.property, env)) : (expr.callee.property as AST.Identifier).name;
+        const key = expr.callee.computed ? toPropertyKey(this.evalExpr(expr.callee.property, env)) : (expr.callee.property as AST.Identifier).name;
         callee = this.getPropertyValue(thisObj, key);
       }
     } else {
@@ -1960,11 +1967,11 @@ export class Interpreter {
     const obj = this.evalExpr(expr.object, env);
     if (obj === undefined || obj === null) {
       if (expr.optional) return undefined;
-      const missing = expr.computed ? toString(this.evalExpr(expr.property, env)) : (expr.property as AST.Identifier).name;
+      const missing = expr.computed ? toPropertyKey(this.evalExpr(expr.property, env)) : (expr.property as AST.Identifier).name;
       throw new TypeError(`Cannot read properties of ${obj} (reading '${missing}')`);
     }
     if (typeof obj === 'string') {
-      const key = expr.computed ? toString(this.evalExpr(expr.property, env)) : (expr.property as AST.Identifier).name;
+      const key = expr.computed ? toPropertyKey(this.evalExpr(expr.property, env)) : (expr.property as AST.Identifier).name;
       if (key === 'length') return (obj as string).length;
       const idx = parseInt(key, 10);
       if (!isNaN(idx)) return (obj as string)[idx] ?? undefined;
@@ -1972,7 +1979,7 @@ export class Interpreter {
     }
     const nativeObj = obj as JSObject;
     const key = expr.computed
-      ? toString(this.evalExpr(expr.property, env))
+      ? toPropertyKey(this.evalExpr(expr.property, env))
       : (expr.property as AST.Identifier).name;
     // A number or boolean (`n.foo`, `flag.toString`): it fell into the object path, whose
     // `'type' in obj` threw the host's "Cannot use 'in' operator to search for 'type' in 1" (Yahoo).
@@ -2164,7 +2171,7 @@ export class Interpreter {
         continue;
       }
       const key = prop.computed
-        ? toString(this.evalExpr(prop.key, env))
+        ? toPropertyKey(this.evalExpr(prop.key, env))
         : prop.key.type === 'Identifier' ? prop.key.name : String(prop.key);
       const value = prop.value ? this.evalExpr(prop.value, env) : undefined;
       if (prop.kind === 'get' || prop.kind === 'set') {

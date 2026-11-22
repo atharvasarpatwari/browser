@@ -386,6 +386,23 @@ export function toPrimitive(val: JSValue, hint: 'string' | 'number' | 'default')
   return val;
 }
 
+/** Symbols by their property key, for Object.getOwnPropertySymbols. ponytail: never pruned; pages make few symbols. */
+export const SYMBOL_BY_KEY = new Map<string, JSObject>();
+
+/** Whether a property key is a symbol's (they all start "Symbol("); string-key listings skip them. */
+export const isSymbolKey = (k: string): boolean => k.startsWith('Symbol(');
+
+/**
+ * A value as a property key (ECMA-262 ToPropertyKey). A symbol's key is its own: a plain `Symbol(desc)` gets a
+ * unique one. Keys were `toString(v)`, the description, so `o[Symbol('k')] = 1; o[Symbol('k')] = 2` was one property.
+ */
+export function toPropertyKey(val: JSValue): string {
+  if (val && typeof val === 'object' && (val as JSObjectWithMeta).__type_override === 'symbol') {
+    return (val as { symbolKey?: string }).symbolKey ?? toString(val);
+  }
+  return toString(val);
+}
+
 export function toString(val: JSValue): string {
   if (val === undefined) return 'undefined';
   if (val === null) return 'null';
@@ -1076,7 +1093,7 @@ const BUILTIN_TAGS: Record<string, string> = {
 {
   const data = (value: JSValue) => ({ value, writable: true, enumerable: false, configurable: true });
   const own = (o: JSValue, key: JSValue): PropertyDescriptor | undefined =>
-    o && typeof o === 'object' ? (o as JSObject).properties?.get(toString(key)) : undefined;
+    o && typeof o === 'object' ? (o as JSObject).properties?.get(toPropertyKey(key)) : undefined;
   OBJECT_PROTOTYPE.properties.set('hasOwnProperty', data(createNativeFunction('hasOwnProperty', (t, a) => own(t, a[0]) !== undefined)));
   OBJECT_PROTOTYPE.properties.set('propertyIsEnumerable', data(createNativeFunction('propertyIsEnumerable', (t, a) => own(t, a[0])?.enumerable === true)));
   OBJECT_PROTOTYPE.properties.set('isPrototypeOf', data(createNativeFunction('isPrototypeOf', (t, a) => {

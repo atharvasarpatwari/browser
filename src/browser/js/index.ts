@@ -11,7 +11,7 @@ import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
 import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from './history-bindings';
 import { EventLoop, bindTimers, bindQueueMicrotask } from './event-loop';
 import { createPromiseConstructor } from './promise';
-import { createObject, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS } from './values';
+import { createObject, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
 import type { JSValue, JSObject, JSObjectWithMeta } from './values';
 import { IntersectionObserver } from '../rendering/intersection-observer';
 import {
@@ -105,6 +105,7 @@ export interface RunJSResult {
 export function runJS(source: string, options: RunJSOptions): RunJSResult {
   const { document: doc, domTree, eventLoop = new EventLoop(), globalEnv, controller, platformFetch, resourceEnforcer, scriptEnforcer, pageOrigin, corsEngine, htmlParser, storageDir } = options;
 
+  let interpreter: Interpreter | undefined;
   try {
     // 1. Lex (lazy — parser pulls tokens on demand for template interpolation support)
     const lexer = new Lexer(source);
@@ -115,13 +116,15 @@ export function runJS(source: string, options: RunJSOptions): RunJSResult {
 
     // 3. Execute
     const env = globalEnv ?? createGlobalEnv(doc, domTree, eventLoop, controller, platformFetch, resourceEnforcer, scriptEnforcer, pageOrigin, htmlParser, storageDir, corsEngine);
-    const interpreter = new Interpreter(env, eventLoop);
+    interpreter = new Interpreter(env, eventLoop);
     const value = interpreter.run(program);
 
     return { value, eventLoop };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { value: undefined, error: { message }, eventLoop };
+    // A parse error carries its position in the message; a runtime one gets the statement that was running.
+    const at = interpreter?.lastLoc;
+    return { value: undefined, error: at ? { message, line: at.line, column: at.column } : { message }, eventLoop };
   }
 }
 
@@ -357,7 +360,7 @@ export function createGlobalEnv(
         }
         const out: Record<string, unknown> = {};
         for (const [k, desc] of obj.properties ?? []) {
-          if (desc.enumerable === false || (allow && !allow.has(k))) continue;
+          if (desc.enumerable === false || isSymbolKey(k) || (allow && !allow.has(k))) continue;
           out[k] = conv(obj, k, desc.getter ? callJSFunction(desc.getter, obj, []) : desc.value);
         }
         return out;
@@ -475,7 +478,7 @@ export function createGlobalEnv(
       const jsObj = obj as JSObject;
       const keys: JSValue[] = [];
       for (const [k, desc] of jsObj.properties) {
-        if (desc.enumerable) keys.push(k);
+        if (desc.enumerable && !isSymbolKey(k)) keys.push(k);
       }
       return createArray(keys);
     }),
@@ -488,7 +491,7 @@ export function createGlobalEnv(
       const jsObj = obj as JSObject;
       const vals: JSValue[] = [];
       for (const [k, desc] of jsObj.properties) {
-        if (desc.enumerable) vals.push(desc.value);
+        if (desc.enumerable && !isSymbolKey(k)) vals.push(desc.value);
       }
       return createArray(vals);
     }),
@@ -501,7 +504,7 @@ export function createGlobalEnv(
       const jsObj = obj as JSObject;
       const entries: JSValue[] = [];
       for (const [k, desc] of jsObj.properties) {
-        if (desc.enumerable) entries.push(createArray([k, desc.value]));
+        if (desc.enumerable && !isSymbolKey(k)) entries.push(createArray([k, desc.value]));
       }
       return createArray(entries);
     }),
@@ -577,7 +580,7 @@ export function createGlobalEnv(
   objectCtorObj.properties.set('defineProperty', {
     value: createNativeFunction('defineProperty', (_this, args) => {
       const obj = args[0];
-      const prop = toString(args[1]);
+      const prop = toPropertyKey(args[1]);
       const desc = args[2];
       if (typeof obj !== 'object' || obj === null) return obj;
       const jsObj = obj as JSObject;
@@ -616,7 +619,7 @@ export function createGlobalEnv(
   objectCtorObj.properties.set('getOwnPropertyDescriptor', {
     value: createNativeFunction('getOwnPropertyDescriptor', (_this, args) => {
       const obj = args[0];
-      const prop = toString(args[1]);
+      const prop = toPropertyKey(args[1]);
       if (typeof obj !== 'object' || obj === null) return undefined;
       const jsObj = obj as JSObject;
       const desc = jsObj.properties.get(prop);
@@ -655,10 +658,11 @@ export function createGlobalEnv(
     });
     method('getOwnPropertyNames', (_t, a) => {
       const o = asObj(a[0]);
-      return createArray(o?.properties ? [...o.properties.keys()].map((k) => k as JSValue) : []);
+      return createArray(o?.properties ? [...o.properties.keys()].filter((k) => !isSymbolKey(k)).map((k) => k as JSValue) : []);
     });
-    method('getOwnPropertySymbols', () => createArray([]));
-    method('hasOwn', (_t, a) => !!asObj(a[0])?.properties?.has(toString(a[1])));
+    // Symbol-keyed own properties, as their symbols (it was always []).
+    method('getOwnPropertySymbols', (_t, a) => createArray([...(asObj(a[0])?.properties?.keys() ?? [])].filter(isSymbolKey).map((k) => SYMBOL_BY_KEY.get(k)).filter((v): v is JSObject => !!v)));
+    method('hasOwn', (_t, a) => !!asObj(a[0])?.properties?.has(toPropertyKey(a[1])));
     method('is', (_t, a) => Object.is(a[0], a[1]));
     method('isExtensible', (_t, a) => !!asObj(a[0]) && !(a[0] as JSObject & { __frozen?: boolean }).__frozen);
     method('isFrozen', (_t, a) => !asObj(a[0]) || !!(a[0] as JSObject & { __frozen?: boolean }).__frozen);
@@ -715,17 +719,17 @@ export function createGlobalEnv(
     };
     rmethod('ownKeys', (_t, a) => createArray([...(target(a[0]).properties?.keys() ?? [])]));
     rmethod('apply', (_t, a) => callJSFunction(a[0] as JSFunction, a[1], a[2] ? [...iterateJS(a[2])] : []));
-    rmethod('has', (_t, a) => { const k = toString(a[1]); for (let p: JSObject | null = target(a[0]), d = 0; p && d < 64; p = p.prototype, d++) if (p.properties?.has(k)) return true; return false; });
-    rmethod('get', (_t, a) => chainGet(target(a[0]), toString(a[1]), a.length > 2 ? a[2] : a[0]));
+    rmethod('has', (_t, a) => { const k = toPropertyKey(a[1]); for (let p: JSObject | null = target(a[0]), d = 0; p && d < 64; p = p.prototype, d++) if (p.properties?.has(k)) return true; return false; });
+    rmethod('get', (_t, a) => chainGet(target(a[0]), toPropertyKey(a[1]), a.length > 2 ? a[2] : a[0]));
     rmethod('set', (_t, a) => {
-      const o = target(a[0]); const k = toString(a[1]);
+      const o = target(a[0]); const k = toPropertyKey(a[1]);
       const d = o.properties.get(k);
       if (d?.setter) callJSFunction(d.setter, o, [a[2]]);
       else if (d && d.writable === false) return false;
       else o.properties.set(k, { value: a[2], writable: true, enumerable: d?.enumerable ?? true, configurable: true });
       return true;
     });
-    rmethod('deleteProperty', (_t, a) => { const o = target(a[0]); const d = o.properties.get(toString(a[1])); if (d?.configurable === false) return false; o.properties.delete(toString(a[1])); return true; });
+    rmethod('deleteProperty', (_t, a) => { const o = target(a[0]); const d = o.properties.get(toPropertyKey(a[1])); if (d?.configurable === false) return false; o.properties.delete(toString(a[1])); return true; });
     rmethod('defineProperty', (_t, a) => { try { callJSFunction(objFn('defineProperty'), undefined, a); return true; } catch { return false; } });
     for (const name of ['getPrototypeOf', 'setPrototypeOf', 'getOwnPropertyDescriptor', 'isExtensible', 'preventExtensions']) {
       const fn = objFn(name);
@@ -824,6 +828,8 @@ export function createGlobalEnv(
     sym.__type_override = 'symbol';
     sym.symbolId = id;
     sym.symbolDescription = desc;
+    (sym as { symbolKey?: string }).symbolKey = `Symbol(${desc})#${id}`;
+    SYMBOL_BY_KEY.set(`Symbol(${desc})#${id}`, sym);
     return sym;
   });
   const symbolCtorObj = createObject(null);
@@ -841,6 +847,7 @@ export function createGlobalEnv(
       sym.__type_override = 'symbol';
       sym.symbolId = id;
       sym.symbolDescription = key;
+      SYMBOL_BY_KEY.set(`Symbol(${key})`, sym);
       symbolObjectCache.set(key, sym);
       return sym;
     }),
@@ -874,6 +881,7 @@ export function createGlobalEnv(
     sym.__type_override = 'symbol';
     sym.symbolId = id;
     sym.symbolDescription = name;
+    SYMBOL_BY_KEY.set(`Symbol(${name})`, sym);
     symbolCtorObj.properties.set(name, { value: sym, writable: false, enumerable: false, configurable: false });
   }
 
