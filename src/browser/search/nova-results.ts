@@ -1,5 +1,6 @@
 import type { SearchHit, SearchOptions } from './bm25-index';
 import { canonicalUrl, samePageKey } from '../omnibox/omnibox';
+import { STOP_WORDS } from './tokenizer';
 
 /**
  * Nova's own search results: what the personal archive (BM25 over the full text of pages you have visited), your bookmarks and
@@ -50,8 +51,51 @@ interface LocalResults {
 /** The archive part of a search, timed. */
 function searchArchive(archive: ArchiveSearchPort, query: string, now: () => number = () => performance.now()): LocalResults {
   const start = now();
-  const hits = archive.search(query, { limit: MAX_ARCHIVE_HITS, prefix: false, fuzzy: true });
+  const hits = relevant(archive.search(query, { limit: MAX_ARCHIVE_HITS, prefix: false, fuzzy: true }));
   return { hits, elapsedMs: Math.max(0, now() - start) };
+}
+
+/**
+ * When the best page matches every word of the query, pages that match too few of them are noise: "bbc news" listed
+ * Apple and Netflix for "new", and "what is the free encyclopedia" every page with "free". A page then needs at least
+ * two thirds of the words. ponytail: a fixed share; a score gap would adapt to the query, add if two thirds misjudges.
+ */
+function relevant(hits: SearchHit[]): SearchHit[] {
+  const total = hits[0]?.totalTerms ?? 0;
+  if (total < 2 || hits[0]!.matchedTerms < total) return hits;
+  const need = Math.ceil((total * 2) / 3);
+  return hits.filter((h) => h.matchedTerms >= need);
+}
+
+/** One edit (insert, delete, substitute, swap) apart. */
+function oneEditApart(a: string, b: string): boolean {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  if (a.length === b.length) {
+    if (a.slice(i + 1) === b.slice(i + 1)) return true;
+    return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2);
+  }
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
+/**
+ * "Showing results for …": the query with each word the results do not contain replaced by a word one typo away that
+ * the top results do contain ("wikipeda" → "wikipedia"). Null when nothing was corrected. The archive already finds
+ * such pages (fuzzy matching) but said nothing, so the results looked unrelated to what was typed.
+ */
+function correctedQuery(query: string, hits: readonly SearchHit[]): string | null {
+  const text = hits.slice(0, 5).map((h) => `${h.title} ${h.snippet}`).join(' ').toLowerCase();
+  const vocab = new Set(text.match(/[\p{L}\p{N}]+/gu) ?? []);
+  let changed = false;
+  const words = query.split(/(\s+)/).map((w) => {
+    const low = w.toLowerCase();
+    // Stop words are not searched, so they are never typos ("what" became "that").
+    if (low.length < 4 || /\s/.test(w) || vocab.has(low) || STOP_WORDS.has(low)) return w;
+    for (const v of vocab) if (oneEditApart(low, v)) { changed = true; return v; }
+    return w;
+  });
+  return changed ? words.join('') : null;
 }
 
 const fromHit = (h: SearchHit): NovaResult => ({ kind: 'page', url: h.url, title: h.title || h.url, snippet: h.snippet, highlights: h.highlights, visitedAt: h.visitedAt });
@@ -70,9 +114,12 @@ function mergeResults(hits: readonly SearchHit[], saved: SavedMatches | null, ta
   const add = (r: NovaResult): void => {
     const key = canonicalUrl(r.url);
     const page = samePageKey(r.url, r.title); // one page under several query strings shows once (Bing's ?redig=)
-    if (seen.has(key) || (page && seen.has(page))) return;
+    // One site's page under two addresses with the same title (microsoft.com and microsoft.com/en-in) shows once.
+    const site = siteTitleKey(r.url, r.title);
+    if (seen.has(key) || (page && seen.has(page)) || (site && seen.has(site))) return;
     seen.add(key);
     if (page) seen.add(page);
+    if (site) seen.add(site);
     out.push(r);
   };
   const bookmarks = saved?.bookmarks ?? [];
@@ -90,6 +137,12 @@ function mergeResults(hits: readonly SearchHit[], saved: SavedMatches | null, ta
   return out;
 }
 
+/** host (without www.) + exact title, for pages with a real title; null otherwise. */
+function siteTitleKey(url: string, title: string): string | null {
+  if (!title || title === url) return null;
+  try { return `${new URL(url).hostname.replace(/^www\./, '')}|${title.trim()}`; } catch { return null; }
+}
+
 interface ResultsPage {
   readonly items: readonly NovaResult[];
   readonly total: number;
@@ -104,5 +157,5 @@ function paginate(results: readonly NovaResult[], page: number, pageSize: number
   return { items: results.slice((current - 1) * pageSize, current * pageSize), total: results.length, page: current, pages };
 }
 
-export { searchArchive, mergeResults, paginate, MAX_ARCHIVE_HITS, MAX_TOP_BOOKMARKS, PAGE_SIZE };
+export { searchArchive, mergeResults, paginate, relevant, correctedQuery, MAX_ARCHIVE_HITS, MAX_TOP_BOOKMARKS, PAGE_SIZE };
 export type { NovaResult, ResultKind, ResultTab, SavedMatch, SavedMatches, ArchiveSearchPort, LocalResults, ResultsPage };

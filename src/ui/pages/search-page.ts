@@ -3,7 +3,7 @@ import type { SearchHit, SearchOptions } from '../../browser/search/bm25-index';
 import type { ArchiveStats } from '../../browser/search/search-archive';
 import type { OmniboxResult } from '../../browser/omnibox/omnibox';
 import { detectInstantAnswer } from '../../browser/omnibox/instant-answers';
-import { searchArchive, mergeResults, paginate } from '../../browser/search/nova-results';
+import { searchArchive, mergeResults, paginate, correctedQuery } from '../../browser/search/nova-results';
 import type { NovaResult, ResultTab, SavedMatches } from '../../browser/search/nova-results';
 import { appendRanges } from '../components/highlight';
 import { SEARCH_SETTINGS, ARCHIVE_ON_BY_DEFAULT } from '../components/search-subsystem';
@@ -249,6 +249,8 @@ class SearchPage implements IDisposable {
       const pageOf = paginate(results, this.page);
       this.page = pageOf.page;
       main.appendChild(this.stats(pageOf.total));
+      const fixed = this.tab === 'all' ? correctedQuery(this.query, this.hits) : null;
+      if (fixed) main.appendChild(this.correction(fixed));
       main.appendChild(this.progressLine());
       if (this.tab === 'all') { const note = this.archiveNote(); if (note) main.appendChild(note); }
       if (pageOf.total === 0) main.appendChild(this.noResults());
@@ -296,6 +298,15 @@ class SearchPage implements IDisposable {
       + 'In the address bar, try @archive to search the full text of visited pages, @tabs for open tabs, @ai to research a question, '
       + 'or !g / !yt / !gh to jump straight to another site’s search.'));
     return s;
+  }
+
+  /** "Showing results for wikipedia": the archive matched a word one typo from what was typed. */
+  private correction(fixed: string): HTMLElement {
+    const p = el('p', 'ns-correction', 'Showing results for ');
+    const b = document.createElement('b');
+    b.textContent = fixed;
+    p.appendChild(b);
+    return p;
   }
 
   private stats(total: number): HTMLElement {
