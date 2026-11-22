@@ -1175,11 +1175,10 @@ export function createGlobalEnv(
     mapObj.__mapObj = new Map<JSObject, JSValue>();
     mapObj.__mapPrim = new Map<string, JSValue>();
     const iterable = args[0];
-    if (typeof iterable === 'object' && iterable !== null && isJSObjectWithMeta(iterable) && iterable.type === 'array') {
-      const len = Number(iterable.properties.get('length')?.value ?? 0);
-      for (let i = 0; i < len; i++) {
-        const entry = iterable.properties.get(String(i))?.value;
-        if (typeof entry === 'object' && entry !== null && isJSObjectWithMeta(entry) && entry.type === 'array') {
+    // Any iterable of [key, value] entries (another Map, entries(), a generator): only arrays counted.
+    if (iterable !== undefined && iterable !== null) {
+      for (const entry of iterateJS(iterable)) {
+        if (typeof entry === 'object' && entry !== null && isJSObjectWithMeta(entry)) {
           const key = entry.properties.get('0')?.value;
           const val = entry.properties.get('1')?.value;
           const k = mapResolveKey([key]);
@@ -1626,8 +1625,13 @@ export function createGlobalEnv(
         if (source === null || source === undefined) throw new TypeError('Array.from requires an array-like or iterable');
         // Strings, Sets, Maps, generators and other iterables (it returned [] for all of them).
         if (typeof source !== 'object' || (source as JSObject).type !== 'array') {
-          const vals = typeof source === 'object' || typeof source === 'string' ? [...iterateJS(source)] : [];
-          return createArray(typeof mapFn === 'object' && mapFn !== null && mapFn.type === 'closure' ? vals.map((v, i) => callJSFunction(mapFn, undefined, [v, i])) : vals);
+          // The map function runs as it iterates, so a throw in it closes the iterator.
+          const map = typeof mapFn === 'object' && mapFn !== null && mapFn.type === 'closure' ? mapFn : null;
+          const vals: JSValue[] = [];
+          if (typeof source === 'object' || typeof source === 'string') {
+            for (const v of iterateJS(source)) vals.push(map ? callJSFunction(map, undefined, [v, vals.length]) : v);
+          }
+          return createArray(vals);
         }
         const srcObj = source as JSObject;
         if (srcObj.type === 'array') {

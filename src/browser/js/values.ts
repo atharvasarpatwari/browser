@@ -886,11 +886,21 @@ export function* iterateJS(value: JSValue): Generator<JSValue, void, undefined> 
   if (!it || typeof it !== 'object') throw new TypeError('Result of the Symbol.iterator method is not an object');
   const next = getProp(it as JSObject, 'next');
   if (!next || typeof next !== 'object' || !('closure' in next)) throw new TypeError('iterator.next is not a function');
-  for (;;) {
-    const r = callJSFunction(next as JSFunction, it, []);
-    if (!r || typeof r !== 'object') throw new TypeError(`Iterator result ${toString(r)} is not an object`);
-    if (toBoolean(getProp(r as JSObject, 'done'))) return;
-    yield getProp(r as JSObject, 'value');
+  // A consumer that stops early (break, return, a throw in its body or in Array.from's map function) closes the
+  // iterator: its return() runs (§7.4.11). It never did, so core-js judged Nova's iteration unsafe.
+  let finished = false;
+  try {
+    for (;;) {
+      const r = callJSFunction(next as JSFunction, it, []);
+      if (!r || typeof r !== 'object') throw new TypeError(`Iterator result ${toString(r)} is not an object`);
+      if (toBoolean(getProp(r as JSObject, 'done'))) { finished = true; return; }
+      yield getProp(r as JSObject, 'value');
+    }
+  } finally {
+    if (!finished) {
+      const ret = getProp(it as JSObject, 'return');
+      if (ret && typeof ret === 'object' && 'closure' in ret) { try { callJSFunction(ret as JSFunction, it, []); } catch { /* the consumer's error wins */ } }
+    }
   }
 }
 
