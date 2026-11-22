@@ -832,6 +832,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
   ): Promise<void> {
     const { domTree, resourceLoader, scriptEnforcer } = this.deps;
     this.pageEventLoop = null; // never dispatch into the previous page's scripts
+    this.insertedScripts?.env.dispose?.(); // and let them be collected
+    this.insertedScripts = null;
     // Data blocks (`type="application/ld+json"`, templates, import maps) are not scripts: they were
     // being run as JavaScript (and fetched, when they had a src). Modules still run as classic scripts.
     const scripts = domTree.getElementsByTagName('script').filter((el) => {
@@ -1442,6 +1444,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
   stopPageScripts(): void {
     this.lazyLoader?.dispose();
     this.lazyLoader = null;
+    this.insertedScripts?.env.dispose?.();
     this.insertedScripts = null;
     this.pageEventLoop?.clear();
     this.pageEventLoop = null;
@@ -1494,6 +1497,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
     this.svgMutationOff = null;
     this.imageSrcOff?.();
     this.imageSrcOff = null;
+    this.insertedScripts?.env.dispose?.();
+    this.insertedScripts = null;
   }
 }
 

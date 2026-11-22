@@ -476,7 +476,9 @@ class PaintEngine implements IPaintEngine {
     if (height <= this.config.height) return this.rasterizer.rasterize(this.compositeFrame());
 
     if (this.fullFrameStale || !this.fullFrame || this.fullFrame.height !== height) {
-      if (this.tall?.height !== height) this.tall = { rasterizer: this.createRasterizer(height), height };
+      // Software, always: a GpuRasterizer's sync rasterize() returns its software fallback's pixels anyway, and
+      // it held four page-sized GPU buffers on top (Wikipedia: ~800 MB of GL memory on the OnePlus Pad).
+      if (this.tall?.height !== height) this.tall = { rasterizer: this.createRasterizer(height, false), height };
       const split = this.fixedElements.size > 0;
       this.fullFrame = this.tall!.rasterizer.rasterize(this.compositeFrame(split ? 'page' : 'all'));
       this.fixedOverlay = split
@@ -504,7 +506,7 @@ class PaintEngine implements IPaintEngine {
 
   resize(width: number, height: number): void {
     this.config = { ...this.config, width, height };
-    this.rasterizer = this.createRasterizer();
+    this.replaceRasterizer();
     this.tall = null;
     this.fullFrameStale = true;
   }
@@ -531,13 +533,19 @@ class PaintEngine implements IPaintEngine {
     this.config = { ...this.config, ...config };
     this.fullFrameStale = true;
     if ('hardwareAcceleration' in config || 'width' in config || 'height' in config) {
-      this.rasterizer = this.createRasterizer();
+      this.replaceRasterizer();
       this.tall = null;
     }
   }
 
-  private createRasterizer(height: number = this.config.height): Rasterizer | GpuRasterizer {
-    if (this.config.hardwareAcceleration) {
+  /** A replaced GpuRasterizer's GPU buffers are freed only by dispose(), never by garbage collection. */
+  private replaceRasterizer(): void {
+    if ('dispose' in this.rasterizer) (this.rasterizer as GpuRasterizer).dispose();
+    this.rasterizer = this.createRasterizer();
+  }
+
+  private createRasterizer(height: number = this.config.height, gpu = this.config.hardwareAcceleration): Rasterizer | GpuRasterizer {
+    if (gpu) {
       return new GpuRasterizer({
         width: this.config.width,
         height,

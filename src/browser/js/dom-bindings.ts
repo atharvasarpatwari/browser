@@ -7,6 +7,7 @@ import {
   toNumber, toString, toBoolean,
   Environment,
   callJSFunction, ITERATOR_KEY, createIteratorArray, type PropertyDescriptor,
+  sharedPrototype,
 } from './values';
 import { HTMLCanvasElement } from '../rendering/canvas/canvas-element';
 import { CanvasRenderingContext2D } from '../rendering/canvas/canvas-context';
@@ -530,7 +531,7 @@ export function interfacePrototype(name: string): JSObject {
   let proto = interfaceProtos.get(name);
   if (!proto) {
     const parent = name in INTERFACE_PARENT ? INTERFACE_PARENT[name] : name === 'SVGElement' ? 'Element' : 'HTMLElement';
-    proto = createObject(parent ? interfacePrototype(parent) : null);
+    proto = sharedPrototype(createObject(parent ? interfacePrototype(parent) : null));
     interfaceProtos.set(name, proto);
   }
   return proto;

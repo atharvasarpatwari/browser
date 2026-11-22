@@ -11,7 +11,7 @@ import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
 import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from './history-bindings';
 import { EventLoop, bindTimers, bindQueueMicrotask } from './event-loop';
 import { createPromiseConstructor } from './promise';
-import { createObject, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
+import { createObject, snapshotSharedPrototypes, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
 import type { JSValue, JSObject, JSObjectWithMeta } from './values';
 import { IntersectionObserver } from '../rendering/intersection-observer';
 import {
@@ -189,6 +189,16 @@ let pageConsoleSink: ((level: PageConsoleLevel, args: unknown[]) => void) | null
 export function setPageConsoleSink(sink: ((level: PageConsoleLevel, args: unknown[]) => void) | null): void {
   pageConsoleSink = sink;
 }
+/**
+ * The sink outlives the page, so it gets text, never the page's objects: DevTools kept the live arguments of its last
+ * 2,000 entries, and with them every page that had logged an object (its whole DOM and scripts).
+ */
+function consoleText(args: unknown[]): unknown[] {
+  return args.map((a) => {
+    if (a === null || typeof a !== 'object') return a;
+    try { return toString(a as JSValue); } catch { return '[object]'; }
+  });
+}
 
 export function createGlobalEnv(
   doc: DomDocument,
@@ -206,6 +216,9 @@ export function createGlobalEnv(
   viewport: () => { width: number; height: number; dpr: number } = () => ({ width: 1024, height: 768, dpr: 1 }),
 ): Environment {
   const env = new Environment(null);
+  // Undone when the page is replaced (PageRenderer): what ties this page to objects that outlive it.
+  const disposers: (() => void)[] = [];
+  env.dispose = () => { for (const d of disposers.splice(0)) d(); };
 
   // Console
   const consoleObj = createObject(null);
@@ -213,7 +226,7 @@ export function createGlobalEnv(
   consoleObj.properties.set('log', {
     value: createNativeFunction('log', (_this, args) => {
       logs.push(...args);
-      pageConsoleSink?.('log', args);
+      pageConsoleSink?.('log', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -221,7 +234,7 @@ export function createGlobalEnv(
   consoleObj.properties.set('error', {
     value: createNativeFunction('error', (_this, args) => {
       logs.push(...args);
-      pageConsoleSink?.('error', args);
+      pageConsoleSink?.('error', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -229,7 +242,7 @@ export function createGlobalEnv(
   consoleObj.properties.set('warn', {
     value: createNativeFunction('warn', (_this, args) => {
       logs.push(...args);
-      pageConsoleSink?.('warn', args);
+      pageConsoleSink?.('warn', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -237,7 +250,7 @@ export function createGlobalEnv(
   consoleObj.properties.set('info', {
     value: createNativeFunction('info', (_this, args) => {
       logs.push(...args);
-      pageConsoleSink?.('info', args);
+      pageConsoleSink?.('info', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -2482,7 +2495,7 @@ export function createGlobalEnv(
         try { callJSFunction(o.cb, o.self, [records, o.self]); } catch (err) { console.error('[MutationObserver] callback failed:', err instanceof Error ? err.message : err); }
       }
     };
-    domTree.onMutation?.((change) => {
+    const offMutations = domTree.onMutation?.((change) => {
       for (const o of observers) {
         const t = o.targets.find((tt) => (tt.subtree ? isInclusiveAncestor(tt.node, change.target) : tt.node === change.target)
           && (change.type === 'childList' ? tt.childList
@@ -2504,6 +2517,7 @@ export function createGlobalEnv(
         if (!deliveryQueued) { deliveryQueued = true; eventLoop.enqueueMicrotask(deliver); }
       }
     });
+    disposers.push(() => { offMutations?.(); observers.clear(); });
     env.setLocal('MutationObserver', createNativeFunction('MutationObserver', (_t, a) => {
       const o = createObject(null);
       const state: Obs = { self: o, cb: a[0] as JSFunction, targets: [], queue: [] };
@@ -2565,7 +2579,7 @@ export function createGlobalEnv(
     env.setLocal('location', locationObj);
 
     // Wire popstate / hashchange events from NavigationController → window.
-    wireHistoryEvents(controller, windowObj);
+    disposers.push(wireHistoryEvents(controller, windowObj));
   }
 
   // Bind timers
@@ -2744,5 +2758,7 @@ export function createGlobalEnv(
   // Bind all Web APIs (crypto, BroadcastChannel, streams, WASM, WebGPU, WebXR, etc.)
   bindWebAPIs(env, docBinding);
 
+  // The shared built-in prototypes as set up; what this page's scripts add to them goes when the page does.
+  disposers.push(snapshotSharedPrototypes());
   return env;
 }

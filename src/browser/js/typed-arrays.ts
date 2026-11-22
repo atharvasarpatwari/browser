@@ -7,6 +7,7 @@ import {
   createObject, createNativeFunction, createArray,
   toNumber, toBoolean, toString, getType, callJSFunction,
   isJSObjectWithMeta,
+  sharedPrototype,
 } from './values';
 import type { JSValue, JSObject, JSFunction, JSObjectWithMeta } from './values';
 import { JSError } from './values';
@@ -172,7 +173,7 @@ function getArrayBuffer(obj: JSValue, method: string): ArrayBuffer {
   return native;
 }
 
-const arrayBufferProto = createObject(null);
+const arrayBufferProto = sharedPrototype(createObject(null));
 arrayBufferProto.properties.set('byteLength', {
   value: undefined, getter: createNativeFunction('byteLength', (_this, _args) => {
     const native = getArrayBuffer(_this, 'get ArrayBuffer.prototype.byteLength');
@@ -298,7 +299,7 @@ function dvSetter(
   });
 }
 
-const dataViewProto = createObject(null);
+const dataViewProto = sharedPrototype(createObject(null));
 dataViewProto.properties.set('buffer', {
   value: undefined, getter: createNativeFunction('buffer', (_this, _args) => {
     const meta = _this as JSObjectWithMeta;
@@ -369,7 +370,7 @@ function createTypedArrayProto(meta: TypedArrayMeta): JSObject {
 }
 
 // Base TypedArray prototype shared by all
-const typedArrayBaseProto = createObject(null);
+const typedArrayBaseProto = sharedPrototype(createObject(null));
 typedArrayBaseProto.properties.set('buffer', {
   value: undefined, getter: createNativeFunction('buffer', (_this, _args) => {
     const meta = _this as JSObjectWithMeta;
@@ -1090,7 +1091,7 @@ function createWeakRefConstructor(): JSFunction {
   });
 }
 
-const weakRefProto = createObject(null);
+const weakRefProto = sharedPrototype(createObject(null));
 weakRefProto.properties.set('deref', {
   value: createNativeFunction('deref', (_this, _args) => {
     return (_this as JSObjectWithMeta).__weakTarget as JSValue | undefined;
@@ -1121,7 +1122,7 @@ function createFinalizationRegistryConstructor(): JSFunction {
   });
 }
 
-const finalizationRegistryProto = createObject(null);
+const finalizationRegistryProto = sharedPrototype(createObject(null));
 finalizationRegistryProto.properties.set('register', {
   value: createNativeFunction('register', (_this, args) => {
     const target = args[0];

@@ -181,6 +181,11 @@ export class Environment {
   regExpIntrinsic: JSValue = undefined;
   /** The built-in String.prototype (root scope only): where a string primitive's members are looked up. */
   stringPrototype: JSObject | null = null;
+  /**
+   * Root scope only: unhooks the page from long-lived objects (the DomTree's mutation listener captured the whole
+   * global scope, so every replaced page's scripts stayed in memory: ~18 MB per Bing load).
+   */
+  dispose: (() => void) | null = null;
 
   constructor(parent: Environment | null = null) {
     this.parent = parent;
@@ -935,9 +940,36 @@ export function createIteratorArray(values: JSValue[]): JSObject {
   return arr;
 }
 
+// ── Shared prototypes ──
+/**
+ * Prototypes made once at module level and so shared by every page's scripts (Object.prototype, Array.prototype, the
+ * DOM interface prototypes…). What a page added to them (polyfills) kept that page's scripts and DOM in memory after it
+ * was replaced, and showed up on the next page. A page's global scope snapshots them once set up and puts that back
+ * when it is disposed.
+ */
+const SHARED_PROTOTYPES = new Set<JSObject>();
+export function sharedPrototype(o: JSObject): JSObject {
+  SHARED_PROTOTYPES.add(o);
+  return o;
+}
+/** Records every shared prototype's properties; the returned function restores them. */
+export function snapshotSharedPrototypes(): () => void {
+  const saved = new Map<JSObject, { props: [string, PropertyDescriptor][]; proto: JSObject | null }>();
+  for (const o of SHARED_PROTOTYPES) saved.set(o, { props: [...o.properties].map(([k, d]) => [k, { ...d }]), proto: o.prototype });
+  return () => {
+    for (const o of SHARED_PROTOTYPES) {
+      const s = saved.get(o);
+      o.properties.clear();
+      if (!s) continue; // made after the snapshot (a DOM interface first used by the page): it started empty
+      for (const [k, d] of s.props) o.properties.set(k, { ...d });
+      o.prototype = s.proto;
+    }
+  };
+}
+
 /** Array.prototype: every array links to it, so `Array.prototype.slice.call(x)`, `[] instanceof Array`
  *  and polyfills (`Array.prototype.foo = …`) work. Arrays also keep their own method copies. */
-export const ARRAY_PROTOTYPE: JSObject = createObject(null);
+export const ARRAY_PROTOTYPE: JSObject = sharedPrototype(createObject(null));
 for (const [name, fn] of Object.entries(arrayNativeMethods)) {
   ARRAY_PROTOTYPE.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
 }
@@ -1092,7 +1124,7 @@ function describeThrown(value: JSValue): string {
  * (see objectPrototypeMember) rather than a real link; for-in, Object.keys and JSON keep seeing
  * own properties only. Before this, `obj.hasOwnProperty(k)` was undefined on every object.
  */
-export const OBJECT_PROTOTYPE: JSObject = createObject(null);
+export const OBJECT_PROTOTYPE: JSObject = sharedPrototype(createObject(null));
 /** Property key of Symbol.toStringTag (computed keys go through toString, as ITERATOR_KEY). */
 const TO_STRING_TAG_KEY = 'Symbol(toStringTag)';
 /** Object.prototype.toString names of the built-in kinds, by their __type_override. */

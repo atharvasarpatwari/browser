@@ -6,6 +6,7 @@ import type { JSValue, JSObject, JSFunction } from './values';
 import {
   createObject, createArray, createNativeFunction,
   toString, toNumber, callJSFunction,
+  sharedPrototype,
 } from './values';
 import type { EventLoop } from './event-loop';
 import { createWiredPromise, fulfillPromise, rejectPromise } from './promise';
@@ -107,9 +108,9 @@ const requestState = new WeakMap<JSObject, RequestInternal>();
  * "Cannot read properties of undefined", which stopped Yahoo's and BBC's polyfill bundles part-way.
  * Headers methods run on any Headers: they call that instance's own method.
  */
-const HEADERS_PROTO = createObject(null);
-const RESPONSE_PROTO = createObject(null);
-const REQUEST_PROTO = createObject(null);
+const HEADERS_PROTO = sharedPrototype(createObject(null));
+const RESPONSE_PROTO = sharedPrototype(createObject(null));
+const REQUEST_PROTO = sharedPrototype(createObject(null));
 for (const name of ['get', 'set', 'has', 'append', 'delete', 'forEach', 'entries', 'keys', 'values']) {
   HEADERS_PROTO.properties.set(name, {
     value: createNativeFunction(name, (t, a) => {

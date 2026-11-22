@@ -1,5 +1,5 @@
 import type { INavigationController } from '../navigation/navigation-controller';
-import type { NavigationEntry } from '../navigation/navigation-controller';
+import type { NavigationEntry, NavigationEvent } from '../navigation/navigation-controller';
 import {
   type JSValue, type JSObject, type JSFunction,
   createObject, createArray, createNativeFunction, toNumber, toString, toBoolean,
@@ -439,11 +439,13 @@ export function createLocationBinding(
  *
  * @param controller The NavigationController for this tab.
  * @param winObj     The window JSObject (created by the caller).
+ * @returns Unsubscribes. The controller outlives the page: without it every page's window stayed subscribed (and in
+ *          memory, with all its scripts), and old pages still got popstate.
  */
 export function wireHistoryEvents(
   controller: INavigationController,
   winObj: JSObject,
-): void {
+): () => void {
   // ── popstate: fired on back() / forward() / go() ───────────────────────────
   //
   // pushState / replaceState do NOT fire popstate per WHATWG spec.
@@ -452,7 +454,7 @@ export function wireHistoryEvents(
 
   let lastEntryId: string | null = null;
 
-  controller.on('navigationCommitted', (event) => {
+  const onCommitted = (event: NavigationEvent): void => {
     if (event.kind !== 'navigationCommitted') return;
     const entry = event.entry as NavigationEntry;
     if (lastEntryId === null) {
@@ -461,17 +463,23 @@ export function wireHistoryEvents(
     }
     lastEntryId = entry.id;
     dispatchWindowEvent(winObj, createPopStateEvent(stateForPage(entry.state)));
-  });
+  };
+  controller.on('navigationCommitted', onCommitted);
 
   // ── hashchange: fired when a same-page hash jump occurs ────────────────────
 
-  controller.on('hashChanged', (event) => {
+  const onHash = (event: NavigationEvent): void => {
     if (event.kind !== 'hashChanged') return;
     dispatchWindowEvent(winObj, createHashChangeEvent(
       (event as any).fromUrl,
       (event as any).toUrl,
     ));
-  });
+  };
+  controller.on('hashChanged', onHash);
+  return () => {
+    controller.off('navigationCommitted', onCommitted);
+    controller.off('hashChanged', onHash);
+  };
 }
 
 // ── WINDOW EVENT METHODS ─────────────────────────────────────────────────────
