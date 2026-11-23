@@ -185,7 +185,16 @@ export function createCryptoObject() {
 /** Shared channel registry for cross-tab messaging */
 const broadcastChannels = new Map<string, Set<JSObject>>();
 
-export function createBroadcastChannelConstructor() {
+/** `onDispose` receives a function that closes this page's channels (they kept the page's scripts alive, and got messages). */
+export function createBroadcastChannelConstructor(onDispose?: (fn: () => void) => void) {
+  const mine = new Set<JSObject>();
+  onDispose?.(() => {
+    for (const ch of mine) {
+      (ch as JSObjectWithMeta).__closed = true;
+      broadcastChannels.get((ch as JSObjectWithMeta).__channelName as string)?.delete(ch);
+    }
+    mine.clear();
+  });
   return createNativeFunction('BroadcastChannel', (_this, args) => {
     const name = toString(args[0] ?? '');
     const channelObj = createObject(null);
@@ -202,6 +211,7 @@ export function createBroadcastChannelConstructor() {
     let set = broadcastChannels.get(name);
     if (!set) { set = new Set(); broadcastChannels.set(name, set); }
     set.add(channelObj);
+    mine.add(channelObj);
 
     // postMessage — posts to all other channels with same name
     channelObj.properties.set('postMessage', {
@@ -2755,7 +2765,7 @@ export function bindWebAPIs(env: any, docBinding?: any) {
   env.setLocal('crypto', createCryptoObject());
 
   // BroadcastChannel
-  env.setLocal('BroadcastChannel', createBroadcastChannelConstructor());
+  env.setLocal('BroadcastChannel', createBroadcastChannelConstructor(env.onDispose ? (fn) => env.onDispose(fn) : undefined));
 
   // Custom Elements
   env.setLocal('customElements', createCustomElementsObject());

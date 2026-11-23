@@ -185,7 +185,16 @@ export class Environment {
    * Root scope only: unhooks the page from long-lived objects (the DomTree's mutation listener captured the whole
    * global scope, so every replaced page's scripts stayed in memory: ~18 MB per Bing load).
    */
-  dispose: (() => void) | null = null;
+  private cleanups: (() => void)[] | null = null;
+  /** Root scope only: `fn` runs when the page is disposed (see dispose). */
+  onDispose(fn: () => void): void {
+    (this.cleanups ??= []).push(fn);
+  }
+  dispose(): void {
+    const cleanups = this.cleanups;
+    this.cleanups = null;
+    for (const fn of cleanups ?? []) fn();
+  }
 
   constructor(parent: Environment | null = null) {
     this.parent = parent;

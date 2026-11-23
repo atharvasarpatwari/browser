@@ -127,3 +127,41 @@ describe('the DevTools console sink', () => {
     expect(String(got[1]![0])).toContain('bad');
   });
 });
+
+describe('more page state that outlived the page', () => {
+  const page = async () => {
+    const { runJS, createGlobalEnv } = await import('../src/browser/js/index');
+    const { EventLoop } = await import('../src/browser/js/event-loop');
+    const { DomTree } = await import('../src/browser/rendering/dom-tree');
+    const { HtmlParser } = await import('../src/browser/rendering/html-parser');
+    const domTree = new DomTree();
+    const doc = domTree.buildFromHtml((new HtmlParser().parse('<html><body></body></html>') as unknown as { document: never }).document);
+    const env = createGlobalEnv(doc as never, domTree as never, new EventLoop());
+    const run = (src: string) => { const r = runJS(src, { document: doc, domTree, globalEnv: env } as never); if (r.error) throw new Error(r.error.message); return String((r.value as { value?: unknown })?.value ?? r.value); };
+    return { env, run };
+  };
+
+  it("a replaced page's BroadcastChannel is closed: it no longer gets messages", async () => {
+    const a = await page();
+    a.run('var got = 0; var ch = new BroadcastChannel("nova-leak-test"); ch.onmessage = function () { got++; };');
+    const b = await page();
+    b.run('var out = new BroadcastChannel("nova-leak-test"); out.postMessage(1);');
+    expect(a.run('got')).toBe('1');
+    a.env.dispose();
+    b.run('out.postMessage(2);');
+    expect(a.run('got')).toBe('1');
+    b.env.dispose();
+  });
+
+  it('console.assert reaches the DevTools console (it went into a list nothing read)', async () => {
+    const { setPageConsoleSink } = await import('../src/browser/js/index');
+    const got: unknown[][] = [];
+    setPageConsoleSink((l, args) => got.push([l, ...args]));
+    try {
+      const p = await page();
+      p.run('console.assert(1 === 2, "math broke"); console.assert(true, "fine");');
+      p.env.dispose();
+    } finally { setPageConsoleSink(null); }
+    expect(got).toEqual([['error', 'Assertion failed:', 'math broke']]);
+  });
+});

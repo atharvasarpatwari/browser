@@ -540,6 +540,10 @@ export function interfacePrototype(name: string): JSObject {
 // ── Animation Registry ─────────────────────────────────────────────────────
 // Maps element domId → active Animation[] for getAnimations().
 const elementAnimations = new Map<string, Animation[]>();
+/** The shown page's animations go with it (the registry outlives pages and kept their elements). */
+export function clearElementAnimations(): void {
+  elementAnimations.clear();
+}
 
 function getElementAnimations(domId: string): Animation[] {
   let list = elementAnimations.get(domId);

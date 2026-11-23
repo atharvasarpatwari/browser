@@ -4,7 +4,7 @@ import type { INavigationController } from '../navigation/navigation-controller'
 import { Lexer } from './lexer';
 import { Parser } from './parser';
 import { Interpreter, stringMethods, functionMethod, jsToPlain, plainToJS } from './interpreter';
-import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, insertWrittenHtml } from './dom-bindings';
+import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, insertWrittenHtml, clearElementAnimations } from './dom-bindings';
 import { getPreferredColorScheme, getPrimaryPointer } from '../rendering/color-scheme';
 import { parseColor, isParsableColor } from '../rendering/rasterizer';
 import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
@@ -216,16 +216,11 @@ export function createGlobalEnv(
   viewport: () => { width: number; height: number; dpr: number } = () => ({ width: 1024, height: 768, dpr: 1 }),
 ): Environment {
   const env = new Environment(null);
-  // Undone when the page is replaced (PageRenderer): what ties this page to objects that outlive it.
-  const disposers: (() => void)[] = [];
-  env.dispose = () => { for (const d of disposers.splice(0)) d(); };
 
   // Console
   const consoleObj = createObject(null);
-  const logs: unknown[] = [];
   consoleObj.properties.set('log', {
     value: createNativeFunction('log', (_this, args) => {
-      logs.push(...args);
       pageConsoleSink?.('log', consoleText(args));
       return undefined;
     }),
@@ -233,7 +228,6 @@ export function createGlobalEnv(
   });
   consoleObj.properties.set('error', {
     value: createNativeFunction('error', (_this, args) => {
-      logs.push(...args);
       pageConsoleSink?.('error', consoleText(args));
       return undefined;
     }),
@@ -241,7 +235,6 @@ export function createGlobalEnv(
   });
   consoleObj.properties.set('warn', {
     value: createNativeFunction('warn', (_this, args) => {
-      logs.push(...args);
       pageConsoleSink?.('warn', consoleText(args));
       return undefined;
     }),
@@ -249,22 +242,20 @@ export function createGlobalEnv(
   });
   consoleObj.properties.set('info', {
     value: createNativeFunction('info', (_this, args) => {
-      logs.push(...args);
       pageConsoleSink?.('info', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
   });
   consoleObj.properties.set('clear', {
-    value: createNativeFunction('clear', () => { logs.length = 0; return undefined; }),
+    value: createNativeFunction('clear', () => undefined),
     writable: true, enumerable: true, configurable: true,
   });
   consoleObj.properties.set('assert', {
     value: createNativeFunction('assert', (_this, args) => {
       const condition = args[0];
       if (!condition) {
-        const msg = args.length > 1 ? toString(args[1]) : 'Assertion failed';
-        logs.push(msg);
+        pageConsoleSink?.('error', ['Assertion failed:', ...consoleText(args.slice(1))]);
       }
       return undefined;
     }),
@@ -274,7 +265,7 @@ export function createGlobalEnv(
   // (time/count keep their state so timeEnd/countReset don't misbehave).
   for (const name of ['debug', 'trace', 'dir', 'dirxml', 'table', 'group', 'groupCollapsed', 'groupEnd', 'time', 'timeEnd', 'timeLog', 'timeStamp', 'count', 'countReset', 'profile', 'profileEnd']) {
     consoleObj.properties.set(name, {
-      value: createNativeFunction(name, (_this, args) => { if (name === 'debug' || name === 'trace' || name === 'dir' || name === 'table') logs.push(...args); return undefined; }),
+      value: createNativeFunction(name, (_this, args) => { if (name === 'debug' || name === 'trace' || name === 'dir' || name === 'table') pageConsoleSink?.('log', consoleText(args)); return undefined; }),
       writable: true, enumerable: true, configurable: true,
     });
   }
@@ -2517,7 +2508,7 @@ export function createGlobalEnv(
         if (!deliveryQueued) { deliveryQueued = true; eventLoop.enqueueMicrotask(deliver); }
       }
     });
-    disposers.push(() => { offMutations?.(); observers.clear(); });
+    env.onDispose(() => { offMutations?.(); observers.clear(); });
     env.setLocal('MutationObserver', createNativeFunction('MutationObserver', (_t, a) => {
       const o = createObject(null);
       const state: Obs = { self: o, cb: a[0] as JSFunction, targets: [], queue: [] };
@@ -2579,7 +2570,7 @@ export function createGlobalEnv(
     env.setLocal('location', locationObj);
 
     // Wire popstate / hashchange events from NavigationController → window.
-    disposers.push(wireHistoryEvents(controller, windowObj));
+    env.onDispose(wireHistoryEvents(controller, windowObj));
   }
 
   // Bind timers
@@ -2759,6 +2750,7 @@ export function createGlobalEnv(
   bindWebAPIs(env, docBinding);
 
   // The shared built-in prototypes as set up; what this page's scripts add to them goes when the page does.
-  disposers.push(snapshotSharedPrototypes());
+  env.onDispose(snapshotSharedPrototypes());
+  env.onDispose(clearElementAnimations);
   return env;
 }
