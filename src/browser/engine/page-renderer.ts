@@ -69,6 +69,7 @@ import { loadCssImages, decodeDataUrl, type CssImage, type CssImageFetch } from 
 import type { LayerCompositor } from '../rendering/compositing/layer-compositor';
 import { CssAnimationAnimator } from '../rendering/css-animations';
 import { setAnimationRuntime, dispatchAnimationEventToElement, dispatchDomEvent, setCurrentScript } from '../js/dom-bindings';
+import { ModuleLoader } from '../js/modules';
 
 /**
  * " (at <script>:line:column)" for a script error that has a position (runJS sets it), else " (in <script>)": a parse
@@ -76,6 +77,11 @@ import { setAnimationRuntime, dispatchAnimationEventToElement, dispatchDomEvent,
  */
 const errorAt = (e: { line?: number; column?: number }, url?: string): string =>
   e.line != null ? ` (at ${url ?? 'inline'}:${e.line}:${e.column ?? 0})` : ` (in ${url ?? 'an inline script'})`;
+/** A module error's message, and the script it came from unless the message names it (a failing dependency does). */
+const moduleError = (err: unknown, url?: string | null): string => {
+  const message = err instanceof Error ? err.message : String(err);
+  return /\(in \S+\)$/.test(message) ? message : message + errorAt({}, url ?? undefined);
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTRUCTOR PARAMETERS
@@ -717,6 +723,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
     doc: DomDocument;
     handled: Set<DomElement>;
     allowed: (src: string) => string | null;
+    modules: ModuleLoader;
   } | null = null;
 
   /**
@@ -740,7 +747,19 @@ class PageRenderer implements IPageRenderer, IDisposable {
       if (ctx.handled.has(el)) continue;
       ctx.handled.add(el);
       const type = (el.attributes.get('type') ?? '').trim().toLowerCase();
-      if (type && !/javascript|ecmascript/.test(type)) continue; // JSON, templates, modules
+      if (type === 'module') {
+        const src = el.attributes.get('src');
+        let inline = '';
+        if (src === undefined) for (const child of el.children) if (child.nodeType === 'text') inline += (child as unknown as { text: string }).text;
+        const url = src === undefined ? null : ctx.allowed(src);
+        if (src !== undefined && !url) { this.dispatchPageEvent(el, 'error'); continue; }
+        ctx.modules.runScript(url, src === undefined ? inline : undefined).then(
+          () => { if (ctx.loop === this.pageEventLoop) { if (src !== undefined) this.dispatchPageEvent(el, 'load'); this.requestReflow(); } },
+          (err) => { console.error(`[ScriptEngine] Error executing inserted module script: ${moduleError(err, url ?? undefined)}`); if (src !== undefined && ctx.loop === this.pageEventLoop) this.dispatchPageEvent(el, 'error'); },
+        );
+        continue;
+      }
+      if (type && !/javascript|ecmascript/.test(type)) continue; // JSON, templates
       const src = el.attributes.get('src');
       if (src === undefined) {
         let source = '';
@@ -838,11 +857,20 @@ class PageRenderer implements IPageRenderer, IDisposable {
     this.insertedScripts?.env.dispose?.(); // and let them be collected
     this.insertedScripts = null;
     // Data blocks (`type="application/ld+json"`, templates, import maps) are not scripts: they were
-    // being run as JavaScript (and fetched, when they had a src). Modules still run as classic scripts.
-    const scripts = domTree.getElementsByTagName('script').filter((el) => {
+    // being run as JavaScript (and fetched, when they had a src). `nomodule` scripts are the fallback for browsers
+    // without modules: skipped, as browsers with modules do.
+    const allScripts = domTree.getElementsByTagName('script');
+    const scripts = allScripts.filter((el) => {
       const type = (el.attributes.get('type') ?? '').trim().toLowerCase();
-      return !type || /javascript|ecmascript|^module$/.test(type);
+      return (!type || /javascript|ecmascript|^module$/.test(type)) && !el.attributes.has('nomodule');
     });
+    let importMap: Record<string, string> | undefined;
+    for (const el of allScripts) {
+      if ((el.attributes.get('type') ?? '').trim().toLowerCase() !== 'importmap') continue;
+      let text = '';
+      for (const child of el.children) if (child.nodeType === 'text') text += (child as unknown as { text: string }).text;
+      try { importMap = { ...importMap, ...(JSON.parse(text) as { imports?: Record<string, string> }).imports }; } catch { /* ignored, as browsers report and skip */ }
+    }
     if (scripts.length === 0) return;
 
     // Canonical page origin for CSP lookups and CORS checks (scheme://host[:port]).
@@ -861,7 +889,16 @@ class PageRenderer implements IPageRenderer, IDisposable {
     );
 
     // Scripts the page adds later (injected ad/analytics loaders, lazy widgets) run from here on.
-    this.insertedScripts = { loop: eventLoop, env, doc, handled: new Set(scripts), allowed: (src) => allowedScriptUrl(src) };
+    // ES modules: their files go through the same checks as external scripts.
+    const modules = new ModuleLoader(env, eventLoop, {
+      baseUrl,
+      importMap,
+      fetchSource: (u) => {
+        const url = allowedScriptUrl(u);
+        return url ? (downloads.get(url) ?? resourceLoader.loadScript(url)) : Promise.reject(new Error(`Blocked module script: ${u}`));
+      },
+    });
+    this.insertedScripts = { loop: eventLoop, env, doc, handled: new Set(allScripts), allowed: (src) => allowedScriptUrl(src), modules };
 
     // Images a script points somewhere while they are off the page (`new Image().src = …`: preloaders, format tests)
     // load and fire load / error. They were never fetched, so code waiting on onload stalled: Bing's image of the day.
@@ -874,6 +911,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
     const blockingScripts: Entry[] = [];
     const deferScripts: Entry[] = [];
     const asyncScripts: Entry[] = [];
+    /** `type="module"`: deferred by default, run after the defer scripts in document order. */
+    const moduleScripts: Entry[] = [];
 
     // Start every allowed external script's download at once (each URL once), then take them in
     // document order below. Awaiting each download before starting the next made a page's script
@@ -903,6 +942,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       const hasSrc = script.attributes.has('src');
       const isDefer = script.attributes.has('defer');
       const isAsync = script.attributes.has('async');
+      const isModule = (script.attributes.get('type') ?? '').trim().toLowerCase() === 'module';
 
       if (hasSrc) {
         const src = script.attributes.get('src') ?? '';
@@ -945,7 +985,9 @@ class PageRenderer implements IPageRenderer, IDisposable {
           }
 
           const entry: Entry = { source, inline: false, url: fullUrl, el: script };
-          if (isAsync) {
+          if (isModule) {
+            moduleScripts.push(entry);
+          } else if (isAsync) {
             asyncScripts.push(entry);
           } else if (isDefer) {
             deferScripts.push(entry);
@@ -969,8 +1011,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
         source = source.trim();
         if (source === '') continue;
 
-        // Inline scripts without defer/async are blocking by default
-        blockingScripts.push({ source, inline: true, nonce: script.attributes.get('nonce') ?? undefined, el: script });
+        // Inline scripts without defer/async are blocking by default; an inline module is deferred
+        (isModule ? moduleScripts : blockingScripts).push({ source, inline: true, nonce: script.attributes.get('nonce') ?? undefined, el: script });
       }
     }
 
@@ -1004,17 +1046,36 @@ class PageRenderer implements IPageRenderer, IDisposable {
     // the page: running them back to back held the thread through the whole set, and on the
     // tablet a page typed during GitHub's scripts waited a minute to start.
     const yieldThread = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-    for (const [list, kind] of [[blockingScripts, 'blocking'], [deferScripts, 'defer'], [asyncScripts, 'async']] as const) {
+    for (const [list, kind] of [[blockingScripts, 'blocking'], [deferScripts, 'defer']] as const) {
       for (const entry of list) {
         await yieldThread();
         if (signal.aborted) return;
         run(entry, kind);
       }
     }
+    for (const entry of moduleScripts) {
+      await yieldThread();
+      if (signal.aborted) return;
+      if (Date.now() > deadline) { skipped++; continue; }
+      if (entry.inline && scriptEnforcer && !scriptEnforcer.checkInlineScript(entry.source, origin, baseUrl, entry.nonce).allowed) {
+        console.warn('[CSP] Blocked module script');
+        continue;
+      }
+      try {
+        await modules.runScript(entry.inline ? null : entry.url!, entry.inline ? entry.source : undefined);
+      } catch (err) {
+        console.error(`[ScriptEngine] Error executing module script: ${moduleError(err, entry.url)}`);
+      }
+    }
+    for (const entry of asyncScripts) {
+      await yieldThread();
+      if (signal.aborted) return;
+      run(entry, 'async');
+    }
     // 4. DOMContentLoaded, then load. Neither was ever fired, so scripts that wire their UI there
     //    (httpforever's theme and colour buttons) registered no handlers and taps did nothing.
     // ponytail: load fires with DOMContentLoaded, before images finish; it should wait for them.
-    if (!signal.aborted && blockingScripts.length + deferScripts.length + asyncScripts.length > 0) {
+    if (!signal.aborted && blockingScripts.length + deferScripts.length + moduleScripts.length + asyncScripts.length > 0) {
       const ready = runJS(
         "document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));" +
         "window.dispatchEvent(new Event('load'));" +

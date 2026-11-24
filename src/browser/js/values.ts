@@ -173,7 +173,7 @@ export function isAwaitSignal(v: unknown): v is AwaitSignal { return typeof v ==
 // ─────────────────────────────────────────────────────────────────────────────
 
 export class Environment {
-  private bindings = new Map<string, { value: JSValue; kind: 'var' | 'let' | 'const'; __tdz?: boolean }>();
+  private bindings = new Map<string, { value: JSValue; kind: 'var' | 'let' | 'const'; __tdz?: boolean; read?: () => JSValue }>();
   readonly parent: Environment | null;
   /** The root scope's global object (window), whose properties are also global variables. */
   private globalObject: JSObject | null = null;
@@ -185,6 +185,19 @@ export class Environment {
    * Root scope only: unhooks the page from long-lived objects (the DomTree's mutation listener captured the whole
    * global scope, so every replaced page's scripts stayed in memory: ~18 MB per Bing load).
    */
+  /** Module scope only: the module's address (import.meta.url, relative import()). */
+  moduleUrl: string | null = null;
+  /** Root scope only: loads ES modules for import(). */
+  moduleLoader: { importDynamic(specifier: string, referrer: string | null): JSValue } | null = null;
+
+  /**
+   * An ES module import: `name` reads `read()` each time (a live binding: the exporting module may not have run yet,
+   * or may change the value later) and cannot be assigned.
+   */
+  link(name: string, read: () => JSValue): void {
+    this.bindings.set(name, { value: undefined, kind: 'const', read });
+  }
+
   private cleanups: (() => void)[] | null = null;
   /** Root scope only: `fn` runs when the page is disposed (see dispose). */
   onDispose(fn: () => void): void {
@@ -290,6 +303,7 @@ export class Environment {
   get(name: string): JSValue {
     const binding = this.bindings.get(name);
     if (binding) {
+      if (binding.read) return binding.read();
       if (binding.__tdz) {
         throw new ReferenceError(`Cannot access '${name}' before initialization`);
       }

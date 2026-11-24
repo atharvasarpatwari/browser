@@ -332,6 +332,23 @@ function looseEquals(a: JSValue, b: JSValue): boolean {
   return a == b; // eslint-disable-line eqeqeq -- both primitives now
 }
 
+/** The declaration an export statement wraps (`export const x`, `export function f`, `export default class C`). */
+function moduleDeclarationOf(st: AST.Statement): AST.Statement | null {
+  if (st.type === 'ExportNamedDeclaration') return st.declaration;
+  if (st.type === 'ExportDefaultDeclaration') return isDeclaration(st.declaration) ? st.declaration as AST.Statement : null;
+  return st;
+}
+
+function isDeclaration(n: { type: string }): boolean {
+  return n.type === 'FunctionDeclaration' || n.type === 'ClassDeclaration';
+}
+
+/** The address of the module whose code is running in `env`, if any. */
+function moduleUrlOf(env: Environment): string | null {
+  for (let e: Environment | null = env; e; e = e.parent) if (e.moduleUrl) return e.moduleUrl;
+  return null;
+}
+
 export class Interpreter {
   private globalEnv: Environment;
   private eventLoop?: EventLoop;
@@ -548,6 +565,17 @@ export class Interpreter {
         if (isBreakSignal(result) && result.label === stmt.label.name) return undefined;
         return result;
       }
+      // ES modules: imports were linked and declarations hoisted before the module ran (instantiateModule).
+      case 'ImportDeclaration': return undefined;
+      case 'ExportAllDeclaration': return undefined;
+      case 'ExportNamedDeclaration': return stmt.declaration && stmt.declaration.type !== 'FunctionDeclaration' ? this.exec(stmt.declaration, env) : undefined;
+      case 'ExportDefaultDeclaration': {
+        const d = stmt.declaration;
+        if (d.type === 'FunctionDeclaration') return undefined;
+        if (d.type === 'ClassDeclaration') { this.execClassDecl(d, env); return undefined; }
+        env.initialize('default', this.evalExpr(d as AST.Expression, env), 'const');
+        return undefined;
+      }
       default: return undefined;
     }
   }
@@ -569,6 +597,53 @@ export class Interpreter {
       }
     }
     return lastResult;
+  }
+
+  // ── ES modules ────────────────────────────────────────────────────────
+
+  /**
+   * First phase of running a module, done for every module of a graph before any of them runs: its functions exist
+   * and its let/const/class names are in their dead zone, so a module in an import cycle can call another's
+   * functions before that one has run (as in browsers).
+   */
+  instantiateModule(body: AST.Statement[], env: Environment): void {
+    const decls = body.map(moduleDeclarationOf);
+    for (const d of decls) if (d?.type === 'FunctionDeclaration') this.execFuncDecl(d, env);
+    this.hoistLetConst(decls.filter((d): d is AST.Statement => !!d && d.type !== 'FunctionDeclaration'), env);
+    for (const d of decls) if (d?.type === 'ClassDeclaration' && d.id) env.declareTDZ(d.id.name, 'let');
+    if (body.some((st) => st.type === 'ExportDefaultDeclaration' && !isDeclaration(st.declaration))) env.declareTDZ('default', 'const');
+    for (const name of this.varNames(body.map((st) => moduleDeclarationOf(st) ?? st))) env.hoistVar(name);
+  }
+
+  /** Second phase: the module's statements, in order (functions were made by instantiateModule). */
+  evaluateModule(body: AST.Statement[], env: Environment): void {
+    this.executionStartTime = Date.now(); // the time limit counts from this module's start, as for run()
+    this.opCount = 0;
+    const prevCaller = getGlobalCaller();
+    setGlobalCaller(this);
+    try {
+      for (const stmt of body) {
+        if (stmt.type === 'FunctionDeclaration') continue;
+        const result = this.exec(stmt, env);
+        if (result !== undefined && isThrowSignal(result)) throw new JSError(result.value);
+      }
+      this.eventLoop?.drainMicrotasks();
+    } finally {
+      setGlobalCaller(prevCaller);
+    }
+  }
+
+  /** `import(specifier)`: a promise of the module's namespace, from the page's module loader. */
+  private evalImportExpression(expr: AST.ImportExpression, env: Environment): JSValue {
+    const specifier = toString(this.evalExpr(expr.source, env));
+    let root: Environment = env;
+    while (root.parent) root = root.parent;
+    if (root.moduleLoader) return root.moduleLoader.importDynamic(specifier, moduleUrlOf(env));
+    const failure = new TypeError(`Failed to load module script: ${specifier}`);
+    if (!this.eventLoop) throw failure;
+    const promise = createPromiseObj(this.eventLoop);
+    rejectPromise(promise, this.hostErrorToJS(failure, env));
+    return promise;
   }
 
   private hoistLetConst(body: AST.Statement[], env: Environment): void {
@@ -1437,6 +1512,12 @@ export class Interpreter {
       case 'FunctionExpression': return this.evalFunctionExpr(expr, env);
       // A named class expression's name is visible only inside the class: its own scope.
       case 'ClassExpression': return this.execClassDecl(expr, new Environment(env));
+      case 'ImportExpression': return this.evalImportExpression(expr, env);
+      case 'ImportMeta': {
+        const meta = createObject(null);
+        meta.properties.set('url', { value: moduleUrlOf(env) ?? '', writable: true, enumerable: true, configurable: true });
+        return meta;
+      }
       case 'ArrowFunctionExpression': return this.evalArrowFunction(expr, env);
       case 'SequenceExpression': return this.evalSequence(expr, env);
       case 'TemplateLiteral': return this.evalTemplateLiteral(expr, env);

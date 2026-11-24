@@ -40,7 +40,9 @@ export type Expression =
   | SuperExpression
   | AwaitExpression
   | YieldExpression
-  | ClassExpression;
+  | ClassExpression
+  | ImportExpression
+  | ImportMeta;
 
 export interface Identifier {
   type: 'Identifier';
@@ -290,7 +292,64 @@ export type Statement =
   | VariableDeclaration
   | FunctionDeclaration
   | ClassDeclaration
-  | WithStatement;
+  | WithStatement
+  | ImportDeclaration
+  | ExportNamedDeclaration
+  | ExportDefaultDeclaration
+  | ExportAllDeclaration;
+
+// ── ES modules ───────────────────────────────────────────────────────────────
+
+/** One name an import brings in: `import d` (default), `* as ns` (namespace), `{ a as b }` (named). */
+export interface ImportSpecifier {
+  kind: 'default' | 'namespace' | 'named';
+  /** The exported name (named imports only; 'default' for `{ default as x }`). */
+  imported?: string;
+  local: string;
+}
+
+export interface ImportDeclaration {
+  type: 'ImportDeclaration';
+  specifiers: ImportSpecifier[];
+  source: string;
+  loc?: SourceLocation;
+}
+
+/** `export { a as b }`, `export { a } from 'm'`, or `export const/let/var/function/class …`. */
+export interface ExportNamedDeclaration {
+  type: 'ExportNamedDeclaration';
+  declaration: VariableDeclaration | FunctionDeclaration | ClassDeclaration | null;
+  specifiers: Array<{ local: string; exported: string }>;
+  source: string | null;
+  loc?: SourceLocation;
+}
+
+export interface ExportDefaultDeclaration {
+  type: 'ExportDefaultDeclaration';
+  declaration: FunctionDeclaration | ClassDeclaration | Expression;
+  loc?: SourceLocation;
+}
+
+/** `export * from 'm'` or `export * as ns from 'm'`. */
+export interface ExportAllDeclaration {
+  type: 'ExportAllDeclaration';
+  exported: string | null;
+  source: string;
+  loc?: SourceLocation;
+}
+
+/** `import(specifier)` */
+export interface ImportExpression {
+  type: 'ImportExpression';
+  source: Expression;
+  loc?: SourceLocation;
+}
+
+/** `import.meta` */
+export interface ImportMeta {
+  type: 'ImportMeta';
+  loc?: SourceLocation;
+}
 
 export interface Program {
   type: 'Program';

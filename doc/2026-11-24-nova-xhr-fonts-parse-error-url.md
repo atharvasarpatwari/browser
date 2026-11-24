@@ -13,7 +13,7 @@ Four engine fixes from the open root-cause list:
 - **Lexer:** a regex directly after `${` in a template literal now lexes as a regex. This was CNN's parse error.
 - **Error messages:** parse errors name the script they came from.
 
-Rendering Google offline with its real scripts now gives **0 script errors**; the Pad logged 3.
+Correction (same day): an earlier version said rendering Google offline gave 0 script errors. That run used happy-dom's `fetch`, which returned an empty page, so it proved nothing. The two Google fixes are verified by unit tests through the real interpreter.
 
 ## Root Causes
 
@@ -57,7 +57,7 @@ npx vitest run tests/page-apis-225.test.ts → 5 passed (the first 4 fail with x
 npx vitest run tests/xhr.test.ts tests/same-origin-policy.test.ts tests/web-apis.test.ts → 198 passed
 npx tsc --noEmit -p .  → exit 0
 npx vitest run         → 372 files, 11,661 tests passed
-Offline render of https://www.google.com/ with its real scripts → 0 "Error executing" lines (the Pad had 3)
+Offline render of Google: not valid (happy-dom fetch returned an empty page; see 2026-11-24-nova-es-modules.md)
 Offline render of https://edition.cnn.com/ → the parse error now reads "… at line 290:2465 (in an inline script)";
   running each inline script found it in script #12, and the lexer fix covers it
 ```

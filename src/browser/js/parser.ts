@@ -247,6 +247,25 @@ export class Parser {
       case TokenType.Await:
         return this.parseAwaitExpression();
 
+      case TokenType.Import: {
+        this.advance();
+        const loc = { line: tok.line, column: tok.column };
+        if (this.is(TokenType.Dot)) { // import.meta
+          this.advance();
+          this.advance(); // meta
+          return { type: 'ImportMeta', loc };
+        }
+        this.expect(TokenType.LParen); // import(specifier[, options])
+        const source = this.parseAssignExpr();
+        if (this.is(TokenType.Comma)) {
+          this.advance();
+          if (!this.is(TokenType.RParen)) this.parseAssignExpr();
+          if (this.is(TokenType.Comma)) this.advance();
+        }
+        this.expect(TokenType.RParen);
+        return { type: 'ImportExpression', source, loc };
+      }
+
       default:
         this.advance();
         return { type: 'Literal', value: null, raw: tok.value, loc: { line: tok.line, column: tok.column } };
@@ -601,7 +620,15 @@ export class Parser {
       return expr;
     }
     const tok = this.peek();
-    if (tok.type === TokenType.Identifier || tok.type === TokenType.String || tok.type === TokenType.Number) {
+    if (tok.type === TokenType.Number) {
+      // A numeric key is the number's canonical string: `{376e3(){}}` is key "376000", `0x10` is "16", `1.50` "1.5".
+      // The raw text was used, so GitHub's rspack runtime never found module 376000 ("reading 'call'").
+      this.advance();
+      const raw = tok.value.replace(/_/g, '');
+      const name = /n$/.test(raw) ? BigInt(raw.slice(0, -1)).toString() : String(Number(raw));
+      return { type: 'Identifier', name: name === 'NaN' ? tok.value : name, loc: { line: tok.line, column: tok.column } };
+    }
+    if (tok.type === TokenType.Identifier || tok.type === TokenType.String) {
       this.advance();
       return { type: 'Identifier', name: tok.value, loc: { line: tok.line, column: tok.column } };
     }
@@ -726,12 +753,140 @@ export class Parser {
         return { type: 'DebuggerStatement', loc: { line: tok.line, column: tok.column } };
       case TokenType.With:
         return this.parseWithStatement();
+      // ES modules. `import(…)` and `import.meta` are expressions (parsePrefix).
+      case TokenType.Import:
+        if (this.peek(1).type === TokenType.LParen || this.peek(1).type === TokenType.Dot) return this.parseExpressionStatement();
+        return this.parseImportDeclaration();
+      case TokenType.Export:
+        return this.parseExportDeclaration();
       default:
         if (tok.type === TokenType.Identifier && this.peek(1).type === TokenType.Colon) {
           return this.parseLabeledStatement();
         }
         return this.parseExpressionStatement();
     }
+  }
+
+  // ── ES modules ──────────────────────────────────────────────────────────
+
+  /** A module export/import name: any identifier or keyword (`default`, `as`…), or a string. */
+  private moduleName(): string {
+    return this.advance().value;
+  }
+
+  private isWord(word: string): boolean {
+    const t = this.peek();
+    return t.value === word && t.type !== TokenType.String;
+  }
+
+  private moduleSource(): string {
+    if (!this.isWord('from')) {
+      const t = this.peek();
+      throw new Error(`Expected from, got ${TokenType[t.type]} ("${t.value}") at line ${t.line}:${t.column}`);
+    }
+    this.advance();
+    const source = this.expect(TokenType.String).value;
+    this.skipImportAttributes();
+    return source;
+  }
+
+  /** `with { type: 'json' }` / `assert { … }` after a module specifier: not used. */
+  private skipImportAttributes(): void {
+    if (!(this.isWord('with') || this.isWord('assert')) || this.peek(1).type !== TokenType.LBrace) return;
+    this.advance();
+    let depth = 0;
+    do {
+      if (this.is(TokenType.LBrace)) depth++;
+      else if (this.is(TokenType.RBrace)) depth--;
+      this.advance();
+    } while (depth > 0 && !this.is(TokenType.EOF));
+  }
+
+  private parseImportDeclaration(): AST.ImportDeclaration {
+    const tok = this.advance(); // import
+    const loc = { line: tok.line, column: tok.column };
+    const specifiers: AST.ImportSpecifier[] = [];
+    if (this.is(TokenType.String)) { // import 'side-effect';
+      const source = this.advance().value;
+      this.skipImportAttributes();
+      this.eatSemicolon();
+      return { type: 'ImportDeclaration', specifiers, source, loc };
+    }
+    const star = () => this.is(TokenType.Star) || this.is(TokenType.Generator);
+    if (!this.is(TokenType.LBrace) && !star()) {
+      specifiers.push({ kind: 'default', local: this.moduleName() });
+      if (this.is(TokenType.Comma)) this.advance();
+    }
+    if (star()) {
+      this.advance();
+      this.advance(); // as
+      specifiers.push({ kind: 'namespace', local: this.moduleName() });
+    } else if (this.is(TokenType.LBrace)) {
+      this.advance();
+      while (!this.is(TokenType.RBrace) && !this.is(TokenType.EOF)) {
+        const imported = this.moduleName();
+        let local = imported;
+        if (this.isWord('as')) { this.advance(); local = this.moduleName(); }
+        specifiers.push({ kind: 'named', imported, local });
+        if (!this.is(TokenType.Comma)) break;
+        this.advance();
+      }
+      this.expect(TokenType.RBrace);
+    }
+    const source = this.moduleSource();
+    this.eatSemicolon();
+    return { type: 'ImportDeclaration', specifiers, source, loc };
+  }
+
+  private parseExportDeclaration(): AST.Statement {
+    const tok = this.advance(); // export
+    const loc = { line: tok.line, column: tok.column };
+    if (this.is(TokenType.Default)) {
+      this.advance();
+      // A function or class keeps its name, or is named "default"; it is a declaration (hoisted), not an expression.
+      if (this.is(TokenType.Function) || (this.is(TokenType.Async) && this.peek(1).type === TokenType.Function)) {
+        const fn = this.parseFunctionExpression();
+        const declaration: AST.FunctionDeclaration = { ...fn, type: 'FunctionDeclaration', id: fn.id ?? { type: 'Identifier', name: 'default' }, body: fn.body as AST.BlockStatement };
+        return { type: 'ExportDefaultDeclaration', declaration, loc };
+      }
+      if (this.is(TokenType.Class)) {
+        const cls = this.parseClassDeclaration();
+        return { type: 'ExportDefaultDeclaration', declaration: { ...cls, id: cls.id ?? { type: 'Identifier', name: 'default' } }, loc };
+      }
+      const declaration = this.parseAssignExpr();
+      this.eatSemicolon();
+      return { type: 'ExportDefaultDeclaration', declaration, loc };
+    }
+    if (this.is(TokenType.Star) || this.is(TokenType.Generator)) {
+      this.advance();
+      let exported: string | null = null;
+      if (this.isWord('as')) { this.advance(); exported = this.moduleName(); }
+      const source = this.moduleSource();
+      this.eatSemicolon();
+      return { type: 'ExportAllDeclaration', exported, source, loc };
+    }
+    if (this.is(TokenType.LBrace)) {
+      this.advance();
+      const specifiers: Array<{ local: string; exported: string }> = [];
+      while (!this.is(TokenType.RBrace) && !this.is(TokenType.EOF)) {
+        const local = this.moduleName();
+        let exported = local;
+        if (this.isWord('as')) { this.advance(); exported = this.moduleName(); }
+        specifiers.push({ local, exported });
+        if (!this.is(TokenType.Comma)) break;
+        this.advance();
+      }
+      this.expect(TokenType.RBrace);
+      const source = this.isWord('from') ? this.moduleSource() : null;
+      this.eatSemicolon();
+      return { type: 'ExportNamedDeclaration', declaration: null, specifiers, source, loc };
+    }
+    let declaration: AST.VariableDeclaration | AST.FunctionDeclaration | AST.ClassDeclaration;
+    if (this.is(TokenType.Var) || this.is(TokenType.Let) || this.is(TokenType.Const)) declaration = this.parseVariableDeclaration();
+    else if (this.is(TokenType.Async)) declaration = this.parseFunctionDeclaration(true);
+    else if (this.is(TokenType.Function)) declaration = this.parseFunctionDeclaration();
+    else declaration = this.parseClassDeclaration();
+    return { type: 'ExportNamedDeclaration', declaration, specifiers: [], source: null, loc };
   }
 
   private parseBlock(): AST.BlockStatement {
@@ -917,7 +1072,10 @@ export class Parser {
     const tok = this.peek();
     this.advance();
     let id: AST.Identifier | null = null;
-    if (this.is(TokenType.Identifier)) {
+    // A contextual keyword is a valid class name: three.js (in GitHub's bundle) minifies one to `class as{…}`,
+    // which parsed as an unnamed class followed by "as" ("Expected LBrace, got As").
+    const CONTEXTUAL = [TokenType.Identifier, TokenType.As, TokenType.From, TokenType.Of, TokenType.Get, TokenType.Set, TokenType.Static, TokenType.Async];
+    if (CONTEXTUAL.includes(this.peek().type)) {
       id = { type: 'Identifier', name: this.peek().value };
       this.advance();
     }
