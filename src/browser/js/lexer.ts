@@ -504,6 +504,9 @@ export class Lexer {
       case TokenType.LParen:
       case TokenType.LBrace:
       case TokenType.LBracket:
+      // After `${` in a template: CNN's `${/subscribe/i.test(…) ? …}` lexed the regex as division ("Expected RParen").
+      case TokenType.TemplateHead:
+      case TokenType.TemplateMiddle:
       case TokenType.Semicolon:
       case TokenType.Return:
       case TokenType.If:

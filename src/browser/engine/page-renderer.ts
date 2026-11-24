@@ -70,9 +70,12 @@ import type { LayerCompositor } from '../rendering/compositing/layer-compositor'
 import { CssAnimationAnimator } from '../rendering/css-animations';
 import { setAnimationRuntime, dispatchAnimationEventToElement, dispatchDomEvent, setCurrentScript } from '../js/dom-bindings';
 
-/** " (at <script>:line:column)" for a script error that has a position (runJS sets it). */
+/**
+ * " (at <script>:line:column)" for a script error that has a position (runJS sets it), else " (in <script>)": a parse
+ * error carries its position in the message only, and CNN's "Expected RParen … at line 290:2463" named no script at all.
+ */
 const errorAt = (e: { line?: number; column?: number }, url?: string): string =>
-  e.line != null ? ` (at ${url ?? 'inline'}:${e.line}:${e.column ?? 0})` : '';
+  e.line != null ? ` (at ${url ?? 'inline'}:${e.line}:${e.column ?? 0})` : ` (in ${url ?? 'an inline script'})`;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTRUCTOR PARAMETERS

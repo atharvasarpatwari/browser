@@ -360,20 +360,19 @@ function buildXhrInstance(eventLoop: EventLoop, corsEngine?: ICorsEngine, pageOr
 }
 
 export function createXMLHttpRequestClass(eventLoop: EventLoop, corsEngine?: ICorsEngine, pageOrigin?: string): JSObject {
+  // A real native function. `callable` and `nativeFn` used to be stored as JS *properties*, which the
+  // interpreter never looks at: `new XMLHttpRequest()` gave an empty object (no open, send or addEventListener),
+  // so every page's XHR failed (Google: "b.j.req.addEventListener is not a function").
+  const proto = createObject(null);
   const ctor = createObject(null);
-  ctor.properties.set('callable', { value: true, writable: false, enumerable: false, configurable: false });
-
-  ctor.properties.set('nativeFn', {
-    value: createNativeFunction('XMLHttpRequest', (_this, _args) => {
-      return buildXhrInstance(eventLoop, corsEngine, pageOrigin);
-    }),
-    writable: false, enumerable: false, configurable: false,
-  });
-
-  ctor.properties.set('prototype', {
-    value: buildXhrInstance(eventLoop, corsEngine, pageOrigin),
-    writable: false, enumerable: false, configurable: false,
-  });
+  ctor.callable = true;
+  ctor.nativeFn = () => {
+    const xhr = buildXhrInstance(eventLoop, corsEngine, pageOrigin);
+    xhr.prototype = proto; // instanceof XMLHttpRequest
+    return xhr;
+  };
+  ctor.properties.set('prototype', { value: proto, writable: false, enumerable: false, configurable: false });
+  proto.properties.set('constructor', { value: ctor, writable: true, enumerable: false, configurable: true });
 
   // Static constants on constructor
   setProp(ctor, 'UNSENT', UNSENT, false, false);

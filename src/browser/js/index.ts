@@ -10,7 +10,7 @@ import { parseColor, isParsableColor } from '../rendering/rasterizer';
 import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
 import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from './history-bindings';
 import { EventLoop, bindTimers, bindQueueMicrotask } from './event-loop';
-import { createPromiseConstructor } from './promise';
+import { createPromiseConstructor, createPromiseObj, fulfillPromise } from './promise';
 import { createObject, snapshotSharedPrototypes, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
 import type { JSValue, JSObject, JSObjectWithMeta } from './values';
 import { IntersectionObserver } from '../rendering/intersection-observer';
@@ -2195,6 +2195,22 @@ export function createGlobalEnv(
   // DOM binding
   const docBinding = createDocumentBinding(doc, domTree, () => controller?.getCurrentEntry()?.parsedUrl?.href ?? pageOrigin ?? '');
   env.setLocal('document', docBinding);
+  // document.fonts: Nova lays out with its own fonts, so this FontFaceSet is always loaded. It was missing, and Google's
+  // start-up script stopped at document.fonts.load(…) ("reading 'load'").
+  {
+    const fonts = createObject(null);
+    const settled = (v: JSValue): JSObject => { const p = createPromiseObj(eventLoop); fulfillPromise(p, v); return p; };
+    const prop = (k: string, v: JSValue) => fonts.properties.set(k, { value: v, writable: true, enumerable: true, configurable: true });
+    prop('status', 'loaded');
+    prop('size', 0);
+    prop('ready', settled(fonts));
+    const methods: Record<string, NativeFunction> = {
+      load: () => settled(createArray([])), check: () => true, has: () => false, add: () => fonts, delete: () => false,
+      clear: () => undefined, forEach: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined,
+    };
+    for (const [name, fn] of Object.entries(methods)) prop(name, createNativeFunction(name, fn));
+    docBinding.properties.set('fonts', { value: fonts, writable: false, enumerable: true, configurable: true });
+  }
 
   // document.write() / document.open() — requires an HtmlParser
   if (htmlParser) {
