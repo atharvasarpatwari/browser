@@ -221,7 +221,11 @@ export class ModuleLoader {
       rec.status = 'evaluated';
     } catch (err) {
       // Where it failed: the last statement run (it may be inside a function another module defined).
-      const at = this.interp().lastLoc;
+      // A page error object carries where it was first thrown; else the last statement run.
+      const thrown = err && typeof err === 'object' && 'value' in err ? (err as { value: JSValue }).value : undefined;
+      const line = thrown && typeof thrown === 'object' ? (thrown as JSObject).properties?.get('lineNumber')?.value : undefined;
+      const column = thrown && typeof thrown === 'object' ? (thrown as JSObject).properties?.get('columnNumber')?.value : undefined;
+      const at = typeof line === 'number' ? { line, column: typeof column === 'number' ? column : 0 } : this.interp().lastLoc;
       // Once: the same error is re-thrown by every module that imports the failed one.
       if (err instanceof Error && at && !/ \((in \S+|at line \d+:\d+, running \S+)\)$/.test(err.message)) {
         err.message += ` (at line ${at.line}:${at.column}, running ${rec.url})`;

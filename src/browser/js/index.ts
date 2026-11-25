@@ -4,14 +4,14 @@ import type { INavigationController } from '../navigation/navigation-controller'
 import { Lexer } from './lexer';
 import { Parser } from './parser';
 import { Interpreter, stringMethods, functionMethod, jsToPlain, plainToJS } from './interpreter';
-import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, insertWrittenHtml, clearElementAnimations } from './dom-bindings';
+import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, insertWrittenHtml, clearElementAnimations, takePendingCustomElement, installCustomElementReactions } from './dom-bindings';
 import { getPreferredColorScheme, getPrimaryPointer } from '../rendering/color-scheme';
 import { parseColor, isParsableColor } from '../rendering/rasterizer';
 import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
 import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from './history-bindings';
 import { EventLoop, bindTimers, bindQueueMicrotask } from './event-loop';
 import { createPromiseConstructor, createPromiseObj, fulfillPromise } from './promise';
-import { createObject, snapshotSharedPrototypes, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
+import { createObject, snapshotSharedPrototypes, constructJS, constructorPrototype, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
 import type { JSValue, JSObject, JSObjectWithMeta } from './values';
 import { IntersectionObserver } from '../rendering/intersection-observer';
 import {
@@ -728,8 +728,9 @@ export function createGlobalEnv(
   OBJECT_PROTOTYPE.properties.set('constructor', { value: objectCtorObj, writable: true, enumerable: false, configurable: true });
   env.setLocal('Object', objectCtorObj);
 
-  // Reflect, built on the Object statics. Reflect.construct is left out on purpose: transpiled
-  // classes feature-test it and fall back to plain calls.
+  // Reflect, built on the Object statics. Reflect.construct builds through the interpreter: custom-element shims replace
+  // HTMLElement with `function(){ return Reflect.construct(HTMLElement, [], this.constructor) }` (GitHub), and Babel
+  // subclasses use it. It was left out, so those failed with "Reflect.construct is not a function".
   {
     const objFn = (name: string) => objectCtorObj.properties.get(name)?.value as JSFunction;
     const reflect = createObject(null);
@@ -748,6 +749,15 @@ export function createGlobalEnv(
     };
     rmethod('ownKeys', (_t, a) => createArray([...(target(a[0]).properties?.keys() ?? [])]));
     rmethod('apply', (_t, a) => callJSFunction(a[0] as JSFunction, a[1], a[2] ? [...iterateJS(a[2])] : []));
+    rmethod('construct', (_t, a) => {
+      const made = constructJS(a[0], a[1] ? [...iterateJS(a[1])] : []);
+      const newTarget = a.length > 2 ? a[2] : a[0];
+      if (newTarget !== a[0] && made && typeof made === 'object') {
+        const proto = constructorPrototype(newTarget);
+        if (proto) (made as JSObject).prototype = proto;
+      }
+      return made;
+    });
     rmethod('has', (_t, a) => { const k = toPropertyKey(a[1]); for (let p: JSObject | null = target(a[0]), d = 0; p && d < 64; p = p.prototype, d++) if (p.properties?.has(k)) return true; return false; });
     rmethod('get', (_t, a) => chainGet(target(a[0]), toPropertyKey(a[1]), a.length > 2 ? a[2] : a[0]));
     rmethod('set', (_t, a) => {
@@ -2415,7 +2425,12 @@ export function createGlobalEnv(
     // DOM interfaces: constructors for instanceof and prototype polyfills (not constructible).
     for (const name of DOM_INTERFACE_NAMES) {
       const proto = interfacePrototype(name);
-      const ctor = createNativeFunction(name, () => { throw new TypeError('Illegal constructor'); });
+      // Not constructible, except as the base of a custom element being built: super() then gets the element.
+      const ctor = createNativeFunction(name, () => {
+        const pending = takePendingCustomElement();
+        if (pending) return pending;
+        throw new TypeError('Illegal constructor');
+      });
       (ctor as unknown as JSObject).properties = new Map([['prototype', { value: proto, writable: false, enumerable: false, configurable: false }]]);
       proto.properties.set('constructor', { value: ctor, writable: true, enumerable: false, configurable: true });
       env.setLocal(name, ctor);
@@ -2612,6 +2627,8 @@ export function createGlobalEnv(
     // Also expose as globals (matches browser behavior).
     env.setLocal('history', historyObj);
     env.setLocal('location', locationObj);
+    // document.location is window.location (it was missing: GitHub's marketing script read document.location.search).
+    docBinding.properties.set('location', { value: locationObj, writable: true, enumerable: true, configurable: true });
 
     // Wire popstate / hashchange events from NavigationController → window.
     env.onDispose(wireHistoryEvents(controller, windowObj));
@@ -2796,5 +2813,6 @@ export function createGlobalEnv(
   // The shared built-in prototypes as set up; what this page's scripts add to them goes when the page does.
   env.onDispose(snapshotSharedPrototypes());
   env.onDispose(clearElementAnimations);
+  env.onDispose(installCustomElementReactions(domTree));
   return env;
 }

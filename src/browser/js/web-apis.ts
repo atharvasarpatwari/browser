@@ -38,6 +38,7 @@
 
 import type { EventLoop } from './event-loop';
 import { createPromiseObj, fulfillPromise } from './promise';
+import { setCustomElementRegistry, upgradeDefinedElements } from './dom-bindings';
 import {
   createObject, createArray, createNativeFunction,
   toString, toNumber, toBoolean,
@@ -300,6 +301,7 @@ export function createBroadcastChannelConstructor(onDispose?: (fn: () => void) =
 export function createCustomElementsObject(eventLoop?: EventLoop) {
   const registry = new Map<string, JSFunction>();
   const waiting = new Map<string, JSObject[]>();
+  setCustomElementRegistry(registry as unknown as Map<string, JSObject>);
   const obj = createObject(null);
   obj.properties.set('define', {
     value: createNativeFunction('define', (_this, args) => {
@@ -311,6 +313,7 @@ export function createCustomElementsObject(eventLoop?: EventLoop) {
       }
       if (registry.has(name)) throw new TypeError(`Failed to execute 'define' on 'CustomElementRegistry': the name "${name}" has already been used with this registry`);
       registry.set(name, ctor as unknown as JSFunction);
+      upgradeDefinedElements(name.toLowerCase());
       for (const p of waiting.get(name) ?? []) fulfillPromise(p, ctor as unknown as JSValue);
       waiting.delete(name);
       return undefined;

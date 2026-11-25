@@ -654,15 +654,9 @@ export class Interpreter {
             env.declareTDZ(decl.id.name, stmt.kind);
           }
         }
-      } else if (stmt.type === 'ForStatement' || stmt.type === 'ForInStatement' || stmt.type === 'ForOfStatement') {
-        const left = (stmt as any).left;
-        if (left?.type === 'VariableDeclaration' && (left.kind === 'let' || left.kind === 'const')) {
-          for (const decl of left.declarations) {
-            if (decl.id.type === 'Identifier') {
-              env.declareTDZ(decl.id.name, left.kind);
-            }
-          }
-        }
+      // A for/for-in/for-of head's let/const belongs to the loop's own scope, not this one: declaring it here put an
+      // outer name of the same spelling in its dead zone (`function(e){ e.a; for (const e of …) … }` threw "Cannot access
+      // 'e' before initialization" on the parameter; GitHub's core bundle stopped there).
       } else if (stmt.type === 'IfStatement') {
         this.hoistLetConst([stmt.consequent], env);
         if (stmt.alternate) this.hoistLetConst([stmt.alternate], env);
@@ -1383,7 +1377,23 @@ export class Interpreter {
   }
 
   /** A host Error as the page sees it: built with the page's own constructor of that name when there is one. */
+  /**
+   * A host error (TypeError, ReferenceError…) as the page's Error object, with where it was thrown
+   * (`lineNumber` / `columnNumber`, as Firefox has): a bundle that catches and re-throws (webpack's require) used to
+   * leave only the re-throw's position for the report.
+   */
   private hostErrorToJS(err: Error, env: Environment): JSValue {
+    const made = this.hostErrorObject(err, env);
+    const at = this.lastLoc;
+    if (at && made && typeof made === 'object') {
+      const o = made as JSObject;
+      if (!o.properties.has('lineNumber')) o.properties.set('lineNumber', { value: at.line, writable: true, enumerable: false, configurable: true });
+      if (!o.properties.has('columnNumber')) o.properties.set('columnNumber', { value: at.column, writable: true, enumerable: false, configurable: true });
+    }
+    return made;
+  }
+
+  private hostErrorObject(err: Error, env: Environment): JSValue {
     let ctor: JSValue;
     try { ctor = env.get(err.name || 'Error'); } catch { ctor = undefined; }
     const native = ctor as { nativeFn?: (t: JSValue, a: JSValue[]) => JSValue } | undefined;
@@ -1967,6 +1977,11 @@ export class Interpreter {
       throw new TypeError(`${calleeText(expr.callee)} is not a constructor`);
     }
 
+    return this.construct(ctor, args);
+  }
+
+  /** `new ctor(...args)`: also used by host code (custom elements are constructed when created or upgraded). */
+  construct(ctor: JSValue, args: JSValue[]): JSValue {
     // Class constructor (type: 'class' on a JSObject)
     if (typeof ctor === 'object' && ctor !== null && 'type' in ctor && (ctor as JSObject).type === 'class') {
       const classObj = ctor as JSObject;

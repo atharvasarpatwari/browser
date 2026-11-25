@@ -7,7 +7,7 @@ import {
   toNumber, toString, toBoolean,
   Environment,
   callJSFunction, ITERATOR_KEY, createIteratorArray, type PropertyDescriptor,
-  sharedPrototype,
+  sharedPrototype, constructJS, getGlobalCaller,
 } from './values';
 import { HTMLCanvasElement } from '../rendering/canvas/canvas-element';
 import { CanvasRenderingContext2D } from '../rendering/canvas/canvas-context';
@@ -189,6 +189,8 @@ function bindListenerSignal(signal: JSObject | undefined, remove: () => void): b
 
 /** Each document node's JS object, so element events can reach `document` listeners. */
 const documentObjects = new WeakMap<DomNode, JSObject>();
+/** Element → its shadow root (attachShadow). */
+const shadowRoots = new WeakMap<DomElement, JSObject>();
 /** The most recently bound page document (one page per renderer): ownerDocument for nodes the tree does not place. */
 let lastDocumentObject: JSObject | null = null;
 
@@ -276,6 +278,12 @@ export function createDocumentBinding(
   // document.ownerDocument (null) for the document and failed on its readyState.
   docObj.properties.set('nodeType', { value: 9, writable: false, enumerable: true, configurable: true });
   docObj.properties.set('nodeName', { value: '#document', writable: false, enumerable: true, configurable: true });
+  // document.domain / URL / documentURI from the page's address (GitHub's cookie helper threw 'Unable to get document domain').
+  const pageUrl = (): URL | null => { try { return new URL(cookieUrl()); } catch { return null; } };
+  docObj.properties.set('domain', { value: undefined, writable: true, enumerable: true, configurable: true, getter: createNativeFunction('get domain', () => pageUrl()?.hostname ?? '') });
+  for (const name of ['URL', 'documentURI']) {
+    if (!docObj.properties.has(name)) docObj.properties.set(name, { value: undefined, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get ' + name, () => pageUrl()?.href ?? 'about:blank') });
+  }
   documentUrl = cookieUrl;
 
   // document.cookie — through the platform's ScriptCookieProvider (cookie-service.ts).
@@ -345,9 +353,47 @@ export function createDocumentBinding(
     value: createNativeFunction('createElement', (_this, args) => {
       const tag = toString(args[0]);
       const el = makeElement(tag, null);
+      constructIfCustom(el);
       return wrapElement(el, domTree);
     }),
     writable: true, enumerable: true, configurable: true,
+  });
+
+  // attachShadow / attachInternals on the Element prototypes (pages and polyfills wrap them: GitHub's command polyfill
+  // saves `HTMLElement.prototype.attachShadow` and calls it, which failed with "reading 'call'" as it did not exist).
+  // ponytail: the shadow tree is kept (scripts build and query it) but not rendered; the light DOM shows instead.
+  const elementOf = (self: JSValue): DomElement | null => (self && typeof self === 'object' && '__domNode' in (self as object) ? (self as unknown as { __domNode: DomElement }).__domNode : null);
+  interfacePrototype('Element').properties.set('attachShadow', {
+    value: createNativeFunction('attachShadow', (self, args) => {
+      const el = elementOf(self);
+      if (!el) throw new TypeError("Failed to execute 'attachShadow': illegal invocation");
+      if (shadowRoots.has(el)) throw new Error("Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.");
+      const init = args[0] && typeof args[0] === 'object' ? args[0] as JSObject : null;
+      const mode = toString(init?.properties.get('mode')?.value ?? 'open');
+      const root = wrapElement(makeElement(FRAGMENT_TAG, null), domTree);
+      root.properties.set('host', { value: self, writable: false, enumerable: true, configurable: true });
+      root.properties.set('mode', { value: mode, writable: false, enumerable: true, configurable: true });
+      root.properties.set('nodeType', { value: 11, writable: false, enumerable: true, configurable: true });
+      root.properties.set('adoptedStyleSheets', { value: createArray([]), writable: true, enumerable: true, configurable: true });
+      shadowRoots.set(el, root);
+      if (mode === 'open') (self as JSObject).properties.set('shadowRoot', { value: root, writable: false, enumerable: true, configurable: true });
+      return root;
+    }),
+    writable: true, enumerable: false, configurable: true,
+  });
+  interfacePrototype('HTMLElement').properties.set('attachInternals', {
+    value: createNativeFunction('attachInternals', (self) => {
+      const internals = createObject(null);
+      const noop = (name: string) => internals.properties.set(name, { value: createNativeFunction(name, () => undefined), writable: true, enumerable: false, configurable: true });
+      for (const n of ['setFormValue', 'setValidity']) noop(n);
+      internals.properties.set('checkValidity', { value: createNativeFunction('checkValidity', () => true), writable: true, enumerable: false, configurable: true });
+      internals.properties.set('reportValidity', { value: createNativeFunction('reportValidity', () => true), writable: true, enumerable: false, configurable: true });
+      internals.properties.set('states', { value: createArray([]), writable: false, enumerable: true, configurable: true });
+      internals.properties.set('form', { value: null, writable: false, enumerable: true, configurable: true });
+      internals.properties.set('shadowRoot', { value: elementOf(self) ? shadowRoots.get(elementOf(self)!) ?? null : null, writable: false, enumerable: true, configurable: true });
+      return internals;
+    }),
+    writable: true, enumerable: false, configurable: true,
   });
 
   // createDocumentFragment / createComment / createElementNS / hasFocus (missing; calling them
@@ -1804,6 +1850,127 @@ function ownerDocumentOf(node: DomNode, domTree: IDomTree): JSValue {
   const owner = domTree.getOwnerDocument(node);
   const page = domTree.getDocument();
   return (owner && documentObjects.get(owner)) ?? (page && documentObjects.get(page)) ?? lastDocumentObject ?? null;
+}
+
+
+// ── Custom elements ────────────────────────────────────────────────────────
+// `customElements.define(name, class extends HTMLElement {…})` used to only record the class: no element was ever
+// built from it, so `document.createElement("turbo-frame").delegate` was undefined (GitHub's core bundle stopped
+// there) and no component's connectedCallback ever ran. Now, as in browsers:
+// - createElement(name) of a defined name constructs the class; `super()` adopts the new element (HTMLElement's
+//   constructor hands it over), and the element's JS object is the instance from then on;
+// - define() upgrades the matching elements already in the document;
+// - elements inserted later (innerHTML, appendChild) are upgraded; connected/disconnected/attributeChanged callbacks run.
+
+/** The shown page's registry (one page per renderer), set by customElements. */
+let customElementRegistry: Map<string, JSObject> | null = null;
+let customElementTree: IDomTree | null = null;
+const customElementInstances = new WeakSet<DomElement>();
+let pendingCustomElement: DomElement | null = null;
+
+export function setCustomElementRegistry(registry: Map<string, JSObject> | null): void {
+  customElementRegistry = registry;
+}
+
+/** HTMLElement's constructor during a custom element's construction: the element being built (else null). */
+export function takePendingCustomElement(): JSObject | null {
+  const el = pendingCustomElement;
+  if (!el || !customElementTree) return null;
+  pendingCustomElement = null;
+  return wrapElement(el, customElementTree);
+}
+
+function lookupMember(obj: JSObject, name: string): JSValue {
+  for (let o: JSObject | null = obj; o; o = o.prototype) {
+    const d = o.properties?.get(name);
+    if (d) return d.getter ? callJSFunction(d.getter, obj, []) : d.value;
+  }
+  return undefined;
+}
+
+function reaction(el: DomElement, name: string, args: JSValue[]): void {
+  const obj = elementCache.get(el);
+  const fn = obj ? lookupMember(obj, name) : undefined;
+  if (!fn || typeof fn !== 'object') return;
+  try { callJSFunction(fn as JSFunction, obj!, args); } catch (err) {
+    const at = (getGlobalCaller() as { lastLoc?: { line: number; column: number } | null } | null)?.lastLoc;
+    console.error(`[ScriptEngine] Error in <${el.tagName.toLowerCase()}> ${name}: ${err instanceof Error ? err.message : String(err)}${at ? ` (at line ${at.line}:${at.column})` : ''}`);
+  }
+}
+
+/** Builds the element's object from its registered class (once). Returns false when the name is not defined. */
+function upgradeElement(el: DomElement): boolean {
+  if (customElementInstances.has(el)) return true;
+  const ctor = customElementRegistry?.get(el.tagName.toLowerCase());
+  if (!ctor || !customElementTree) return false;
+  customElementInstances.add(el);
+  const previous = pendingCustomElement;
+  pendingCustomElement = el;
+  try {
+    const instance = constructJS(ctor as unknown as JSValue, []);
+    if (instance && typeof instance === 'object') elementCache.set(el, instance as JSObject);
+  } catch (err) {
+    const at = (getGlobalCaller() as { lastLoc?: { line: number; column: number } | null } | null)?.lastLoc;
+    console.error(`[ScriptEngine] Error constructing <${el.tagName.toLowerCase()}>: ${err instanceof Error ? err.message : String(err)}${at ? ` (at line ${at.line}:${at.column})` : ''}`);
+  } finally {
+    pendingCustomElement = previous;
+  }
+  // Attributes present before the upgrade are reported, as browsers do.
+  const observed = lookupMember(ctor, 'observedAttributes');
+  const names = observed && typeof observed === 'object' ? [...((observed as JSObject).properties ?? [])].filter(([k]) => /^\d+$/.test(k)).map(([, d]) => toString(d.value)) : [];
+  for (const n of names) if (el.attributes.has(n)) reaction(el, 'attributeChangedCallback', [n, null, el.attributes.get(n) ?? null]);
+  return true;
+}
+
+function forEachElement(node: DomNode, fn: (el: DomElement) => void): void {
+  if (node.nodeType !== 'element') return;
+  fn(node as DomElement);
+  for (const c of node.children) forEachElement(c, fn);
+}
+
+/** customElements.define(name): elements with that name already in the document are upgraded (and connected). */
+export function upgradeDefinedElements(name: string): void {
+  const tree = customElementTree;
+  if (!tree) return;
+  for (const el of tree.getElementsByTagName(name)) {
+    if (customElementInstances.has(el)) continue;
+    if (upgradeElement(el) && tree.isConnected(el)) reaction(el, 'connectedCallback', []);
+  }
+}
+
+/** createElement: a defined name is built from its class. */
+export function constructIfCustom(el: DomElement): void {
+  if (customElementRegistry?.has(el.tagName.toLowerCase())) upgradeElement(el);
+}
+
+/** Lifecycle reactions for the page's elements; returns the function that stops them (page cleanup). */
+export function installCustomElementReactions(domTree: IDomTree): () => void {
+  customElementTree = domTree;
+  const off = domTree.onMutation?.((change) => {
+    if (!customElementRegistry || customElementRegistry.size === 0) return;
+    if (change.type === 'childList') {
+      if (change.added) forEachElement(change.added, (el) => {
+        const custom = upgradeElement(el);
+        if (custom && domTree.isConnected(el)) reaction(el, 'connectedCallback', []);
+      });
+      if (change.removed) forEachElement(change.removed, (el) => {
+        if (customElementInstances.has(el)) reaction(el, 'disconnectedCallback', []);
+      });
+    } else if (change.type === 'attributes' && change.target.nodeType === 'element') {
+      const el = change.target as DomElement;
+      if (!customElementInstances.has(el)) return;
+      const ctor = customElementRegistry.get(el.tagName.toLowerCase());
+      const observed = ctor ? lookupMember(ctor, 'observedAttributes') : undefined;
+      const name = change.attributeName ?? '';
+      const list = observed && typeof observed === 'object' ? [...((observed as JSObject).properties ?? [])].filter(([k]) => /^\d+$/.test(k)).map(([, d]) => toString(d.value)) : [];
+      if (list.includes(name)) reaction(el, 'attributeChangedCallback', [name, change.oldValue ?? null, el.attributes.get(name) ?? null]);
+    }
+  });
+  return () => {
+    off?.();
+    if (customElementTree === domTree) customElementTree = null;
+    customElementRegistry = null;
+  };
 }
 
 export function wrapNode(node: DomNode | null | undefined, domTree: IDomTree): JSValue {

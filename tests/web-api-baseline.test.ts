@@ -96,7 +96,7 @@ describe('window and language built-ins', () => {
     expect(run('String.fromCharCode(72, 105) + String.fromCodePoint(0x1F600).length + String.raw`a\\nb`')).toBe('Hi2a\\nb');
     expect(run('[Number.isInteger(5), Number.isInteger(5.5), Number.isNaN(NaN), Number.isFinite("5"), Number.parseInt("12px"), Number.EPSILON > 0, Number.MAX_SAFE_INTEGER].join("|")')).toBe('true|false|true|false|12|true|9007199254740991');
     expect(run('[Math.imul(3, 4), Math.clz32(1), Math.log1p(0)].join("|")')).toBe('12|31|0');
-    expect(run('var o = { a: 1 }; [Reflect.has(o, "a"), Reflect.get(o, "a"), Reflect.ownKeys(o).join(), Reflect.set(o, "b", 2), o.b, typeof Reflect.construct].join("|")')).toBe('true|1|a|true|2|undefined');
+    expect(run('var o = { a: 1 }; [Reflect.has(o, "a"), Reflect.get(o, "a"), Reflect.ownKeys(o).join(), Reflect.set(o, "b", 2), o.b, typeof Reflect.construct].join("|")')).toBe('true|1|a|true|2|function');
     expect(run('console.time("t"); console.timeEnd("t"); console.group("g"); console.groupEnd(); console.debug("x"); "ok"')).toBe('ok');
     expect(run('escape("a b") + "|" + unescape("%41")')).toBe('a%20b|A');
   });

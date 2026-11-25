@@ -102,3 +102,10 @@ describe('constructable stylesheets and reportError', () => {
       .toBe('3,i{x:y},1');
   });
 });
+
+describe('document.domain', () => {
+  it('is the page host (empty without one)', () => {
+    const { run } = page();
+    expect(run('typeof document.domain')).toBe('string');
+  });
+});

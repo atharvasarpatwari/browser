@@ -1077,9 +1077,17 @@ export function createNativeFunction(name: string, fn: NativeFunction): JSFuncti
 
 export interface JSFunctionCaller {
   callFunction(fn: JSFunction, thisArg: JSValue, args: JSValue[]): JSValue;
+  /** `new ctor(...args)` (the interpreter). */
+  construct?(ctor: JSValue, args: JSValue[]): JSValue;
 }
 
 let _globalCaller: JSFunctionCaller | null = null;
+
+/** `new ctor(...args)` from host code, through the running interpreter. */
+export function constructJS(ctor: JSValue, args: JSValue[] = []): JSValue {
+  if (!_globalCaller?.construct) throw new TypeError('No JS interpreter registered');
+  return _globalCaller.construct(ctor, args);
+}
 
 export function getGlobalCaller(): JSFunctionCaller | null {
   return _globalCaller;
