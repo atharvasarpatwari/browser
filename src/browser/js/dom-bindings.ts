@@ -189,6 +189,8 @@ function bindListenerSignal(signal: JSObject | undefined, remove: () => void): b
 
 /** Each document node's JS object, so element events can reach `document` listeners. */
 const documentObjects = new WeakMap<DomNode, JSObject>();
+/** The most recently bound page document (one page per renderer): ownerDocument for nodes the tree does not place. */
+let lastDocumentObject: JSObject | null = null;
 
 /** The root of the tree `el` is in: the document's <html>, or a detached subtree's top element. */
 function topAncestor(el: DomElement): DomElement {
@@ -268,6 +270,12 @@ export function createDocumentBinding(
 ): JSObject {
   const docObj = createObject(interfacePrototype('Document'));
   documentObjects.set(doc, docObj);
+  lastDocumentObject = docObj;
+  docObj.properties.set('ownerDocument', { value: null, writable: false, enumerable: true, configurable: true });
+  // nodeType 9 / #document: they were missing, so `9===e.nodeType?e:e.ownerDocument` (GitHub's selector-observer) took
+  // document.ownerDocument (null) for the document and failed on its readyState.
+  docObj.properties.set('nodeType', { value: 9, writable: false, enumerable: true, configurable: true });
+  docObj.properties.set('nodeName', { value: '#document', writable: false, enumerable: true, configurable: true });
   documentUrl = cookieUrl;
 
   // document.cookie — through the platform's ScriptCookieProvider (cookie-service.ts).
@@ -1788,6 +1796,16 @@ function wrapCanvasContext(ctx: CanvasRenderingContext2D): JSObject {
 // TREE APIS: live navigation getters, selectors, HTML insertion, ChildNode/ParentNode
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * `node.ownerDocument`: the page's document object (a node not inserted yet belongs to the document that made it). It
+ * was missing on every node: React reads `node.ownerDocument.readyState` and GitHub's core bundle stopped there.
+ */
+function ownerDocumentOf(node: DomNode, domTree: IDomTree): JSValue {
+  const owner = domTree.getOwnerDocument(node);
+  const page = domTree.getDocument();
+  return (owner && documentObjects.get(owner)) ?? (page && documentObjects.get(page)) ?? lastDocumentObject ?? null;
+}
+
 export function wrapNode(node: DomNode | null | undefined, domTree: IDomTree): JSValue {
   if (!node) return null;
   return node.nodeType === 'element' ? wrapElement(node as DomElement, domTree) : wrapTextNode(node, domTree);
@@ -2173,6 +2191,7 @@ function defineTreeApis(obj: JSObject, el: DomElement, domTree: IDomTree): void 
     });
   }
   getter('parentNode', () => wrapNode(parentEl(), domTree));
+  getter('ownerDocument', () => ownerDocumentOf(el, domTree));
   getter('parentElement', () => wrapNode(parentEl(), domTree));
   getter('firstChild', () => wrapNode(el.children[0], domTree));
   getter('lastChild', () => wrapNode(el.children[el.children.length - 1], domTree));
@@ -2389,6 +2408,7 @@ function wrapTextNode(node: DomNode, domTree: IDomTree): JSObject {
   const parent = () => wrapNode(node.parent && node.parent.nodeType === 'element' ? node.parent as DomElement : null, domTree);
   obj.properties.set('parentNode', { value: null, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get parentNode', parent) });
   obj.properties.set('parentElement', { value: null, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get parentElement', parent) });
+  obj.properties.set('ownerDocument', { value: null, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get ownerDocument', () => ownerDocumentOf(node, domTree)) });
   obj.properties.set('remove', {
     value: createNativeFunction('remove', () => { if (node.parent && node.parent.nodeType === 'element') domTree.removeChild(node.parent as DomElement, node); return undefined; }),
     writable: true, enumerable: false, configurable: true,

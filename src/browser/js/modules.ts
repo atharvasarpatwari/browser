@@ -222,7 +222,8 @@ export class ModuleLoader {
     } catch (err) {
       // Where it failed: the last statement run (it may be inside a function another module defined).
       const at = this.interp().lastLoc;
-      if (err instanceof Error && at && rec.error === undefined && !/ \(in \S+\)$/.test(err.message)) {
+      // Once: the same error is re-thrown by every module that imports the failed one.
+      if (err instanceof Error && at && !/ \((in \S+|at line \d+:\d+, running \S+)\)$/.test(err.message)) {
         err.message += ` (at line ${at.line}:${at.column}, running ${rec.url})`;
       }
       rec.status = 'failed';

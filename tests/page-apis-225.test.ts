@@ -75,3 +75,30 @@ describe('a regex right after ${ in a template literal', () => {
     expect(run('var n = 2; `${n}:${/x/.source}:${n / 2}`')).toBe('2:x:1');
   });
 });
+
+describe('customElements', () => {
+  it('define() takes a class; whenDefined() is a real promise that settles on define; a name is defined once', () => {
+    const { run, loop } = page();
+    run('var log = []; customElements.whenDefined("x-late").then(function (c) { log.push("late:" + (c === XLate)); });');
+    run('class XEl extends HTMLElement {} customElements.define("x-el", XEl); customElements.whenDefined("x-el").then(function (c) { log.push("now:" + (c === XEl)); });');
+    run('class XLate extends HTMLElement {} customElements.define("x-late", XLate); var dup; try { customElements.define("x-el", XEl); } catch (e) { dup = "dup"; }');
+    loop.drainMicrotasks();
+    expect(run('[customElements.get("x-el") === XEl, log.sort().join(), dup].join("|")')).toBe('true|late:true,now:true|dup');
+  });
+});
+
+describe('ownerDocument and defaultView', () => {
+  it('every node has its document; the document has none; document.defaultView is the window', () => {
+    const { run } = page();
+    expect(run('[document.body.ownerDocument === document, document.createElement("div").ownerDocument === document, document.createTextNode("t").ownerDocument === document, document.ownerDocument === null, document.defaultView === window, document.body.ownerDocument.defaultView === window, document.documentElement.ownerDocument.readyState, document.nodeType, document.nodeName].join()'))
+      .toBe('true,true,true,true,true,true,complete,9,#document');
+  });
+});
+
+describe('constructable stylesheets and reportError', () => {
+  it('new CSSStyleSheet() with replaceSync/insertRule, document.adoptedStyleSheets, and reportError do not throw', () => {
+    const { run } = page();
+    expect(run('var s = new CSSStyleSheet(); s.replaceSync("a{color:red} b{color:blue}"); s.insertRule("i{x:y}", 0); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; reportError(new Error("x")); [s.cssRules.length, s.cssRules[0].cssText, document.adoptedStyleSheets.length].join()'))
+      .toBe('3,i{x:y},1');
+  });
+});

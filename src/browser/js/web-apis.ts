@@ -36,6 +36,8 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+import type { EventLoop } from './event-loop';
+import { createPromiseObj, fulfillPromise } from './promise';
 import {
   createObject, createArray, createNativeFunction,
   toString, toNumber, toBoolean,
@@ -290,17 +292,27 @@ export function createBroadcastChannelConstructor(onDispose?: (fn: () => void) =
 // CUSTOM ELEMENTS
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function createCustomElementsObject() {
+/**
+ * `eventLoop` makes whenDefined() a real promise, settled when the name is defined. It returned an object with no
+ * `then`, and define() accepted only native function objects: a `class` (what every component library passes) threw
+ * "Custom element constructor must be a function", which stopped GitHub's core bundle.
+ */
+export function createCustomElementsObject(eventLoop?: EventLoop) {
   const registry = new Map<string, JSFunction>();
+  const waiting = new Map<string, JSObject[]>();
   const obj = createObject(null);
   obj.properties.set('define', {
     value: createNativeFunction('define', (_this, args) => {
       const name = toString(args[0]);
-      const ctor = args[1];
-      if (typeof ctor !== 'object' || ctor === null || (ctor as JSObject).type !== 'function') {
+      const ctor = args[1] as JSObject | null;
+      const kind: string | undefined = typeof ctor === 'object' && ctor !== null ? ctor.type : undefined;
+      if (!(kind === 'function' || kind === 'class' || kind === 'closure' || (ctor as JSObject | null)?.callable)) {
         throw new TypeError('Custom element constructor must be a function');
       }
-      registry.set(name, ctor as JSFunction);
+      if (registry.has(name)) throw new TypeError(`Failed to execute 'define' on 'CustomElementRegistry': the name "${name}" has already been used with this registry`);
+      registry.set(name, ctor as unknown as JSFunction);
+      for (const p of waiting.get(name) ?? []) fulfillPromise(p, ctor as unknown as JSValue);
+      waiting.delete(name);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -331,6 +343,13 @@ export function createCustomElementsObject() {
   obj.properties.set('whenDefined', {
     value: createNativeFunction('whenDefined', (_this, args) => {
       const name = toString(args[0]);
+      if (eventLoop) {
+        const promise = createPromiseObj(eventLoop);
+        const defined = registry.get(name);
+        if (defined) fulfillPromise(promise, defined as unknown as JSValue);
+        else waiting.set(name, [...(waiting.get(name) ?? []), promise]);
+        return promise;
+      }
       const p = createObject(null);
       p.type = 'function';
       p.callable = true;
@@ -2760,7 +2779,7 @@ export function registerSpeculationRulesHandler(docBinding: any) {
 // WIRE ALL Web APIs INTO GLOBAL ENVIRONMENT
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function bindWebAPIs(env: any, docBinding?: any) {
+export function bindWebAPIs(env: any, docBinding?: any, eventLoop?: EventLoop) {
   // Web Crypto API
   env.setLocal('crypto', createCryptoObject());
 
@@ -2768,7 +2787,7 @@ export function bindWebAPIs(env: any, docBinding?: any) {
   env.setLocal('BroadcastChannel', createBroadcastChannelConstructor(env.onDispose ? (fn) => env.onDispose(fn) : undefined));
 
   // Custom Elements
-  env.setLocal('customElements', createCustomElementsObject());
+  env.setLocal('customElements', createCustomElementsObject(eventLoop));
 
   // ReadableStream / WritableStream / TransformStream
   env.setLocal('ReadableStream', createReadableStreamConstructor());

@@ -80,7 +80,7 @@ const errorAt = (e: { line?: number; column?: number }, url?: string): string =>
 /** A module error's message, and the script it came from unless the message names it (a failing dependency does). */
 const moduleError = (err: unknown, url?: string | null): string => {
   const message = err instanceof Error ? err.message : String(err);
-  return /\(in \S+\)$/.test(message) ? message : message + errorAt({}, url ?? undefined);
+  return /\((in \S+|at line \d+:\d+, running \S+)\)$/.test(message) ? message : message + errorAt({}, url ?? undefined);
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

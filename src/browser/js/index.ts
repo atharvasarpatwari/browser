@@ -270,6 +270,31 @@ export function createGlobalEnv(
     });
   }
   env.setLocal('console', consoleObj);
+  // Constructable stylesheets (`new CSSStyleSheet()`, `replaceSync`, `document.adoptedStyleSheets`): web components
+  // build their styles this way, and GitHub's bundle stopped at "CSSStyleSheet is not a constructor".
+  // ponytail: the rules are kept but not applied to rendering; apply adoptedStyleSheets in the cascade if pages need it.
+  env.setLocal('CSSStyleSheet', createNativeFunction('CSSStyleSheet', () => {
+    const sheet = createObject(null);
+    let rules: string[] = [];
+    const set = (k: string, v: JSValue) => sheet.properties.set(k, { value: v, writable: true, enumerable: false, configurable: true });
+    const ruleList = () => createArray(rules.map((cssText) => { const r = createObject(null); r.properties.set('cssText', { value: cssText, writable: false, enumerable: true, configurable: true }); return r; }));
+    const split = (text: string) => (text.match(/[^{}]+\{[^{}]*\}/g) ?? []).map((r) => r.trim());
+    sheet.properties.set('cssRules', { value: undefined, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get cssRules', ruleList) });
+    set('replaceSync', createNativeFunction('replaceSync', (_s, a) => { rules = split(toString(a[0] ?? '')); return undefined; }));
+    set('replace', createNativeFunction('replace', (_s, a) => { rules = split(toString(a[0] ?? '')); const p = createPromiseObj(eventLoop); fulfillPromise(p, sheet); return p; }));
+    set('insertRule', createNativeFunction('insertRule', (_s, a) => { const i = Math.min(Math.max(0, toNumber(a[1] ?? 0) || 0), rules.length); rules.splice(i, 0, toString(a[0] ?? '')); return i; }));
+    set('deleteRule', createNativeFunction('deleteRule', (_s, a) => { rules.splice(toNumber(a[0] ?? 0) || 0, 1); return undefined; }));
+    return sheet;
+  }));
+  // reportError(e): report an error without throwing (GitHub's bundle calls it from its catch blocks). It was missing,
+  // so reporting one error threw "reportError is not a function" and stopped the bundle.
+  env.setLocal('reportError', createNativeFunction('reportError', (_t, args) => {
+    const err = args[0];
+    const message = err && typeof err === 'object' ? toString((err as JSObject).properties.get('message')?.value ?? err) : toString(err);
+    pageConsoleSink?.('error', ['Uncaught', message]);
+    console.error(`[ScriptEngine] reportError: ${message}`);
+    return undefined;
+  }));
 
   // Math
   const mathObj = createObject(null);
@@ -2254,6 +2279,9 @@ export function createGlobalEnv(
   // globalThis and self all name it (they were an empty object / undefined).
   env.linkGlobalObject(windowObj);
   for (const alias of ['this', 'globalThis', 'self', 'top', 'parent', 'frames']) env.setLocal(alias, windowObj);
+  // document.defaultView: the window (libraries reach the window through \`node.ownerDocument.defaultView\`).
+  docBinding.properties.set('defaultView', { value: windowObj, writable: false, enumerable: true, configurable: true });
+  docBinding.properties.set('adoptedStyleSheets', { value: createArray([]), writable: true, enumerable: true, configurable: true });
 
   // Viewport and the window methods pages call on load. They were missing: innerWidth was undefined
   // (responsive code got NaN) and calls like scrollTo()/matchMedia() now throw when absent.
@@ -2763,7 +2791,7 @@ export function createGlobalEnv(
   });
 
   // Bind all Web APIs (crypto, BroadcastChannel, streams, WASM, WebGPU, WebXR, etc.)
-  bindWebAPIs(env, docBinding);
+  bindWebAPIs(env, docBinding, eventLoop);
 
   // The shared built-in prototypes as set up; what this page's scripts add to them goes when the page does.
   env.onDispose(snapshotSharedPrototypes());
