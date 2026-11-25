@@ -139,3 +139,21 @@ describe('combinators survive the stylesheet round trip (they all became descend
     expect(color('sib')).toBe('#0000ff');
   });
 });
+
+describe('only rules that set content make a ::before / ::after box (fast path, GitHub)', () => {
+  it('a universal reset without content makes no boxes; a descendant rule ending in :after with content makes boxes only where it matches; a later content: none removes it', async () => {
+    const { domTree, texts } = await render('<html><head><style>*,*::before,*::after{box-sizing:border-box} .inv :after{content:"*"} .inv .off::after{content:none} #t::before{content:"T"}</style></head><body><div class="inv"><span id="a">a</span><span id="b" class="off">b</span></div><span id="c">c</span><p id="t">p</p></body></html>');
+    expect(domTree.getElementById('a')!.pseudoAfter?.tagName).toBe('::after');
+    expect(domTree.getElementById('b')!.pseudoAfter).toBeNull();
+    expect(domTree.getElementById('c')!.pseudoAfter).toBeNull();
+    expect(domTree.getElementById('c')!.pseudoBefore).toBeNull();
+    expect(domTree.getElementById('t')!.pseudoBefore?.tagName).toBe('::before');
+    expect(texts).toContain('T');
+    // The descendant rule styled .inv itself when its pseudo-element compound was dropped.
+    expect((domTree.getElementById('a')!.parent as unknown as { pseudoAfter?: unknown }).pseudoAfter ?? null).toBeNull();
+  });
+  it('a top-level ::before / :after rule is kept', async () => {
+    const { domTree } = await render('<html><head><style>:after{content:"x"} .no:after{content:none}</style></head><body><span id="s">s</span></body></html>');
+    expect(domTree.getElementById('s')!.pseudoAfter?.tagName).toBe('::after');
+  });
+});

@@ -2076,7 +2076,9 @@ function buildCompoundFromTokens(tokens: SelectorToken[], start: number, end: nu
     }
   }
 
-  if (tagName === null && id === null && classes.length === 0 && attributes.length === 0 && pseudoClasses.length === 0) return null;
+  // A lone pseudo-element (`::after`, `.a :before`) is a compound too, with an implied `*`. It returned null, so
+  // `.inv ::after {content:…}` lost its right side and styled `.inv` itself, and a top-level `:before {…}` was dropped.
+  if (tagName === null && id === null && classes.length === 0 && attributes.length === 0 && pseudoClasses.length === 0 && pseudoElement === null) return null;
 
   return { type: 'compound', tagName, id, classes, attributes, pseudoClasses, pseudoElement };
 }

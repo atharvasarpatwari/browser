@@ -13,6 +13,7 @@
 import type {
   CssRule,
   CssStyleRule,
+  CssSelector,
   CssMediaRule,
   CssMediaQuery,
   CssMediaFeature,
@@ -1887,6 +1888,41 @@ interface RuleIndex {
   ctx: CollectContext;
   /** Rules that could match `element`, in stylesheet order; each is still fully matched. */
   candidates(element: StyleableElement): CssStyleRule[];
+  /** Rules for `element`'s ::before / ::after that set `content` (only these can make the box exist). */
+  contentCandidates(element: StyleableElement, pseudo: 'before' | 'after'): CssStyleRule[];
+}
+
+/** Rules bucketed by the rightmost compound's id, first class or tag (else universal). */
+function bucketRules(rules: readonly CssStyleRule[], keep: (rule: CssStyleRule, sel: CssSelector) => boolean) {
+  const universal: number[] = [];
+  const byId = new Map<string, number[]>();
+  const byClass = new Map<string, number[]>();
+  const byTag = new Map<string, number[]>();
+  const add = (map: Map<string, number[]>, k: string, i: number): void => {
+    const list = map.get(k);
+    if (!list) map.set(k, [i]);
+    else if (list[list.length - 1] !== i) list.push(i);
+  };
+  rules.forEach((rule, i) => {
+    for (const sel of rule.selectors) {
+      if (!keep(rule, sel)) continue;
+      const right = sel.type === 'complex' ? sel.right : sel;
+      if (right.id) add(byId, right.id, i);
+      else if (right.classes.length > 0) add(byClass, right.classes[0]!.toLowerCase(), i); // matched case-insensitively
+      else if (right.tagName && right.tagName !== '*') add(byTag, right.tagName.toLowerCase(), i);
+      else if (universal[universal.length - 1] !== i) universal.push(i);
+    }
+  });
+  return (element: StyleableElement): CssStyleRule[] => {
+    const picked = new Set<number>(universal);
+    const take = (list: number[] | undefined): void => { if (list) for (const i of list) picked.add(i); };
+    take(byTag.get(element.tagName.toLowerCase()));
+    const id = element.attributes.get('id');
+    if (id) take(byId.get(id));
+    const cls = element.attributes.get('class');
+    if (cls) for (const c of cls.split(/\s+/)) if (c) take(byClass.get(c.toLowerCase()));
+    return [...picked].sort((a, b) => a - b).map((i) => rules[i]!);
+  };
 }
 
 const ruleIndexCache = new WeakMap<CssStylesheet, { key: string; index: RuleIndex }>();
@@ -1906,38 +1942,14 @@ function ruleIndexFor(stylesheet: CssStylesheet, vp: Viewport): RuleIndex {
     keyframes: new Map(),
   };
   for (const rule of stylesheet.rules) collectStyleRules(rule, ctx);
-
-  const universal: number[] = [];
-  const byId = new Map<string, number[]>();
-  const byClass = new Map<string, number[]>();
-  const byTag = new Map<string, number[]>();
-  const add = (map: Map<string, number[]>, k: string, i: number): void => {
-    const list = map.get(k);
-    if (!list) map.set(k, [i]);
-    else if (list[list.length - 1] !== i) list.push(i);
-  };
-  ctx.rules.forEach((rule, i) => {
-    for (const sel of rule.selectors) {
-      const right = sel.type === 'complex' ? sel.right : sel;
-      if (right.id) add(byId, right.id, i);
-      else if (right.classes.length > 0) add(byClass, right.classes[0]!.toLowerCase(), i); // matched case-insensitively
-      else if (right.tagName && right.tagName !== '*') add(byTag, right.tagName.toLowerCase(), i);
-      else if (universal[universal.length - 1] !== i) universal.push(i);
-    }
-  });
-
+  const all = bucketRules(ctx.rules, () => true);
+  const setsContent = (r: CssStyleRule) => r.declarations.some((d) => d.property === 'content' || d.property === 'all');
+  const before = bucketRules(ctx.rules, (r, sel) => selectorPseudoElement(sel) === 'before' && setsContent(r));
+  const after = bucketRules(ctx.rules, (r, sel) => selectorPseudoElement(sel) === 'after' && setsContent(r));
   const index: RuleIndex = {
     ctx,
-    candidates(element) {
-      const picked = new Set<number>(universal);
-      const take = (list: number[] | undefined): void => { if (list) for (const i of list) picked.add(i); };
-      take(byTag.get(element.tagName.toLowerCase()));
-      const id = element.attributes.get('id');
-      if (id) take(byId.get(id));
-      const cls = element.attributes.get('class');
-      if (cls) for (const c of cls.split(/\s+/)) if (c) take(byClass.get(c.toLowerCase()));
-      return [...picked].sort((a, b) => a - b).map((i) => ctx.rules[i]!);
-    },
+    candidates: all,
+    contentCandidates: (element, pseudo) => (pseudo === 'before' ? before : after)(element),
   };
   ruleIndexCache.set(stylesheet, { key, index });
   return index;
@@ -1959,8 +1971,12 @@ export function computePseudoElementStyles(
   elementComputed: Map<string, string>,
 ): Map<string, string> | null {
   const index = ruleIndexFor(stylesheet, viewport ?? DEFAULT_VIEWPORT);
+  // No box without `content` (its initial value, normal, generates none for ::before/::after), so the full cascade only
+  // runs when a rule that sets it matches. Every element used to run two full pseudo-element cascades: a universal
+  // `*::before, *::after { box-sizing: border-box }` (GitHub, most resets) makes every element a candidate. The
+  // content-setting rules have their own small index; ~30% of GitHub's style time went here.
+  if (!index.contentCandidates(element, pseudo).some((r) => matchesSelectorListForPseudo(element, r.selectors, pseudo))) return null;
   const rules = index.candidates(element).filter((r) => r.selectors.some((sel) => selectorPseudoElement(sel) === pseudo));
-  if (rules.length === 0) return null;
   const style = computeComputedStyles(element, stylesheet, viewport, elementComputed, pseudo, rules);
   const content = (style.get('content') ?? 'normal').trim();
   if (content === 'none' || content === 'normal' || style.get('display') === 'none') return null;
