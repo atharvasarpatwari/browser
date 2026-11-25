@@ -77,6 +77,25 @@ import { ModuleLoader } from '../js/modules';
  */
 const errorAt = (e: { line?: number; column?: number }, url?: string): string =>
   e.line != null ? ` (at ${url ?? 'inline'}:${e.line}:${e.column ?? 0})` : ` (in ${url ?? 'an inline script'})`;
+/** `<script type="importmap">` imports of a page (later maps add to earlier ones). */
+function readImportMap(scripts: readonly DomElement[]): Record<string, string> | undefined {
+  let importMap: Record<string, string> | undefined;
+  for (const el of scripts) {
+    if ((el.attributes.get('type') ?? '').trim().toLowerCase() !== 'importmap') continue;
+    let text = '';
+    for (const child of el.children) if (child.nodeType === 'text') text += (child as unknown as { text: string }).text;
+    try { importMap = { ...importMap, ...(JSON.parse(text) as { imports?: Record<string, string> }).imports }; } catch { /* ignored, as browsers report and skip */ }
+  }
+  return importMap;
+}
+
+/** The static import specifiers of a module's source (a regex scan: only used to start downloads early). */
+function staticImportSpecifiers(source: string): string[] {
+  const out: string[] = [];
+  for (const m of source.matchAll(/(?:^|[;\s}])(?:import|export)\s*(?:[\w$\s{},*]*?from\s*)?["']([^"'\n]+)["']/g)) out.push(m[1]!);
+  return out;
+}
+
 /** A module error's message, and the script it came from unless the message names it (a failing dependency does). */
 const moduleError = (err: unknown, url?: string | null): string => {
   const message = err instanceof Error ? err.message : String(err);
@@ -289,6 +308,9 @@ class PageRenderer implements IPageRenderer, IDisposable {
 
     // 4. Extract and compute CSS styles (fetching <link rel=stylesheet> sheets first)
     lap('html');
+    // Start the page's script downloads now, while its stylesheets load and its style and layout are computed. They
+    // began only when scripts ran: on the OnePlus Pad GitHub's scripts were first requested 28.7 s into the load.
+    this.prefetchScripts(result.url);
     // External sheets first, then the page's <style> rules, then the user stylesheet: the order
     // rulesFromDomStyles gives after scripts. extractStylesFromDocument lists <style> rules before
     // the links, so a page's own <style> lost to a later-listed linked sheet until a script ran
@@ -715,6 +737,72 @@ class PageRenderer implements IPageRenderer, IDisposable {
   }
   /** The current page's script event loop (null for pages without scripts). */
   private pageEventLoop: JsEventLoop | null = null;
+  /** Script downloads started as soon as the page's HTML is parsed (prefetchScripts), by address. */
+  private scriptPrefetch = new Map<string, Promise<string>>();
+
+  /** An external script's address if the security layer and CSP allow it, else null. */
+  private scriptUrlFor(src: string, baseUrl: string): string | null {
+    const fullUrl = PageRenderer.resolveUrl(src, baseUrl);
+    if (this.deps.securityLayer && !this.deps.securityLayer.checkSubresource(baseUrl, fullUrl, 'script').allowed) return null;
+    const enforcer = this.deps.scriptEnforcer;
+    if (enforcer && !enforcer.checkExternalScript(fullUrl, parseOrigin(baseUrl), baseUrl).allowed) return null;
+    return fullUrl;
+  }
+
+  /**
+   * Starts downloading the page's scripts (and, for module scripts, the files they import, found by a quick scan) as
+   * soon as its HTML is parsed, as a browser's preload scanner does. executeAllScripts and the module loader take
+   * them from here. Only allowed addresses are fetched (scriptUrlFor); a page loaded after this one starts afresh.
+   */
+  private prefetchScripts(baseUrl: string): void {
+    const cache = new Map<string, Promise<string>>();
+    this.scriptPrefetch = cache;
+    const { domTree, resourceLoader } = this.deps;
+    const scripts = domTree.getElementsByTagName('script');
+    const importMap = readImportMap(scripts);
+    const fetchOnce = (url: string): Promise<string> => {
+      let p = cache.get(url);
+      if (!p) {
+        p = resourceLoader.loadScript(url);
+        p.catch(() => { /* reported where it is awaited */ });
+        cache.set(url, p);
+      }
+      return p;
+    };
+    const resolveSpecifier = (spec: string, base: string): string | null => {
+      const mapped = importMap?.[spec];
+      try {
+        if (mapped) return new URL(mapped, baseUrl).href;
+        if (/^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(spec)) return new URL(spec, base).href;
+      } catch { /* not an address */ }
+      return null;
+    };
+    const followImports = (source: string, base: string, depth: number): void => {
+      if (depth > 8) return;
+      for (const spec of staticImportSpecifiers(source)) {
+        const dep = resolveSpecifier(spec, base);
+        if (!dep || cache.has(dep) || cache.size >= 400 || !this.scriptUrlFor(dep, baseUrl)) continue;
+        fetchOnce(dep).then((src) => followImports(src, dep, depth + 1), () => undefined);
+      }
+    };
+    for (const el of scripts) {
+      const type = (el.attributes.get('type') ?? '').trim().toLowerCase();
+      const isModule = type === 'module';
+      if (!(isModule || !type || /javascript|ecmascript/.test(type)) || el.attributes.has('nomodule')) continue;
+      const src = el.attributes.get('src');
+      if (src === undefined) {
+        if (!isModule) continue;
+        let text = '';
+        for (const child of el.children) if (child.nodeType === 'text') text += (child as unknown as { text: string }).text;
+        followImports(text, baseUrl, 0);
+        continue;
+      }
+      const url = this.scriptUrlFor(src, baseUrl);
+      if (!url) continue;
+      const download = fetchOnce(url);
+      if (isModule) download.then((text) => followImports(text, url, 1), () => undefined);
+    }
+  }
 
   /** The shown page's script context, for scripts it inserts after load (runInsertedScripts). */
   private insertedScripts: {
@@ -864,13 +952,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       const type = (el.attributes.get('type') ?? '').trim().toLowerCase();
       return (!type || /javascript|ecmascript|^module$/.test(type)) && !el.attributes.has('nomodule');
     });
-    let importMap: Record<string, string> | undefined;
-    for (const el of allScripts) {
-      if ((el.attributes.get('type') ?? '').trim().toLowerCase() !== 'importmap') continue;
-      let text = '';
-      for (const child of el.children) if (child.nodeType === 'text') text += (child as unknown as { text: string }).text;
-      try { importMap = { ...importMap, ...(JSON.parse(text) as { imports?: Record<string, string> }).imports }; } catch { /* ignored, as browsers report and skip */ }
-    }
+    const importMap = readImportMap(allScripts);
     if (scripts.length === 0) return;
 
     // Canonical page origin for CSP lookups and CORS checks (scheme://host[:port]).
@@ -895,7 +977,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       importMap,
       fetchSource: (u) => {
         const url = allowedScriptUrl(u);
-        return url ? (downloads.get(url) ?? resourceLoader.loadScript(url)) : Promise.reject(new Error(`Blocked module script: ${u}`));
+        return url ? (downloads.get(url) ?? this.scriptPrefetch.get(url) ?? resourceLoader.loadScript(url)) : Promise.reject(new Error(`Blocked module script: ${u}`));
       },
     });
     this.insertedScripts = { loop: eventLoop, env, doc, handled: new Set(allScripts), allowed: (src) => allowedScriptUrl(src), modules };
@@ -917,18 +999,13 @@ class PageRenderer implements IPageRenderer, IDisposable {
     // Start every allowed external script's download at once (each URL once), then take them in
     // document order below. Awaiting each download before starting the next made a page's script
     // fetches strictly sequential: Netflix spent 22 s and BBC 6 s of "scripts" waiting on the network.
-    const allowedScriptUrl = (src: string): string | null => {
-      const fullUrl = PageRenderer.resolveUrl(src, baseUrl);
-      if (this.deps.securityLayer && !this.deps.securityLayer.checkSubresource(baseUrl, fullUrl, 'script').allowed) return null;
-      if (scriptEnforcer && !scriptEnforcer.checkExternalScript(fullUrl, origin, baseUrl).allowed) return null;
-      return fullUrl;
-    };
+    const allowedScriptUrl = (src: string): string | null => this.scriptUrlFor(src, baseUrl);
     const downloads = new Map<string, Promise<string>>();
     for (const script of scripts) {
       const src = script.attributes.get('src');
       const url = src === undefined ? null : allowedScriptUrl(src);
       if (url && !downloads.has(url)) {
-        const download = resourceLoader.loadScript(url);
+        const download = this.scriptPrefetch.get(url) ?? resourceLoader.loadScript(url);
         download.catch(() => { /* reported where it is awaited */ });
         downloads.set(url, download);
       }
