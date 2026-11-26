@@ -300,6 +300,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
     setQuirksMode(!htmlDoc.doctype);
     const doc = domTree.buildFromHtml(htmlDoc);
     this.lastDocument = doc;
+    // The previous page's frame loop stops here, as on a first load: it ran on against the new document until step 11
+    // replaced it, restyling, laying out and rasterizing on every script change. CNN's scripts took 15 s as the first
+    // page and 26-36 s after another page on the OnePlus Pad (47% of the load in those frames).
+    this.stopFrameLoop();
 
     // 3b. Sanitize DOM tree — strip dangerous elements and attributes
     if (this.deps.sanitizer) {
@@ -655,12 +659,14 @@ class PageRenderer implements IPageRenderer, IDisposable {
     this._lastStylesheet = stylesheet;
     this._stylesheetRules = this._lastRules;
 
+    // One wrapper tree for the pass, shared by every dirty element (the DOM doesn't change while styles are computed).
+    const styleables = new WeakMap<DomElement, StyleableElement>();
     for (const el of dirtyNodes) {
       const parentComputed = el.parent?.nodeType === 'element'
         ? (el.parent as DomElement).computedStyle as Map<string, string> | undefined
         : undefined;
 
-      const styleable = this.buildSingleStyleable(el);
+      const styleable = this.buildSingleStyleable(el, styleables);
       const computed = computeComputedStyles(
         styleable,
         stylesheet,
@@ -963,13 +969,15 @@ class PageRenderer implements IPageRenderer, IDisposable {
    * Walks up to the topmost element so the built subtree contains the full
    * ancestor chain (needed for CSS inheritance), then descends to return the
    * styleable matching `el`. This avoids the mutual parent↔child recursion that
-   * previously overflowed the call stack.
+   * previously overflowed the call stack. `nodes` is shared across one restyle pass: each dirty element rebuilt the
+   * whole document's tree, so restyling k elements cost k full walks (14% of CNN's load on the Pad).
    */
-  private buildSingleStyleable(el: DomElement): StyleableElement {
+  private buildSingleStyleable(el: DomElement, nodes = new WeakMap<DomElement, StyleableElement>()): StyleableElement {
+    const cached = nodes.get(el);
+    if (cached) return cached;
     let top = el;
     while (top.parent?.nodeType === 'element') top = top.parent as DomElement;
 
-    const nodes = new WeakMap<DomElement, StyleableElement>();
     const build = (node: DomElement, parent: StyleableElement | null): StyleableElement => {
       const styleable: StyleableElement = {
         tagName: node.tagName,
@@ -1694,11 +1702,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
 
   // ── Dispose ──────────────────────────────────────────────────────────────
 
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    if (this.pumpTimer) clearTimeout(this.pumpTimer);
-    this.pumpTimer = null;
+  /** Stops the shown page's reflow frames, transitions and DOM-change listener (initReflowController starts them). */
+  private stopFrameLoop(): void {
     setAnimationRuntime(null);
     this.transitionEngine?.dispose();
     this.transitionEngine = null;
@@ -1706,6 +1711,14 @@ class PageRenderer implements IPageRenderer, IDisposable {
     this.reflowController = null;
     this.svgMutationOff?.();
     this.svgMutationOff = null;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.pumpTimer) clearTimeout(this.pumpTimer);
+    this.pumpTimer = null;
+    this.stopFrameLoop();
     this.imageSrcOff?.();
     this.imageSrcOff = null;
     this.insertedScripts?.env.dispose?.();
