@@ -525,7 +525,21 @@ class DomTree implements IDomTree {
 
   removeChild(parent: DomElement, child: DomNode): void {
     const idx = parent.children.indexOf(child);
-    if (idx !== -1) parent.children.splice(idx, 1);
+    if (idx !== -1) {
+      parent.children.splice(idx, 1);
+      // What a removal can restyle: the later siblings (`+`, `~`, `:nth-child`), the one before (`:last-child`) and an
+      // emptied parent (`:empty`). Nothing marked them, so a removal forced a full restyle after scripts and left
+      // stale styles after load. ponytail: `:has()` on ancestors and `:nth-last-child` further back aren't marked.
+      const siblings = parent.children;
+      let prev = idx - 1;
+      while (prev >= 0 && siblings[prev]!.nodeType !== 'element') prev--;
+      let next = idx;
+      while (next < siblings.length && siblings[next]!.nodeType !== 'element') next++;
+      // An already-marked sibling is skipped: emptying a long list one child at a time re-marked the rest each time.
+      const from = (prev >= 0 ? siblings[prev] : siblings[next]) as DomElement | undefined;
+      if (from && !from._dirtyStyle) this.markStyleDirtyFrom(from);
+      if (!siblings.some((c) => c.nodeType === 'element' || (c.nodeType === 'text' && (c as DomTextNode).text !== ''))) parent._dirtyStyle = true;
+    }
     (child as { parent: DomNode | null }).parent = null;
     this.nodeIndex.delete(child.domId);
     if (child.nodeType === 'element') {

@@ -327,7 +327,6 @@ class PageRenderer implements IPageRenderer, IDisposable {
     lap('style');
     const styleSignature = this.styleSignature();
     this.styleTexts = this.documentStyleTexts();
-    const removalsBefore = domTree.removalCount;
 
     // 5. Execute scripts: inline synchronously, external fetched via ResourceLoader.
     //    Paint the script-free page first, so a slow script never delays seeing it;
@@ -343,11 +342,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
       lap('scripts');
       // Re-read <style> from the live DOM: scripts add and edit stylesheets (example.com's s.js
       // inserts its p+p/svg rules). Re-applying the pre-script rules ignored all of that.
-      // When the scripts left every <style> as it was and removed no node, only what they touched
-      // (new or changed elements, and the siblings after them) is restyled, with the stylesheet
-      // already built. Restyling the whole page again took 12 s on CNN on the tablet.
-      const noRemovals = removalsBefore !== undefined && domTree.removalCount === removalsBefore;
-      if (noRemovals && (this.styleSignature() === styleSignature || this.markForAddedStyles())) {
+      // When the scripts left every <style> as it was, or only added some, only what they touched
+      // (new, changed or removed elements and the siblings around them, DomTree marks them) is restyled.
+      // Restyling the whole page again took 12 s on CNN on the tablet.
+      if (this.styleSignature() === styleSignature || this.markForAddedStyles()) {
         this.restyleDirtyElements();
       } else {
         this._lastRules = this.rulesFromDomStyles(rules);
@@ -622,16 +620,23 @@ class PageRenderer implements IPageRenderer, IDisposable {
     // Stylesheets a script adds or edits after load are read and the page restyled, as after the start-up scripts.
     // They were ignored, so Bing's image of the day (`#img_cont { background-image: … }`, added once the picture
     // loads) never showed. The images the new rules name are then loaded (they were loaded once, at first render).
+    // A sheet only added restyles what it matches (markForAddedStyles); a shadow root's <style> changes no page CSS.
     if (this.stylesheetsChanged) {
       this.stylesheetsChanged = false;
-      this._lastRules = this.rulesFromDomStyles(this._lastRules);
-      this.applyComputedStyles(this._lastRules);
-      const base = this.pageUrl;
-      if (base) {
-        void loadCssImages(doc.children, this.cssImageFetch, this.dpr, base, this.cssImageCache)
-          .then((n) => { if (n > 0 && !this.disposed) this.requestReflow(); }, () => {});
+      const texts = this.documentStyleTexts();
+      if (texts.length !== this.styleTexts.length || texts.some((t, i) => t !== this.styleTexts[i])) {
+        if (this.markForAddedStyles()) this.restyleDirtyElements();
+        else {
+          this._lastRules = this.rulesFromDomStyles(this._lastRules);
+          this.applyComputedStyles(this._lastRules);
+        }
+        const base = this.pageUrl;
+        if (base) {
+          void loadCssImages(doc.children, this.cssImageFetch, this.dpr, base, this.cssImageCache)
+            .then((n) => { if (n > 0 && !this.disposed) this.requestReflow(); }, () => {});
+        }
+        return;
       }
-      return;
     }
 
     const bodyEl = doc.bodyElement;

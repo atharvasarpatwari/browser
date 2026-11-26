@@ -22,17 +22,53 @@ async function render(body: string): Promise<{ domTree: DomTree; r: PageRenderer
   return { domTree, r, full };
 }
 
+/** A realistic page size, so a full style pass costs more than restyling a few elements. */
+const filler = Array.from({ length: 1500 }, (_, i) => `<div class="f${i % 7}"><span>row ${i}</span></div>`).join('');
+
 const color = (domTree: DomTree, id: string): string | undefined => domTree.getElementById(id)!.computedStyle?.get('color');
 
 describe('style pass after scripts', () => {
   it('a <style> a script adds restyles the elements it matches, without a second full pass', async () => {
-    const filler = Array.from({ length: 1500 }, (_, i) => `<div class="f${i % 7}"><span>row ${i}</span></div>`).join('');
     const { domTree, r, full } = await render(`<html><head><style>.f1 span { color: rgb(1, 2, 3) }</style></head><body>${filler}` +
       '<p id="x" class="bar">x</p><p id="y">y</p>' +
       '<script>var s = document.createElement("style"); s.textContent = ".bar { color: rgb(0, 0, 255) }"; document.head.appendChild(s);</script></body></html>');
     expect(color(domTree, 'x')).toBe('rgb(0, 0, 255)');
     expect(color(domTree, 'y')).not.toBe('rgb(0, 0, 255)');
     expect(full).toHaveBeenCalledTimes(1); // the first style pass only
+    r.dispose();
+  });
+
+  it('a node a script removes restyles its siblings and parent, without a second full pass', async () => {
+    const { domTree, r, full } = await render('<html><head><style>li { color: rgb(0, 0, 0) } li + li { color: rgb(0, 128, 0) }' +
+      ' li:last-child { color: rgb(255, 0, 0) } div:empty { color: rgb(0, 0, 255) }</style></head><body>' + filler +
+      '<ul><li id="a">a</li><li id="b">b</li><li id="c">c</li><li id="d">d</li></ul><div id="box"><span id="s">s</span></div>' +
+      '<script>var b = document.getElementById("b"); b.parentNode.removeChild(b); var d = document.getElementById("d"); d.parentNode.removeChild(d);' +
+      'var s = document.getElementById("s"); s.parentNode.removeChild(s);</script></body></html>');
+    expect(color(domTree, 'c')).toBe('rgb(255, 0, 0)'); // now the last child
+    expect(color(domTree, 'a')).toBe('rgb(0, 0, 0)');
+    expect(color(domTree, 'box')).toBe('rgb(0, 0, 255)'); // now :empty
+    expect(full).toHaveBeenCalledTimes(1);
+    r.dispose();
+  });
+
+  it('a node removed after load restyles the sibling that becomes the last child', async () => {
+    const { domTree, r } = await render('<html><head><style>li { color: rgb(0, 0, 0) } li:last-child { color: rgb(255, 0, 0) }</style></head><body>' +
+      '<ul><li id="a">a</li><li id="b">b</li></ul>' +
+      '<script>setTimeout(function () { var b = document.getElementById("b"); b.parentNode.removeChild(b); }, 0);</script></body></html>');
+    await new Promise((res) => setTimeout(res, 50));
+    (r as never as { recalcStylesIncremental: () => void }).recalcStylesIncremental();
+    expect(color(domTree, 'a')).toBe('rgb(255, 0, 0)');
+    r.dispose();
+  });
+
+  it('a <style> added after load restyles what it matches, without a full pass', async () => {
+    const { domTree, r, full } = await render('<html><head></head><body>' + filler + '<p id="x" class="later">x</p><p id="y">y</p>' +
+      '<script>setTimeout(function () { var s = document.createElement("style"); s.textContent = ".later { color: rgb(9, 9, 9) }"; document.head.appendChild(s); }, 0);</script></body></html>');
+    await new Promise((res) => setTimeout(res, 50));
+    (r as never as { recalcStylesIncremental: () => void }).recalcStylesIncremental();
+    expect(color(domTree, 'x')).toBe('rgb(9, 9, 9)');
+    expect(color(domTree, 'y')).not.toBe('rgb(9, 9, 9)');
+    expect(full).toHaveBeenCalledTimes(1);
     r.dispose();
   });
 
