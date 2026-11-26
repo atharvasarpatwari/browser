@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-26
 **Session:** "next": GitHub's style2 phase (8.6–9.6 s on the OnePlus Pad on a first load, 2 ms on some second loads)
-**Status:** Completed (offline GitHub style2 7–9 s → 1.2–1.7 s with identical computed styles; Pad not connected, device run pending)
+**Status:** Completed (GitHub style2 on the Pad 8.6 s → 1.2 s; ready 38 s → 28.9 s first load, 25.1 s second; identical computed styles)
 
 ---
 
@@ -50,6 +50,15 @@ if (noRemovals && (this.styleSignature() === styleSignature || this.markForAdded
 
 Correctness: computed styles of all 2,135 elements were compared, incremental result against forced full pass: **0 differences**.
 
+## On the OnePlus Pad (2026-11-27, debug APK with this and the next round, `install -r`)
+| | css | style | scripts | style2 | ready |
+|---|---|---|---|---|---|
+| GitHub before (after prefetch) | 4,319 | 10,008 | 3,959 | 9,641 | 38.1 s |
+| **GitHub, first load** | 5,549 | 10,159 | 3,578 | **1,237** | **28.9 s** |
+| **GitHub, second load** | 4,215 | 8,560 | 5,455 | 1 | **25.1 s** |
+| CNN | 1,191 | 6,630 | 34,353 | 60 | 58.8 s |
+| BBC | 61 | 516 | 4,818 | 4 | 13.9 s |
+
 ## Files Modified
 | File | Change |
 |---|---|
@@ -68,7 +77,6 @@ npx vitest run         → 376 files, 11,691 tests passed
 ```
 
 ## Next
-- Device run on the Pad (not connected this session): expect GitHub ready about 30 s on a first load (style2 8.6 s → ~2–4 s at the Pad's ~2.5× slower CPU).
 - Sheets added after load (`stylesheetsChanged` in `recalcStylesIncremental`, Bing's image of the day) still take the full path; `markForAddedStyles` could serve that path too.
 - A node removal still forces the full path; marking the removed node's siblings would let it go incremental.
 - Shadow trees are still not rendered; their CSS is now kept out of the page rather than applied to it.

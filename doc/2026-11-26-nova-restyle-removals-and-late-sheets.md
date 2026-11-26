@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-26
 **Session:** "next": the two open items of [2026-11-26-nova-style-after-scripts.md](2026-11-26-nova-style-after-scripts.md)
-**Status:** Completed (offline; the Pad was not connected)
+**Status:** Completed (offline; on the Pad 2026-11-27 with the previous round: GitHub style2 1.2 s, CNN 60 ms, BBC 4 ms; see [2026-11-26-nova-style-after-scripts.md](2026-11-26-nova-style-after-scripts.md))
 
 ---
 
@@ -64,5 +64,4 @@ npx vitest run         → 376 files, 11,694 tests passed
 ```
 
 ## Next
-- The Pad run for both style rounds (GitHub style2 expected ~2–4 s on a first load, was 8.6 s).
 - CNN: its scripts mark 3,795 elements, likely by changing an ancestor's class or attribute. Checking whether any rule actually depends on that change would let it skip most of them.
