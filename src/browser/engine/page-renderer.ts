@@ -326,6 +326,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
     this.applyComputedStyles(rules);
     lap('style');
     const styleSignature = this.styleSignature();
+    this.styleTexts = this.documentStyleTexts();
     const removalsBefore = domTree.removalCount;
 
     // 5. Execute scripts: inline synchronously, external fetched via ResourceLoader.
@@ -345,7 +346,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
       // When the scripts left every <style> as it was and removed no node, only what they touched
       // (new or changed elements, and the siblings after them) is restyled, with the stylesheet
       // already built. Restyling the whole page again took 12 s on CNN on the tablet.
-      if (removalsBefore !== undefined && domTree.removalCount === removalsBefore && this.styleSignature() === styleSignature) {
+      const noRemovals = removalsBefore !== undefined && domTree.removalCount === removalsBefore;
+      if (noRemovals && (this.styleSignature() === styleSignature || this.markForAddedStyles())) {
         this.restyleDirtyElements();
       } else {
         this._lastRules = this.rulesFromDomStyles(rules);
@@ -498,11 +500,9 @@ class PageRenderer implements IPageRenderer, IDisposable {
    */
   /** Rules from the document's current <style> elements, plus the original external-sheet entries. */
   private rulesFromDomStyles(original: readonly CssRule[]): readonly CssRule[] {
-    const { domTree, cssParser } = this.deps;
-    const fromStyles = domTree.getElementsByTagName('style').flatMap((el) => {
-      const css = el.children.map((c) => (c.nodeType === 'text' ? (c as { text?: string }).text ?? '' : '')).join('');
-      return css.trim() ? cssParser.parseStylesheet(css).rules : [];
-    });
+    const texts = this.documentStyleTexts();
+    this.styleTexts = texts;
+    const fromStyles = texts.flatMap((css) => this.parsedStyle(css));
     // External sheets first: <link>s normally precede the page's own <style> in <head>. The user
     // stylesheet (the ad blocker's element hiding) stays last: it was dropped here, so after any
     // page with scripts the sponsored slots it hides came back.
@@ -584,6 +584,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       : this.buildCss5Stylesheet(cssParser, rules);
     this._lastStylesheet = stylesheet;
     this._stylesheetRules = rules;
+    const started = Date.now();
 
     // Determine container dimensions for percentage-based used-style resolution.
     const bodyEl = doc.bodyElement;
@@ -601,6 +602,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
     // They stayed set, so the first frame after any load (an image decoding) restyled the whole
     // page again, one element at a time: 4,097 elements and ~26 of 63 s on CNN.
     for (const n of doc.children) domTree.clearSubtreeDirty(n, 'style');
+    this.fullStyleMs = Date.now() - started;
   }
 
   /**
@@ -684,20 +686,77 @@ class PageRenderer implements IPageRenderer, IDisposable {
   /** The rules `_lastStylesheet` was built from (the stylesheet is reused while they are the same). */
   private _stylesheetRules: readonly CssRule[] | null = null;
 
+  /**
+   * The text of each of the document's own <style> elements, in document order. A <style> in a shadow root (GitHub's
+   * tool-tip adds `:host { … }` CSS there) styles only that shadow tree, so it is left out: it was read as page CSS.
+   */
+  private documentStyleTexts(): string[] {
+    const texts: string[] = [];
+    outer: for (const el of this.deps.domTree.getElementsByTagName('style')) {
+      for (let p = el.parent; p; p = p.parent) if (p.nodeType === 'element' && (p as DomElement).tagName === '#document-fragment') continue outer;
+      texts.push(el.children.map((c) => (c.nodeType === 'text' ? (c as { text?: string }).text ?? '' : '')).join(''));
+    }
+    return texts;
+  }
+
+  /** The <style> texts the current rules were read from (render, rulesFromDomStyles). */
+  private styleTexts: readonly string[] = [];
+  /** Parsed <style> text, by text: scripts re-adding or keeping a sheet do not cost a parse. */
+  private styleParseCache = new Map<string, readonly CssRule[]>();
+  private parsedStyle(css: string): readonly CssRule[] {
+    let rules = this.styleParseCache.get(css);
+    if (!rules) {
+      rules = css.trim() ? this.deps.cssParser.parseStylesheet(css).rules : [];
+      if (this.styleParseCache.size > 200) this.styleParseCache.clear();
+      this.styleParseCache.set(css, rules);
+    }
+    return rules;
+  }
+
   /** The page's <style> text, cheaply: lengths and a hash. Equal before and after scripts = no new CSS. */
   private styleSignature(): string {
     let hash = 0x811c9dc5;
     let length = 0;
-    const styles = this.deps.domTree.getElementsByTagName('style');
-    for (const el of styles) {
-      for (const c of el.children) {
-        const text = c.nodeType === 'text' ? (c as { text?: string }).text ?? '' : '';
-        length += text.length;
-        for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
-      }
-      length += 1; // a style element boundary
+    const texts = this.documentStyleTexts();
+    for (const text of texts) {
+      length += text.length + 1; // + a style element boundary
+      for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
     }
-    return `${styles.length}:${length}:${hash >>> 0}`;
+    return `${texts.length}:${length}:${hash >>> 0}`;
+  }
+
+  /**
+   * When the only change to the page's <style>s is new ones (the earlier ones kept, in order), takes the new rules and
+   * marks just the elements their selectors match (restyleDirtyElements then restyles those and what inherits from
+   * them). Returns false for any other change, or rules that can affect every element (@keyframes, @layer order).
+   * GitHub's Turbo adds one `.turbo-progress-bar` sheet, and the whole page (2,133 elements) was restyled: 7-9 s.
+   */
+  private markForAddedStyles(): boolean {
+    const before = this.styleTexts;
+    const now = this.documentStyleTexts();
+    const added: string[] = [];
+    let kept = 0;
+    for (const text of now) {
+      if (kept < before.length && text === before[kept]) kept++;
+      else added.push(text);
+    }
+    if (kept !== before.length || added.length === 0) return false;
+    const newRules = added.flatMap((css) => this.parsedStyle(css));
+    if (newRules.some((r) => r.keyframes || r.selector === '' || r.selector.startsWith('__'))) return false;
+    const { domTree } = this.deps;
+    const matched = new Set<DomElement>();
+    try {
+      for (const rule of newRules) {
+        // The element a pseudo-element rule styles (`a::before`, `a:after` → `a`).
+        const selector = rule.selector.replace(/::?(before|after|marker|placeholder|selection|first-line|first-letter|backdrop|file-selector-button)\b/gi, '').replace(/::[\w-]+(\([^)]*\))?/g, '');
+        for (const el of domTree.querySelectorAll(selector.trim() || '*')) matched.add(el);
+      }
+    } catch {
+      return false; // a selector the matcher can't read
+    }
+    for (const el of matched) domTree.markStyleDirtyFrom?.(el);
+    this._lastRules = this.rulesFromDomStyles(this._lastRules);
+    return true;
   }
 
   /**
@@ -713,16 +772,22 @@ class PageRenderer implements IPageRenderer, IDisposable {
       if (parent && parent.nodeType === 'element' && (parent as DomElement)._dirtyStyle) continue; // its subtree is marked already
       domTree.markStyleDirtyFrom?.(el);
     }
-    // Measured on a 4,004-element page: the full pass costs ~0.4 s whatever is dirty, while the
-    // incremental pass costs ~0.12 s at 1% dirty, ~1.1 s at 10% and 3.1-3.7 s at 30%. They cross
-    // near 3%, so anything above 5% takes the full pass (it still reuses the stylesheet and its rule index).
+    // The cheaper pass, by measured cost: a full pass took ~0.4 s on a 4,004-element page (incremental is cheaper
+    // below ~3% dirty there) but 8 s on GitHub's 2,135 elements and 34,000 rules, where restyling 163 dirty elements
+    // incrementally takes 1.4 s. A fixed 5% cut-off sent GitHub's 7.6% to the full pass after every load.
     const dirty = this.collectDirtyNodes(doc).length;
-    let total = 0;
-    const count = (nodes: readonly DomNode[]): void => { for (const n of nodes) if (n.nodeType === 'element') { total++; count((n as DomElement).children); } };
-    count(doc.children);
-    if (total > 0 && dirty / total > 0.05) this.applyComputedStyles(this._lastRules);
-    else this.recalcStylesIncremental();
+    if (dirty * this.incrementalMsPerElement > this.fullStyleMs) {
+      this.applyComputedStyles(this._lastRules);
+      return;
+    }
+    const started = Date.now();
+    this.recalcStylesIncremental();
+    if (dirty >= 20) this.incrementalMsPerElement = (this.incrementalMsPerElement + (Date.now() - started) / dirty) / 2;
   }
+  /** The last full style pass's time, without building the stylesheet (applyComputedStyles). */
+  private fullStyleMs = 0;
+  /** The incremental pass's time per dirty element, averaged over the passes measured (ms). */
+  private incrementalMsPerElement = 3;
   private userCss = '';
   private userCssRules: readonly CssRule[] = [];
 
