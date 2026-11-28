@@ -32,3 +32,8 @@ router-read.txt
 tsc-output.txt
 tsc-errors.txt
 inst_user_settings.tmp
+
+# mini-browser-android build output and machine-specific config (regenerated / local only)
+mini-browser-android/.gradle/
+mini-browser-android/app/build/
+mini-browser-android/local.properties
