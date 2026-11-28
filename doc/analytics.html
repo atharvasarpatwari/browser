@@ -2353,7 +2353,7 @@ buildChangelog();
 document.getElementById('changelogList').addEventListener('click',e=>{
   const copyBtn=e.target.closest('.changelog-copy-btn[data-hash]');
   if(copyBtn){
-    navigator.clipboard.writeText(copyBtn.dataset.hash).then(()=>showToast('Copied '+copyBtn.dataset.hash)).catch(()=>showToast('Could not copy — clipboard unavailable'));
+    copyText(copyBtn.dataset.hash).then(()=>showToast('Copied '+copyBtn.dataset.hash)).catch(()=>showToast('Could not copy — clipboard unavailable'));
     return;
   }
   const dayHeader=e.target.closest('.changelog-day-header[data-date]');
@@ -2599,7 +2599,7 @@ document.getElementById('copyMdBtn').addEventListener('click',async()=>{
   const body=rows.map(d=>`| ${d.date} | ${d.title} | ${d.category} | ${d.tests} | ${d.rootCauses} | ${d.filesModified} | ${d.filesCreated} | ${d.status} |`).join('\n');
   const md=header+'\n'+body;
   try{
-    await navigator.clipboard.writeText(md);
+    await copyText(md);
     showToast('Copied '+rows.length+' rows as Markdown');
   }catch(err){
     downloadBlob(md,'nova-browser-docs-analytics.md','text/markdown');
@@ -2635,7 +2635,7 @@ document.getElementById('copyStandupBtn').addEventListener('click',async()=>{
   }
   const text=lines.join('\n');
   try{
-    await navigator.clipboard.writeText(text);
+    await copyText(text);
     showToast('Standup summary copied to clipboard');
   }catch(err){
     downloadBlob(text,'nova-browser-standup.txt','text/plain');
@@ -2688,7 +2688,7 @@ document.getElementById('copyLinkBtn').addEventListener('click',async()=>{
   if(currentPage>1)p.set('page',String(currentPage));
   const url=location.origin+location.pathname+'?'+p.toString()+location.hash;
   try{
-    await navigator.clipboard.writeText(url);
+    await copyText(url);
     showToast('Link copied — filters included');
   }catch(err){
     showToast('Could not copy — clipboard unavailable');
@@ -3405,6 +3405,19 @@ function addTodo(){
 document.getElementById('todoAddBtn').addEventListener('click',addTodo);
 document.getElementById('todoInput').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addTodo()}});
 
+/* Clipboard with a legacy fallback: navigator.clipboard is undefined when the
+   file is opened over file:// or any non-secure context. */
+function copyText(text){
+  if(navigator.clipboard&&window.isSecureContext){return navigator.clipboard.writeText(text);}
+  return new Promise((res,rej)=>{
+    const ta=document.createElement('textarea');
+    ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.focus();ta.select();
+    let ok=false;try{ok=document.execCommand('copy');}catch(e){}
+    document.body.removeChild(ta);ok?res():rej();
+  });
+}
+
 function renderTodos(){
   const list=document.getElementById('todoList');
   if(todos.length===0){
@@ -3451,7 +3464,7 @@ document.getElementById('todoList').addEventListener('click',e=>{
     showToast('Task removed');
   }else if(action==='copy'){
     const t=todos.find(t=>t.id===id);
-    navigator.clipboard.writeText(t.text).then(()=>showToast('Copied task')).catch(()=>showToast('Could not copy — clipboard unavailable'));
+    copyText(t.text).then(()=>showToast('Copied task')).catch(()=>showToast('Could not copy — clipboard unavailable'));
   }else if(action==='view'){
     document.getElementById('imgLightboxImg').src=btn.src;
     document.getElementById('imgLightbox').classList.add('open');
