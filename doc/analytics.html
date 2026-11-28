@@ -3408,14 +3408,17 @@ document.getElementById('todoInput').addEventListener('keydown',e=>{if(e.key==='
 /* Clipboard with a legacy fallback: navigator.clipboard is undefined when the
    file is opened over file:// or any non-secure context. */
 function copyText(text){
-  if(navigator.clipboard&&window.isSecureContext){return navigator.clipboard.writeText(text);}
-  return new Promise((res,rej)=>{
+  const legacy=()=>new Promise((res,rej)=>{
     const ta=document.createElement('textarea');
     ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
     document.body.appendChild(ta);ta.focus();ta.select();
     let ok=false;try{ok=document.execCommand('copy');}catch(e){}
     document.body.removeChild(ta);ok?res():rej();
   });
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    return navigator.clipboard.writeText(text).catch(legacy);
+  }
+  return legacy();
 }
 
 function renderTodos(){

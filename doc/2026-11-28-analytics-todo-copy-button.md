@@ -28,11 +28,13 @@ text to the clipboard in one click, reusing the existing clipboard + toast patte
 ## Root Cause (clipboard fallback)
 **File:** `doc/analytics.html`
 **Problem:** Copy buttons showed "Could not copy — clipboard unavailable" when the file is opened over `file://` (or any non-secure context), because `navigator.clipboard` is undefined there. Affected every copy button, not just the new to-do one.
-**Fix:** Added a shared `copyText(text)` helper that uses `navigator.clipboard` in a secure context and falls back to a hidden-`<textarea>` + `document.execCommand('copy')` otherwise. Routed all five copy sites (to-do, commit hash, Copy as Markdown, Copy Standup Summary, Copy Link) through it.
+**Fix:** Added a shared `copyText(text)` helper. It calls `navigator.clipboard.writeText` and falls back to a hidden-`<textarea>` + `document.execCommand('copy')` **on rejection** (not just when the API is absent), so it also covers contexts where the async API exists but write permission is denied. Routed all five copy sites (to-do, commit hash, Copy as Markdown, Copy Standup Summary, Copy Link) through it.
 
 ## Test Results
 ```
 node -e '<handler logic self-check>'
 ok: copy returns raw task text for the clicked id
 ```
-Browser verification was unavailable (local server / file:// access denied in this session); logic verified via node self-check.
+Live verification in the browser pane (served over http://127.0.0.1:8731): added a task,
+clicked its 📋 button — toast showed **"Copied task"**, confirming the `execCommand`
+fallback resolved after the pane denied the async clipboard API.
