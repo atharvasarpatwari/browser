@@ -228,6 +228,8 @@ html[data-theme="light"] .accent-swatch.active{border-color:var(--text)}
 .todo-item.done .todo-text{text-decoration:line-through;color:var(--text-muted)}
 .todo-del{background:none;border:none;color:var(--text-muted);font-size:1rem;cursor:pointer;flex:none;line-height:1;padding:2px 4px}
 .todo-del:hover{color:var(--red)}
+.todo-copy{background:none;border:none;color:var(--text-muted);font-size:.85rem;cursor:pointer;flex:none;line-height:1;padding:2px 4px}
+.todo-copy:hover{color:var(--accent)}
 .todo-empty{text-align:center;color:var(--text-muted);font-size:.85rem;padding:24px}
 .todo-priority-select{background:rgba(255,255,255,0.06);border:1px solid var(--glass-border);color:var(--text);padding:11px 12px;border-radius:var(--radius-sm);font-size:.82rem;outline:none;cursor:pointer}
 .todo-priority-select option{background:#1a1a3a;color:var(--text)}
@@ -1098,6 +1100,7 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
 
 <script>
 const DOCS = [
+{file:"2026-11-28-analytics-todo-copy-button.md",date:"2026-11-28",title:"Analytics To-Do — One-Click Copy Button per Task",category:"UI",tests:1,status:"Completed",rootCauses:0,filesModified:2,filesCreated:1},
 {file:"2026-11-18-analytics-visual-reframe.md",date:"2026-11-18",title:"Analytics Dashboard — Visual Reframe: Editorial Masthead & Color-Capped KPI Cards",category:"UI",tests:1,status:"Completed",rootCauses:0,filesModified:1,filesCreated:1},
 {file:"2026-11-05-nova-android-emulator-test-results.md",date:"2026-11-05",title:"Nova Android — Emulator Test Results (WHPX, Renderer Crash Recovery, Geolocation)",category:"Android",tests:23,status:"Completed",rootCauses:2,filesModified:3,filesCreated:1},
 {file:"2026-11-04-main-reconciliation.md",date:"2026-11-04",title:"Reconciling the Two Diverged main Histories — Merge, Dead-Code Purge Fallout, Clean-Clone Fix",category:"Architecture",tests:10255,status:"Completed",rootCauses:4,filesModified:13,filesCreated:5},
@@ -3413,6 +3416,7 @@ function renderTodos(){
         <span class="priority-dot ${t.priority||'medium'}" title="${PRIORITY_LABEL[t.priority||'medium']}"></span>
         ${t.image?`<img class="todo-thumb" src="${t.image}" data-action="view" title="Click to view image">`:''}
         <span class="todo-text">${escapeHtml(t.text)}</span>
+        <button class="todo-copy" data-action="copy" title="Copy task text">📋</button>
         <button class="todo-del" data-action="delete" title="Delete task">✕</button>
       </li>`).join('');
   }
@@ -3445,6 +3449,9 @@ document.getElementById('todoList').addEventListener('click',e=>{
     renderTodos();
     saveTodos();
     showToast('Task removed');
+  }else if(action==='copy'){
+    const t=todos.find(t=>t.id===id);
+    navigator.clipboard.writeText(t.text).then(()=>showToast('Copied task')).catch(()=>showToast('Could not copy — clipboard unavailable'));
   }else if(action==='view'){
     document.getElementById('imgLightboxImg').src=btn.src;
     document.getElementById('imgLightbox').classList.add('open');
