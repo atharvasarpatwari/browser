@@ -228,6 +228,8 @@ html[data-theme="light"] .accent-swatch.active{border-color:var(--text)}
 .todo-item.done .todo-text{text-decoration:line-through;color:var(--text-muted)}
 .todo-del{background:none;border:none;color:var(--text-muted);font-size:1rem;cursor:pointer;flex:none;line-height:1;padding:2px 4px}
 .todo-del:hover{color:var(--red)}
+.todo-copy{background:none;border:none;color:var(--text-muted);font-size:.85rem;cursor:pointer;flex:none;line-height:1;padding:2px 4px}
+.todo-copy:hover{color:var(--accent)}
 .todo-empty{text-align:center;color:var(--text-muted);font-size:.85rem;padding:24px}
 .todo-priority-select{background:rgba(255,255,255,0.06);border:1px solid var(--glass-border);color:var(--text);padding:11px 12px;border-radius:var(--radius-sm);font-size:.82rem;outline:none;cursor:pointer}
 .todo-priority-select option{background:#1a1a3a;color:var(--text)}
@@ -1124,6 +1126,7 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
 
 <script>
 const DOCS = [
+{file:"2026-11-28-analytics-todo-copy-button.md",date:"2026-11-28",title:"Analytics To-Do — One-Click Copy Button per Task",category:"UI",tests:1,status:"Completed",rootCauses:0,filesModified:2,filesCreated:1},
 {file:"2026-11-27-nova-frame-loop-during-load.md",date:"2026-11-27",title:"Frame Loop During Load — Previous Page's Reflow Frames Stopped, One Selector Tree per Restyle (CNN scripts 26–36 s to 2.4 s on the Pad)",category:"Performance",tests:2,status:"Completed",rootCauses:2,filesModified:1,filesCreated:1},
 {file:"2026-11-26-nova-restyle-removals-and-late-sheets.md",date:"2026-11-26",title:"Restyle — Removals Mark Their Siblings, Sheets Added After Load Restyle Only Their Matches (stale :last-child after removals fixed)",category:"Performance",tests:3,status:"Completed",rootCauses:3,filesModified:2,filesCreated:0},
 {file:"2026-11-26-nova-style-after-scripts.md",date:"2026-11-26",title:"Style After Scripts — Added Sheets Restyle Only Their Matches, Shadow CSS Kept Out, Cost-Based Pass Choice (GitHub style2 7–9 s to 1.2–1.7 s offline)",category:"Performance",tests:2,status:"Completed",rootCauses:3,filesModified:1,filesCreated:1},
@@ -2419,7 +2422,7 @@ buildChangelog();
 document.getElementById('changelogList').addEventListener('click',e=>{
   const copyBtn=e.target.closest('.changelog-copy-btn[data-hash]');
   if(copyBtn){
-    navigator.clipboard.writeText(copyBtn.dataset.hash).then(()=>showToast('Copied '+copyBtn.dataset.hash)).catch(()=>showToast('Could not copy — clipboard unavailable'));
+    copyText(copyBtn.dataset.hash).then(()=>showToast('Copied '+copyBtn.dataset.hash)).catch(()=>showToast('Could not copy — clipboard unavailable'));
     return;
   }
   const dayHeader=e.target.closest('.changelog-day-header[data-date]');
@@ -2665,7 +2668,7 @@ document.getElementById('copyMdBtn').addEventListener('click',async()=>{
   const body=rows.map(d=>`| ${d.date} | ${d.title} | ${d.category} | ${d.tests} | ${d.rootCauses} | ${d.filesModified} | ${d.filesCreated} | ${d.status} |`).join('\n');
   const md=header+'\n'+body;
   try{
-    await navigator.clipboard.writeText(md);
+    await copyText(md);
     showToast('Copied '+rows.length+' rows as Markdown');
   }catch(err){
     downloadBlob(md,'nova-browser-docs-analytics.md','text/markdown');
@@ -2701,7 +2704,7 @@ document.getElementById('copyStandupBtn').addEventListener('click',async()=>{
   }
   const text=lines.join('\n');
   try{
-    await navigator.clipboard.writeText(text);
+    await copyText(text);
     showToast('Standup summary copied to clipboard');
   }catch(err){
     downloadBlob(text,'nova-browser-standup.txt','text/plain');
@@ -2754,7 +2757,7 @@ document.getElementById('copyLinkBtn').addEventListener('click',async()=>{
   if(currentPage>1)p.set('page',String(currentPage));
   const url=location.origin+location.pathname+'?'+p.toString()+location.hash;
   try{
-    await navigator.clipboard.writeText(url);
+    await copyText(url);
     showToast('Link copied — filters included');
   }catch(err){
     showToast('Could not copy — clipboard unavailable');
@@ -3471,6 +3474,22 @@ function addTodo(){
 document.getElementById('todoAddBtn').addEventListener('click',addTodo);
 document.getElementById('todoInput').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addTodo()}});
 
+/* Clipboard with a legacy fallback: navigator.clipboard is undefined when the
+   file is opened over file:// or any non-secure context. */
+function copyText(text){
+  const legacy=()=>new Promise((res,rej)=>{
+    const ta=document.createElement('textarea');
+    ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.focus();ta.select();
+    let ok=false;try{ok=document.execCommand('copy');}catch(e){}
+    document.body.removeChild(ta);ok?res():rej();
+  });
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    return navigator.clipboard.writeText(text).catch(legacy);
+  }
+  return legacy();
+}
+
 function renderTodos(){
   const list=document.getElementById('todoList');
   if(todos.length===0){
@@ -3482,6 +3501,7 @@ function renderTodos(){
         <span class="priority-dot ${t.priority||'medium'}" title="${PRIORITY_LABEL[t.priority||'medium']}"></span>
         ${t.image?`<img class="todo-thumb" src="${t.image}" data-action="view" title="Click to view image">`:''}
         <span class="todo-text">${escapeHtml(t.text)}</span>
+        <button class="todo-copy" data-action="copy" title="Copy task text">📋</button>
         <button class="todo-del" data-action="delete" title="Delete task">✕</button>
       </li>`).join('');
   }
@@ -3514,6 +3534,9 @@ document.getElementById('todoList').addEventListener('click',e=>{
     renderTodos();
     saveTodos();
     showToast('Task removed');
+  }else if(action==='copy'){
+    const t=todos.find(t=>t.id===id);
+    copyText(t.text).then(()=>showToast('Copied task')).catch(()=>showToast('Could not copy — clipboard unavailable'));
   }else if(action==='view'){
     document.getElementById('imgLightboxImg').src=btn.src;
     document.getElementById('imgLightbox').classList.add('open');
