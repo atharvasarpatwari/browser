@@ -82,11 +82,13 @@ import { ResourcePrioritizer } from '../browser/networking/resource-prioritizer'
 import { Firewall, applyBaselineRules } from '../browser/networking/firewall';
 import { createFirewallGuardedNetworking, type FirewallGuardedNetworking } from '../browser/networking/networking-setup';
 import { RawSocketHttpClient } from '../browser/networking/raw-socket-http-client';
+import { NativeHttpClient } from '../browser/networking/native-http-client';
 import { ProxyAwareHttpClient, createProxyConfigFromEnv } from '../browser/networking/request-manager';
 import type { IHttpClient } from '../browser/networking/request-manager';
 import { CookieAwareHttpClient, CookieService, setActiveCookieService, setScriptCookieProvider } from '../browser/networking/cookie-service';
 import { TlsHandler } from '../browser/networking/tls-handler';
 import type { ITlsHandler } from '../browser/networking/tls-handler';
+import { isNativeAvailable } from '../native/index';
 
 // Security
 import { CertificateValidator } from '../browser/security/certificate-validator';
@@ -102,6 +104,7 @@ import { setPlatformFetch } from '../browser/js/fetch-api';
 import { installDesktopLaunchUrls } from './desktop-launch';
 import type { IAdBlocker } from '../browser/security/ad-blocker';
 import { ThirdPartySecurityManager, extractOrigin } from '../browser/security/third-party-security';
+import { PrivacyGate } from '../browser/security/privacy-gate';
 import type { IThirdPartySecurityManager } from '../browser/security/third-party-security';
 import { createCspEnforcement, type CspEnforcement } from '../browser/security/csp-enforcement';
 import { HtmlSanitizer } from '../browser/security/html-sanitizer';
@@ -143,6 +146,10 @@ import { BrowserName } from '../browser/config/browser-name';
 import { ResearchService } from '../browser/research/research-service';
 import type { IResearchService } from '../browser/research/research-types';
 import type { IBrowserName } from '../browser/config/browser-name';
+
+// Extensions
+import { ExtensionLoader } from '../browser/extensions/extension-loader';
+import { Permissions } from '../browser/extensions/permissions';
 
 // Platform
 import { RuntimeAdapter } from '../platform/shared/runtime-adapter';
@@ -224,6 +231,7 @@ const Tokens = Object.freeze({
   TrackerBlocker: Symbol('TrackerBlocker'),
   AdBlocker: Symbol('AdBlocker'),
   ThirdPartySecurityManager: Symbol('ThirdPartySecurityManager'),
+  PrivacyGate: Symbol('PrivacyGate'),
   SecurityLayer: Symbol('SecurityLayer'),
   CorsService: Symbol('CorsService'),
   DomTree: Symbol('DomTree'),
@@ -261,6 +269,9 @@ const Tokens = Object.freeze({
   BrowserName: Symbol('BrowserName'),
   // AI Research
   ResearchService: Symbol('ResearchService'),
+  // Extensions
+  ExtensionLoader: Symbol('ExtensionLoader'),
+  ExtensionPermissions: Symbol('ExtensionPermissions'),
 } as const);
 
 // ── ConfigLoader ──────────────────────────────────────────────────────────────
@@ -469,16 +480,26 @@ class ApplicationBootstrap {
     c.register<IResourceLoader>(
       Tokens.ResourceLoader,
       (ctx) => {
+        // A bridged Electron renderer (contextIsolation: true) never exposes a bare
+        // `process` global (electron/preload.cjs), so `window.nova.ipc` is the
+        // reliable signal that the socket proxy is usable here.
+        const hasNovaIpcBridge =
+          typeof (globalThis as { nova?: { ipc?: unknown } }).nova?.ipc !== 'undefined';
         const isNode =
-          typeof process !== 'undefined' &&
-          typeof (process as { versions?: { node?: string } }).versions?.node === 'string';
+          hasNovaIpcBridge ||
+          (typeof process !== 'undefined' &&
+            typeof (process as { versions?: { node?: string } }).versions?.node === 'string');
         const tlsHandler = ctx.resolve<ITlsHandler>(Tokens.TlsHandler);
         const proxyConfig = createProxyConfigFromEnv();
         let client: IHttpClient | undefined;
         if (proxyConfig.socksProxy || proxyConfig.httpProxy || proxyConfig.httpsProxy) {
+          // Native has no proxy support, so proxied requests always go
+          // through the socket-based client regardless of isNativeAvailable().
           client = new ProxyAwareHttpClient(proxyConfig, undefined, tlsHandler);
         } else if (isNode) {
-          client = new RawSocketHttpClient({ tlsHandler });
+          client = isNativeAvailable()
+            ? new NativeHttpClient()
+            : new RawSocketHttpClient({ tlsHandler });
         }
         // Only where the engine owns the socket. Fetch-based transports (Android,
         // plain browser) get cookies from the platform below the engine.
@@ -515,6 +536,11 @@ class ApplicationBootstrap {
     c.register<IPermissionManager>(
       Tokens.PermissionManager,
       () => new PermissionManager(),
+      ServiceLifetime.Singleton,
+    );
+    c.register<PrivacyGate>(
+      Tokens.PrivacyGate,
+      (ctx) => new PrivacyGate(ctx.resolve<IPermissionManager>(Tokens.PermissionManager)),
       ServiceLifetime.Singleton,
     );
     c.register<ITrackerBlocker>(
@@ -598,16 +624,28 @@ class ApplicationBootstrap {
     c.register<IResearchService>(
       Tokens.ResearchService,
       (ctx) => new ResearchService({
-        apiKeyProvider: () => {
+        apiKeyProvider: async () => {
           const envKey = typeof process !== 'undefined'
             ? (process.env as Record<string, string | undefined>).ANTHROPIC_API_KEY
             : undefined;
           if (envKey) return envKey;
           const svc = ctx.resolve<ISettingsService>(Tokens.SettingsService);
-          const stored = svc.getString('anthropicApiKey', '');
+          const stored = await svc.getSecretString('anthropicApiKey', '');
           return stored || null;
         },
       }),
+      ServiceLifetime.Singleton,
+    );
+
+    // 9d. Extensions
+    c.register<Permissions>(
+      Tokens.ExtensionPermissions,
+      () => new Permissions(),
+      ServiceLifetime.Singleton,
+    );
+    c.register<ExtensionLoader>(
+      Tokens.ExtensionLoader,
+      () => new ExtensionLoader(),
       ServiceLifetime.Singleton,
     );
 
@@ -994,6 +1032,7 @@ class ApplicationBootstrap {
     // Wire SettingsService → BrowserWindowPage so nova://settings gets persistence
     const settingsService = this.container.resolve<ISettingsService>(Tokens.SettingsService);
     page.setSettingsService(settingsService);
+    settingsService.setHistoryService(historyServiceInstance);
 
     // Wire ResearchService → BrowserWindowPage so nova://research works
     const researchService = this.container.resolve<IResearchService>(Tokens.ResearchService);
@@ -1001,6 +1040,10 @@ class ApplicationBootstrap {
 
     // The engine's own document fetch (same loader the engine uses): Nova Search indexes existing history and bookmarks with it.
     page.setDocumentLoader(new PageLoader(this.container.resolve<IResourceLoader>(Tokens.ResourceLoader)));
+    // Wire extensions → BrowserWindowPage so nova://extensions works
+    const extensionLoader = this.container.resolve<ExtensionLoader>(Tokens.ExtensionLoader);
+    const extensionPermissions = this.container.resolve<Permissions>(Tokens.ExtensionPermissions);
+    page.setExtensions(extensionLoader, extensionPermissions);
 
     // Initialize BrowserName from settings
     const browserName = this.container.resolve<IBrowserName>(Tokens.BrowserName);

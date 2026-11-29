@@ -149,6 +149,20 @@ class ResourceLoader implements IResourceLoader {
       }
     }
 
+    // Own the abort: FetchHttpClient never reads HttpRequestSpec.timeoutMs, so
+    // without this a blackholed host hangs the load forever.
+    const timeoutMs = options?.timeoutMs ?? 15_000;
+    const externalSignal = options?.signal;
+    const timeoutController = new AbortController();
+    const onExternalAbort = () => timeoutController.abort();
+    let timedOut = false;
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort();
+    }, timeoutMs);
+    if (externalSignal?.aborted) onExternalAbort();
+    else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
     try {
       // A document asks for HTML like a browser does; some servers send an error or a different
       // variant to a bare `*/*` page request.
@@ -156,7 +170,7 @@ class ResourceLoader implements IResourceLoader {
         ? 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
         : '*/*']]);
       if (isPost) headers.set('content-type', options?.contentType ?? 'application/x-www-form-urlencoded');
-      const signal = options?.signal ?? new AbortController().signal;
+      const signal = timeoutController.signal;
 
       // ── CORS pre-request check ──────────────────────────────────────────
       let corsPreflightDone = false;
@@ -225,7 +239,7 @@ class ResourceLoader implements IResourceLoader {
         method: isPost ? 'POST' : 'GET',
         headers: requestHeaders,
         ...(isPost ? { body: options?.body ?? '' } : {}),
-        timeoutMs: options?.timeoutMs ?? 15_000,
+        timeoutMs,
       };
 
       // Follow 3xx redirects here — ResourceLoader talks to IHttpClient directly
@@ -410,7 +424,9 @@ class ResourceLoader implements IResourceLoader {
         error: null,
       };
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
+      const errorMessage = timedOut
+        ? `Request to "${url}" timed out after ${timeoutMs}ms.`
+        : err instanceof Error ? err.message : String(err);
       return {
         url,
         kind: _kind,
@@ -425,6 +441,8 @@ class ResourceLoader implements IResourceLoader {
         error: errorMessage,
       };
     } finally {
+      clearTimeout(timeoutTimer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
       this.releaseSlot();
     }
   }

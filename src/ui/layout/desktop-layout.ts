@@ -190,9 +190,9 @@ class DesktopLayout implements IDesktopLayout {
     // No title bar of our own: the window's frame provides one. On Windows the system's minimize / maximize / close
     // sit over the right end of the tab row (electron/main.cjs, titleBarOverlay). The old in-page bar had macOS-style
     // coloured dots that did nothing, under the real Windows title bar.
-    this._tabBar = this.createChildSection('nova-tabbar', chrome);
+    this._tabBar = this.createChildSection('nova-tabbar tab-strip', chrome);
 
-    this._toolbar = this.createChildSection('nova-navbar', chrome);
+    this._toolbar = this.createChildSection('nova-navbar toolbar', chrome);
 
     if (this.config.showBookmarkBar) {
       this._bookmarkBar = this.createChildSection('nova-bookbar', chrome);
