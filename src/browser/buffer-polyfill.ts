@@ -120,15 +120,22 @@ export class BufferShim extends Uint8Array {
   static from(elements: Iterable<number>): BufferShim;
   static from<T>(elements: Iterable<T>, mapfn?: (v: T, k: number) => number, thisArg?: any): BufferShim;
   static from(value: string, encoding?: string): BufferShim;
-  static from(value: ArrayBuffer | ArrayBufferView, encoding?: string): BufferShim;
-  static from(value: ArrayLike<number> | ArrayLike<unknown> | Iterable<unknown> | ArrayBuffer | ArrayBufferView | string, encodingOrMap?: string | ((v: number, k: number) => number), thisArg?: any): BufferShim {
+  static from(value: ArrayBuffer, byteOffset?: number, length?: number): BufferShim;
+  static from(value: ArrayBufferView, encoding?: string): BufferShim;
+  static from(value: ArrayLike<number> | ArrayLike<unknown> | Iterable<unknown> | ArrayBuffer | ArrayBufferView | string, encodingOrMap?: string | number | ((v: number, k: number) => number), thisArg?: any): BufferShim {
     if (typeof value === 'string') {
       const bytes = stringBytes(value, (encodingOrMap as string) ?? 'utf8');
       if (!bytes) throw new TypeError(`Unknown encoding: ${(encodingOrMap as string) ?? 'utf8'}`);
       return new BufferShim(bytes);
     }
     if (value instanceof ArrayBuffer) {
-      return new BufferShim(new Uint8Array(value));
+      // Node signature: Buffer.from(arrayBuffer[, byteOffset[, length]]) — share
+      // the memory from byteOffset. Ignoring these args wraps the whole buffer,
+      // corrupting any caller that passes a view's .buffer/.byteOffset/.byteLength
+      // (e.g. the image decoder on socket-proxy-delivered bytes).
+      const byteOffset = typeof encodingOrMap === 'number' ? encodingOrMap : 0;
+      const length = typeof thisArg === 'number' ? thisArg : value.byteLength - byteOffset;
+      return new BufferShim(new Uint8Array(value, byteOffset, length));
     }
     if (ArrayBuffer.isView(value)) {
       return new BufferShim(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
