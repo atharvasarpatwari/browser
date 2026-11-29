@@ -15,7 +15,12 @@ interface DomNode {
   _dirtyStyle: boolean;
   _dirtyLayout: boolean;
   _dirtyPaint: boolean;
+  /** Style-dirty for itself only (an inline-style change): its subtree is restyled only if what it passes down changes. */
+  _styleSelf?: boolean;
 }
+
+/** How far an attribute change can restyle: nothing, the element alone, or it, its subtree and later siblings. */
+type StyleScope = 'none' | 'self' | 'subtree';
 
 interface DomElement extends DomNode {
   readonly nodeType: 'element';
@@ -320,6 +325,8 @@ interface IDomTree extends IDisposable {
   processMutations(): void;
   markDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void;
   markStyleDirtyFrom?(el: DomElement): void;
+  /** Set by the page renderer from its stylesheet; unset, every attribute change marks the subtree. */
+  styleScope?: ((el: DomElement, name: string, oldValue: string | null, value: string | null) => StyleScope) | null;
   markSubtreeDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void;
   clearDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void;
   clearSubtreeDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void;
@@ -560,7 +567,7 @@ class DomTree implements IDomTree {
     if (name === 'id') {
       this.idIndex.set(value, element);
     }
-    if (oldValue !== value) this.markStyleDirtyFrom(element);
+    if (oldValue !== value) this.invalidateAttribute(element, name, oldValue, value);
     this.record({ type: 'attributeChanged', targetDomId: element.domId, data: { name, value } }, { type: 'attributes', target: element, attributeName: name, oldValue });
   }
 
@@ -569,6 +576,19 @@ class DomTree implements IDomTree {
    * (`.open .menu`) and its later siblings (`+`, `~`). Nothing marked them: after the first frame,
    * `el.style.x = …`, classList toggles and theme switches never changed what was drawn.
    */
+  styleScope: ((el: DomElement, name: string, oldValue: string | null, value: string | null) => StyleScope) | null = null;
+
+  /**
+   * Marks what an attribute change can restyle, as far as `styleScope` says. On CNN a consent class on <html> and
+   * OneTrust's six inline-style edits on <body> each marked the whole page (3,300 elements), though no rule names
+   * those classes and inline styles reach the subtree only through inheritance.
+   */
+  private invalidateAttribute(el: DomElement, name: string, oldValue: string | null, value: string | null): void {
+    const scope = this.styleScope?.(el, name, oldValue, value) ?? 'subtree';
+    if (scope === 'subtree') this.markStyleDirtyFrom(el);
+    else if (scope === 'self' && !el._dirtyStyle) { el._dirtyStyle = true; el._styleSelf = true; }
+  }
+
   /** Restyle `el`, its subtree and later siblings (descendant, `+` and `~` selectors may change). */
   markStyleDirtyFrom(el: DomElement): void {
     const mark = (n: DomNode): void => {
@@ -576,6 +596,7 @@ class DomTree implements IDomTree {
       while (stack.length > 0) {
         const x = stack.pop()!;
         x._dirtyStyle = true;
+        x._styleSelf = false;
         for (const c of x.children) stack.push(c);
       }
     };
@@ -594,7 +615,7 @@ class DomTree implements IDomTree {
     if (name === 'id' && oldValue !== undefined) {
       this.idIndex.delete(oldValue);
     }
-    if (oldValue !== undefined) this.markStyleDirtyFrom(element);
+    if (oldValue !== undefined) this.invalidateAttribute(element, name, oldValue, null);
     this.record({ type: 'attributeChanged', targetDomId: element.domId, data: { name, value: null } }, { type: 'attributes', target: element, attributeName: name, oldValue: oldValue ?? null });
   }
 
@@ -644,6 +665,7 @@ class DomTree implements IDomTree {
 
   markDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void {
     if (kind === 'style') {
+      node._styleSelf = false; // a full restyle of it now
       if (node._dirtyStyle) return;
       node._dirtyStyle = true;
       node._dirtyLayout = true;
@@ -683,6 +705,7 @@ class DomTree implements IDomTree {
       const n = stack.pop()!;
       if (kind === 'style') {
         n._dirtyStyle = true;
+        n._styleSelf = false;
         n._dirtyLayout = true;
         n._dirtyPaint = true;
       } else if (kind === 'layout') {
@@ -697,7 +720,7 @@ class DomTree implements IDomTree {
   }
 
   clearDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void {
-    if (kind === 'style') node._dirtyStyle = false;
+    if (kind === 'style') { node._dirtyStyle = false; node._styleSelf = false; }
     else if (kind === 'layout') node._dirtyLayout = false;
     else node._dirtyPaint = false;
   }
@@ -706,7 +729,7 @@ class DomTree implements IDomTree {
     const stack: DomNode[] = [node];
     while (stack.length > 0) {
       const n = stack.pop()!;
-      if (kind === 'style') n._dirtyStyle = false;
+      if (kind === 'style') { n._dirtyStyle = false; n._styleSelf = false; }
       else if (kind === 'layout') n._dirtyLayout = false;
       else n._dirtyPaint = false;
       // ::before/::after boxes too: one left layout-dirty was re-laid on its own on the next frame,
@@ -885,4 +908,4 @@ class DomTree implements IDomTree {
 }
 
 export { DomTree, boxChildren };
-export type { IDomTree, DomDocument, DomNode, DomElement, DomTextNode, DomMutation, DomMutationType, DomChange, LayoutBox, UsedStyle, TextRun };
+export type { IDomTree, StyleScope, DomDocument, DomNode, DomElement, DomTextNode, DomMutation, DomMutationType, DomChange, LayoutBox, UsedStyle, TextRun };

@@ -39,7 +39,7 @@ describe('frame loop during a load', () => {
 
   it('one incremental restyle shares one selector tree across its dirty elements', async () => {
     const { domTree, r } = makeRenderer(async () => '');
-    await r.render(page('https://a.test/', '<html><body><ul>' + Array.from({ length: 50 }, (_, i) => `<li id="i${i}">${i}</li>`).join('') + '</ul></body></html>'), new AbortController().signal);
+    await r.render(page('https://a.test/', '<html><head><style>.on { color: rgb(1, 2, 3) }</style></head><body><ul>' + Array.from({ length: 50 }, (_, i) => `<li id="i${i}">${i}</li>`).join('') + '</ul></body></html>'), new AbortController().signal);
     const built = vi.spyOn(r as never as { buildSingleStyleable: (el: unknown, nodes?: unknown) => { parent: unknown } }, 'buildSingleStyleable');
     for (const id of ['i3', 'i30']) domTree.setAttribute(domTree.getElementById(id)!, 'class', 'on');
     (r as never as { recalcStylesIncremental: () => void }).recalcStylesIncremental();

@@ -29,7 +29,8 @@
 
 import type { IDisposable } from '../../app/dependency-container';
 import type { IResourceLoader } from '../networking/resource-loader';
-import type { IDomTree, DomNode, DomElement, DomDocument, DomTextNode, UsedStyle } from '../rendering/dom-tree';
+import type { IDomTree, DomNode, DomElement, DomDocument, DomTextNode, UsedStyle, StyleScope } from '../rendering/dom-tree';
+import { isInheritedProperty } from '../rendering/css5/property-definitions';
 import type { ICssParser, CssRule } from '../rendering/css-parser';
 import type { ILayoutEngine } from '../rendering/layout-engine';
 import type { IPaintEngine } from '../rendering/paint-engine';
@@ -77,6 +78,60 @@ import { ModuleLoader } from '../js/modules';
  */
 const errorAt = (e: { line?: number; column?: number }, url?: string): string =>
   e.line != null ? ` (at ${url ?? 'inline'}:${e.line}:${e.column ?? 0})` : ` (in ${url ?? 'an inline script'})`;
+/** What an element needs to match a compound selector, as far as attribute invalidation checks (pseudo-classes ignored). */
+interface CompoundNeeds { tag: string | null; id: string | null; classes: string[]; attributes: string[] }
+
+/**
+ * The compound selectors of a selector list, as text. Parenthesized arguments stay inside their compound
+ * (`body:not([class^="x"])` is one), so its own tests are the ones outside them.
+ */
+function compoundsOf(selector: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let bracket = 0;
+  let paren = 0;
+  let quote = '';
+  for (const ch of selector) {
+    if (quote) { cur += ch; if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket--;
+    else if (ch === '(') paren++;
+    else if (ch === ')') paren--;
+    else if (bracket === 0 && paren === 0 && /[\s>+~,]/.test(ch)) { if (cur) out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** The tag, id, classes and attribute names a compound requires (outside its parenthesized arguments). */
+function compoundNeeds(compound: string): CompoundNeeds {
+  let own = '';
+  let paren = 0;
+  for (const ch of compound) {
+    if (ch === '(') paren++;
+    else if (ch === ')') paren--;
+    else if (paren === 0) own += ch;
+  }
+  const attributes = [...own.matchAll(/\[\s*([\w-]+)/g)].map((m) => m[1]!.toLowerCase());
+  const plain = own.replace(/\[[^\]]*\]/g, '');
+  const tag = /^[a-zA-Z][\w-]*/.exec(plain)?.[0].toLowerCase() ?? null;
+  return {
+    tag,
+    id: /#((?:[\w-]|\\.)+)/.exec(plain)?.[1]!.replace(/\\(.)/g, '$1') ?? null,
+    classes: [...plain.matchAll(/\.((?:[\w-]|\\.)+)/g)].map((m) => m[1]!.replace(/\\(.)/g, '$1')),
+    attributes,
+  };
+}
+
+/** Whether an inherited property or a custom property differs between two computed styles. */
+function passesDownChange(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  for (const [k, v] of b) if (a.get(k) !== v && (k.startsWith('--') || isInheritedProperty(k))) return true;
+  for (const k of a.keys()) if (!b.has(k) && (k.startsWith('--') || isInheritedProperty(k))) return true;
+  return false;
+}
+
 /** `<script type="importmap">` imports of a page (later maps add to earlier ones). */
 function readImportMap(scripts: readonly DomElement[]): Record<string, string> | undefined {
   let importMap: Record<string, string> | undefined;
@@ -210,6 +265,55 @@ class PageRenderer implements IPageRenderer, IDisposable {
 
   constructor(deps: PageRendererDependencies) {
     this.deps = deps;
+    deps.domTree.styleScope = (el, name, oldValue, value) => this.attributeStyleScope(el, name, oldValue, value);
+  }
+
+  /**
+   * From the current rules' selectors: every class name they mention, and the compounds with a `[class…]` or
+   * `[style…]` test, by attribute (rebuilt when the rule list changes).
+   */
+  private selectorNames: { rules: readonly CssRule[]; classes: Set<string>; byAttribute: Map<string, CompoundNeeds[]> } | null = null;
+
+  /**
+   * How far a class or inline-style change on `el` can restyle (DomTree.invalidateAttribute):
+   * - a class change, only if a selector names an added or removed class, or tests `[class…]` in a compound `el` can match;
+   * - an inline style, its element (its subtree only through what it passes down, recalcStylesIncremental), unless
+   *   a compound `el` can match tests `[style…]`.
+   * Anything else: the subtree and later siblings, as before.
+   */
+  private attributeStyleScope(el: DomElement, name: string, oldValue: string | null, value: string | null): StyleScope {
+    if (name !== 'class' && name !== 'style') return 'subtree';
+    const rules = this._lastRules;
+    if (this.selectorNames?.rules !== rules) {
+      const classes = new Set<string>();
+      const byAttribute = new Map<string, CompoundNeeds[]>([['class', []], ['style', []]]);
+      for (const rule of rules) {
+        const sel = rule.selector;
+        if (sel.includes('.')) for (const m of sel.matchAll(/\.((?:[\w-]|\\[^0-9a-fA-F\s])+)/g)) classes.add(m[1]!.replace(/\\(.)/g, '$1'));
+        // ponytail: a hex-escaped selector (`.\31 0`) isn't decoded, so it makes every class change count.
+        if (/\\[0-9a-fA-F]/.test(sel)) byAttribute.get('class')!.push({ tag: null, id: null, classes: [], attributes: [] });
+        if (!sel.includes('[')) continue;
+        for (const compound of compoundsOf(sel)) {
+          for (const attr of ['class', 'style']) if (new RegExp(`\\[\\s*${attr}\\b`, 'i').test(compound)) byAttribute.get(attr)!.push(compoundNeeds(compound));
+        }
+      }
+      this.selectorNames = { rules, classes, byAttribute };
+    }
+    const names = this.selectorNames;
+    const before = name === 'class' ? (oldValue ?? '').split(/\s+/).filter(Boolean) : [];
+    const after = name === 'class' ? (value ?? '').split(/\s+/).filter(Boolean) : [];
+    const elClasses = new Set(name === 'class' ? [...before, ...after] : (el.attributes.get('class') ?? '').split(/\s+/));
+    const tag = el.tagName.toLowerCase();
+    for (const c of names.byAttribute.get(name)!) {
+      if ((!c.tag || c.tag === tag) && (!c.id || c.id === el.attributes.get('id')) && c.classes.every((k) => elClasses.has(k))
+        && c.attributes.every((a) => a === name || el.attributes.has(a))) return 'subtree';
+    }
+    if (name === 'style') return 'self';
+    const beforeSet = new Set(before);
+    const afterSet = new Set(after);
+    for (const c of before) if (!afterSet.has(c) && names.classes.has(c)) return 'subtree';
+    for (const c of after) if (!beforeSet.has(c) && names.classes.has(c)) return 'subtree';
+    return 'none';
   }
 
   /**
@@ -661,7 +765,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
 
     // One wrapper tree for the pass, shared by every dirty element (the DOM doesn't change while styles are computed).
     const styleables = new WeakMap<DomElement, StyleableElement>();
-    for (const el of dirtyNodes) {
+    for (let i = 0; i < dirtyNodes.length; i++) {
+      const el = dirtyNodes[i]!;
       const parentComputed = el.parent?.nodeType === 'element'
         ? (el.parent as DomElement).computedStyle as Map<string, string> | undefined
         : undefined;
@@ -682,6 +787,15 @@ class PageRenderer implements IPageRenderer, IDisposable {
       if (!previous || !sameStyle(previous, computed)) {
         domTree.markDirty(el, 'layout'); // and its ancestors, so incremental layout reaches it
         el._dirtyPaint = true;
+        // Restyled for itself only (an inline style): its children follow when an inherited value changed.
+        if (el._styleSelf && previous && passesDownChange(previous, computed)) {
+          for (const c of el.children) {
+            if (c.nodeType !== 'element' || c._dirtyStyle) continue;
+            c._dirtyStyle = true;
+            c._styleSelf = true;
+            dirtyNodes.push(c as DomElement);
+          }
+        }
       }
       domTree.setComputedStyle(el, computed);
 
@@ -781,6 +895,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
     for (const el of this.collectDirtyNodes(doc)) {
       const parent = el.parent;
       if (parent && parent.nodeType === 'element' && (parent as DomElement)._dirtyStyle) continue; // its subtree is marked already
+      if (el._styleSelf) continue; // an inline-style change: restyled alone (recalcStylesIncremental passes changes down)
       domTree.markStyleDirtyFrom?.(el);
     }
     // The cheaper pass, by measured cost: a full pass took ~0.4 s on a 4,004-element page (incremental is cheaper

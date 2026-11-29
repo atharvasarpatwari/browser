@@ -2066,6 +2066,7 @@ class LayoutEngine implements ILayoutEngine {
       // Temporarily override width if stretch
       const effJustify = item.justifySelf === 'auto' ? justifyContent : item.justifySelf;
       const origStyle = item.element.computedStyle;
+      const saved = origStyle ? ([['width', origStyle.get('width')], ['height', origStyle.get('height')]] as const) : null;
       if (effJustify === 'stretch' && !item.hasExplicitWidth && origStyle) {
         const stretchWidth = item.areaWidth - item.marginLeft - item.marginRight
           - item.borderLeft - item.borderRight
@@ -2091,6 +2092,9 @@ class LayoutEngine implements ILayoutEngine {
         fontSize,
         domTree,
       );
+      // The stretch sizes were left in the computed style, so the next layout took them as the item's own
+      // `width`/`height`: no longer stretched, and fixed at the old size once content or the viewport changed.
+      if (origStyle && saved) for (const [k, v] of saved) { if (v === undefined) origStyle.delete(k); else origStyle.set(k, v); }
     }
 
     // ── Reposition: overwrite each item's layoutBox with final position ─
@@ -2630,9 +2634,14 @@ class LayoutEngine implements ILayoutEngine {
       paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0,
       borderTop: 0, borderRight: 0, borderBottom: 0, borderLeft: 0,
     });
+    // A grid measures as a grid (its tracks). As blocks, `inline-grid; grid-template-columns: 50px 50px` with empty
+    // items measured 0, and only the stretch sizes a previous layout left in the items' styles hid that.
+    const display = el.computedStyle?.get('display') ?? '';
+    const grid = !flex && (display === 'grid' || display === 'inline-grid');
     const width = this.measureLayout(el, () => flex
       ? this.layoutFlexContainer(el, 0, 0, availableWidth, fontSize, domTree)
-      : this.layoutBlockChildren(el, 0, 0, availableWidth, fontSize, domTree));
+      : grid ? this.layoutGridContainer(el, 0, 0, availableWidth, fontSize, domTree)
+        : this.layoutBlockChildren(el, 0, 0, availableWidth, fontSize, domTree));
     if (prevBox) this.layoutBoxes.set(el.domId, prevBox);
     else this.layoutBoxes.delete(el.domId);
     return uncapped ? width : Math.min(availableWidth, width); // min-content overflows its 1 px
@@ -2701,8 +2710,11 @@ class LayoutEngine implements ILayoutEngine {
       const width = style?.get('width');
       // A replaced box (an svg icon, an img) is its own width, never the line's: blockified in a flex container
       // an svg counted as an empty auto-width block, so an inline-flex button around one was as wide as its padding.
+      // A grid item fills its track, not the line: its box is its extent (`inline-grid` with two 50px columns of
+      // empty items measured 0 once the items' stretch sizes no longer stayed in their styles).
+      const parentDisplay = node !== el && node.parent?.nodeType === 'element' ? (node.parent as DomElement).computedStyle?.get('display') : undefined;
       const fills = (width === undefined || width === 'auto') && FILLS_LINE.has(style?.get('display') ?? 'inline')
-        && !REPLACED_TAGS.has(node.tagName.toLowerCase());
+        && !REPLACED_TAGS.has(node.tagName.toLowerCase()) && parentDisplay !== 'grid' && parentDisplay !== 'inline-grid';
       // Its right margin is part of the content's extent (an auto margin isn't: it takes free space).
       // Left out, MDN's breadcrumb chevron (`margin-inline: .25rem`) measured 4px short, the list
       // shrank its first item and "Web" broke between letters.
