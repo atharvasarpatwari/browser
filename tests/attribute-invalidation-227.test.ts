@@ -63,6 +63,31 @@ describe('attribute invalidation', () => {
     r.dispose();
   });
 
+  it('[class…] value tests and :not() arguments are checked against the old and new class; hex escapes are decoded', async () => {
+    const { domTree, r, recalc } = await render(
+      '[class*="dark"] p { color: rgb(1, 1, 1) } *:not([class^="home"]) > #w { font-weight: 700 } .\\31 0 p { font-style: italic }',
+      '<div id="w"><p id="p">a</p></div>');
+    const html = domTree.getDocument()!.htmlElement!;
+    domTree.setAttribute(html, 'class', 'userconsent-us');
+    expect(dirtyCount(domTree)).toBe(0); // no test changes result: nothing to restyle
+    domTree.setAttribute(html, 'class', 'userconsent-us darkmode');
+    recalc();
+    expect(byId(domTree, 'p').computedStyle?.get('color')).toBe('rgb(1, 1, 1)');
+    domTree.setAttribute(byId(domTree, 'body'), 'class', 'homepage');
+    recalc();
+    expect(byId(domTree, 'w').computedStyle?.get('font-weight')).not.toBe('700');
+    domTree.setAttribute(html, 'class', '10');
+    recalc();
+    expect(byId(domTree, 'p').computedStyle?.get('font-style')).toBe('italic');
+    r.dispose();
+  });
+
+  it("an empty flex item's zero main size doesn't stay in its computed style", async () => {
+    const { domTree, r } = await render('', '<div style="display:flex;width:300px"><span id="i"></span><span>x</span></div>');
+    expect(byId(domTree, 'i').computedStyle?.get('width') ?? 'auto').toBe('auto');
+    r.dispose();
+  });
+
   it("grid stretch sizes don't stay in an item's computed style", async () => {
     const { domTree, r } = await render('', '<div style="display:grid;grid-template-columns:100px 100px;width:200px"><div id="a"></div><div id="b"></div></div>');
     const a = byId(domTree, 'a').computedStyle;

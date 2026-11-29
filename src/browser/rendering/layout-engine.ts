@@ -1786,7 +1786,9 @@ class LayoutEngine implements ILayoutEngine {
         fontSize,
         domTree,
       );
-      if (origStyle && item.mainSize > 0) {
+      // Restored on the same condition it was set: a zero main size was set (above) but never restored, so every
+      // empty flex item (icons, collapsed ad slots) kept `width: 0px` as if authored and stayed 0 wide once filled.
+      if (origStyle && item.mainSize >= 0) {
         if (authored === undefined) origStyle.delete(mainSizeProp); else origStyle.set(mainSizeProp, authored);
       }
     }

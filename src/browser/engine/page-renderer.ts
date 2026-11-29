@@ -79,7 +79,40 @@ import { ModuleLoader } from '../js/modules';
 const errorAt = (e: { line?: number; column?: number }, url?: string): string =>
   e.line != null ? ` (at ${url ?? 'inline'}:${e.line}:${e.column ?? 0})` : ` (in ${url ?? 'an inline script'})`;
 /** What an element needs to match a compound selector, as far as attribute invalidation checks (pseudo-classes ignored). */
-interface CompoundNeeds { tag: string | null; id: string | null; classes: string[]; attributes: string[] }
+interface CompoundNeeds {
+  tag: string | null;
+  id: string | null;
+  classes: string[];
+  attributes: string[];
+  /** Its own attribute tests (`[class*="ad-" i]`), checked against an attribute's old and new values. */
+  tests: { attr: string; op: string; value: string; ci: boolean }[];
+}
+
+/** A CSS identifier with its escapes decoded: `\31 0` → `10`, `\:` → `:`. */
+function cssUnescape(s: string): string {
+  return s.replace(/\\([0-9a-fA-F]{1,6})[ \t\n]?|\\(.)/g, (_, hex: string | undefined, ch: string | undefined) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : ch!));
+}
+/** One escaped-or-plain identifier character run, for the class and id patterns below. */
+const IDENT = String.raw`(?:[\w-]|\\[0-9a-fA-F]{1,6}[ \t\n]?|\\[^0-9a-fA-F\s])+`;
+const CLASS_RE = new RegExp(String.raw`\.(${IDENT})`, 'g');
+const ID_RE = new RegExp(String.raw`#(${IDENT})`);
+
+/** Whether an attribute value (null: absent) passes one attribute selector test. */
+function attributeTestPasses(test: { op: string; value: string; ci: boolean }, raw: string | null): boolean {
+  if (raw === null) return false;
+  if (!test.op) return true;
+  const v = test.ci ? raw.toLowerCase() : raw;
+  const t = test.ci ? test.value.toLowerCase() : test.value;
+  switch (test.op) {
+    case '=': return v === t;
+    case '~=': return v.split(/\s+/).includes(t);
+    case '|=': return v === t || v.startsWith(t + '-');
+    case '^=': return t !== '' && v.startsWith(t);
+    case '$=': return t !== '' && v.endsWith(t);
+    case '*=': return t !== '' && v.includes(t);
+    default: return true;
+  }
+}
 
 /**
  * The compound selectors of a selector list, as text. Parenthesized arguments stay inside their compound
@@ -115,13 +148,20 @@ function compoundNeeds(compound: string): CompoundNeeds {
     else if (paren === 0) own += ch;
   }
   const attributes = [...own.matchAll(/\[\s*([\w-]+)/g)].map((m) => m[1]!.toLowerCase());
+  // Tests anywhere in the compound: inside `:not()`/`:is()`/`:where()` they test this element too. ponytail: a test
+  // inside `:has()` is of a descendant, whose change would restyle this compound's element (an ancestor), which no
+  // attribute change marks, as before.
+  const tests = [...compound.matchAll(/\[\s*([\w-]+)\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*([iIsS])?)?\s*\]/g)]
+    .map((m) => ({ attr: m[1]!.toLowerCase(), op: m[2] ?? '', value: m[3] ?? m[4] ?? m[5] ?? '', ci: (m[6] ?? '').toLowerCase() === 'i' }));
   const plain = own.replace(/\[[^\]]*\]/g, '');
   const tag = /^[a-zA-Z][\w-]*/.exec(plain)?.[0].toLowerCase() ?? null;
+  const id = ID_RE.exec(plain)?.[1];
   return {
     tag,
-    id: /#((?:[\w-]|\\.)+)/.exec(plain)?.[1]!.replace(/\\(.)/g, '$1') ?? null,
-    classes: [...plain.matchAll(/\.((?:[\w-]|\\.)+)/g)].map((m) => m[1]!.replace(/\\(.)/g, '$1')),
+    id: id ? cssUnescape(id) : null,
+    classes: [...plain.matchAll(CLASS_RE)].map((m) => cssUnescape(m[1]!)),
     attributes,
+    tests,
   };
 }
 
@@ -289,9 +329,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       const byAttribute = new Map<string, CompoundNeeds[]>([['class', []], ['style', []]]);
       for (const rule of rules) {
         const sel = rule.selector;
-        if (sel.includes('.')) for (const m of sel.matchAll(/\.((?:[\w-]|\\[^0-9a-fA-F\s])+)/g)) classes.add(m[1]!.replace(/\\(.)/g, '$1'));
-        // ponytail: a hex-escaped selector (`.\31 0`) isn't decoded, so it makes every class change count.
-        if (/\\[0-9a-fA-F]/.test(sel)) byAttribute.get('class')!.push({ tag: null, id: null, classes: [], attributes: [] });
+        if (sel.includes('.')) for (const m of sel.matchAll(CLASS_RE)) classes.add(cssUnescape(m[1]!));
         if (!sel.includes('[')) continue;
         for (const compound of compoundsOf(sel)) {
           for (const attr of ['class', 'style']) if (new RegExp(`\\[\\s*${attr}\\b`, 'i').test(compound)) byAttribute.get(attr)!.push(compoundNeeds(compound));
@@ -305,6 +343,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
     const elClasses = new Set(name === 'class' ? [...before, ...after] : (el.attributes.get('class') ?? '').split(/\s+/));
     const tag = el.tagName.toLowerCase();
     for (const c of names.byAttribute.get(name)!) {
+      // Its own tests of this attribute pass or fail alike for the old and new values: this change can't affect it
+      // (CNN's `[class*="…"]` tests against the consent classes added to <html>).
+      const own = c.tests.filter((t) => t.attr === name);
+      if (own.length > 0 && own.every((t) => attributeTestPasses(t, oldValue) === attributeTestPasses(t, value))) continue;
       if ((!c.tag || c.tag === tag) && (!c.id || c.id === el.attributes.get('id')) && c.classes.every((k) => elClasses.has(k))
         && c.attributes.every((a) => a === name || el.attributes.has(a))) return 'subtree';
     }
