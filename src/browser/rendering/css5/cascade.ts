@@ -71,6 +71,15 @@ const INHERITABLE = new Set(getInheritedProperties());
 // MEDIA QUERY EVALUATION
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * A media-feature length in px. `em`/`rem` in a media query are the initial font size, 16px (Media Queries 4 §1.3);
+ * parseInt read `(max-width:40em)` as 40px, so a phone never matched it (adblock.turtlecute.org's mobile rules).
+ */
+function mediaLength(value: string): number {
+  const n = parseFloat(value);
+  return /r?em\s*$/i.test(value) ? n * 16 : n;
+}
+
 function evaluateMediaFeature(
   feature: CssMediaFeature,
   viewport: Viewport,
@@ -91,7 +100,7 @@ function evaluateMediaFeature(
 
   // Width/height features
   if (name === 'width' || name === 'min-width' || name === 'max-width') {
-    const value = parseInt(feature.value, 10);
+    const value = mediaLength(feature.value);
     if (Number.isNaN(value)) return true;
     // Range syntax: (width >= 800px) or (400px <= width <= 800px)
     if (feature.operator) {
@@ -107,7 +116,7 @@ function evaluateMediaFeature(
         }
       };
       const lowerOk = feature.lowerOperator && feature.lowerValue !== undefined
-        ? applyRange(viewport.width, parseInt(feature.lowerValue, 10), flipOp(feature.lowerOperator))
+        ? applyRange(viewport.width, mediaLength(feature.lowerValue), flipOp(feature.lowerOperator))
         : true;
       const upperOk = applyRange(viewport.width, value, feature.operator);
       return lowerOk && upperOk;
@@ -117,7 +126,7 @@ function evaluateMediaFeature(
     return viewport.width === value;
   }
   if (name === 'height' || name === 'min-height' || name === 'max-height') {
-    const value = parseInt(feature.value, 10);
+    const value = mediaLength(feature.value);
     if (Number.isNaN(value)) return true;
     // Range syntax
     if (feature.operator) {
@@ -131,7 +140,7 @@ function evaluateMediaFeature(
         }
       };
       const lowerOk = feature.lowerOperator && feature.lowerValue !== undefined
-        ? applyRange(viewport.height, parseInt(feature.lowerValue, 10), flipOp(feature.lowerOperator))
+        ? applyRange(viewport.height, mediaLength(feature.lowerValue), flipOp(feature.lowerOperator))
         : true;
       const upperOk = applyRange(viewport.height, value, feature.operator);
       return lowerOk && upperOk;
@@ -451,7 +460,7 @@ function evaluateContainerQuery(query: string, viewport: Viewport): boolean {
   const op = featureMatch[3]!.trim();
   const rawValue = featureMatch[4]!;
 
-  const value = parseFloat(rawValue);
+  const value = mediaLength(rawValue);
   if (isNaN(value)) return true;
 
   const dim = (feature === 'width' || feature === 'inline-size') ? viewport.width : viewport.height;
