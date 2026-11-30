@@ -67,4 +67,4 @@ npx playwright test --config=playwright-electron.config.cjs (fresh vite build)
 
 ## Next
 - A Pad run of CNN/GitHub/BBC with this and the previous round (not connected this session).
-- Re-run the three clipboard E2E tests once the clipboard works again.
+- ~~Re-run the three clipboard E2E tests once the clipboard works again.~~ Done 2026-11-30: clipboard working again; fresh `npx vite build`, then `npx playwright test --config=playwright-electron.config.cjs -g "<the 3 titles>"` → 3 passed (40.5s).
