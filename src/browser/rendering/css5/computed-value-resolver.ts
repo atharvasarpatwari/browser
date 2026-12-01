@@ -19,6 +19,49 @@
  */
 
 import { hasMathFunctions, resolveMathFunctions, type MathResolutionContext } from './math-functions.js';
+import { getPreferredColorScheme } from '../color-scheme';
+import { parseColor } from '../rasterizer';
+
+/**
+ * Replaces each color-mix() with its rgba() result. ponytail: mixed in sRGB whatever the
+ * interpolation space (oklab/oklch mixes come out slightly different from browsers).
+ */
+function resolveColorMix(value: string): string {
+  let out = value;
+  for (let guard = 0; guard < 8; guard++) {
+    const at = out.toLowerCase().indexOf('color-mix(');
+    if (at < 0) break;
+    let depth = 0, end = -1;
+    for (let i = at + 'color-mix'.length; i < out.length; i++) {
+      if (out[i] === '(') depth++;
+      else if (out[i] === ')' && --depth === 0) { end = i; break; }
+    }
+    if (end < 0) break;
+    const args: string[] = [];
+    let d = 0, cur = '';
+    for (const ch of out.slice(at + 'color-mix('.length, end)) {
+      if (ch === '(') d++;
+      else if (ch === ')') d--;
+      if (ch === ',' && d === 0) { args.push(cur.trim()); cur = ''; } else cur += ch;
+    }
+    args.push(cur.trim());
+    const parts = args.slice(1).map((a) => {
+      const m = /^(.*?)\s+(-?[\d.]+)%$/.exec(a) ?? /^(-?[\d.]+)%\s+(.*)$/.exec(a);
+      if (!m) return { color: a, pct: null as number | null };
+      return /%$/.test(a) ? { color: m[1]!, pct: parseFloat(m[2]!) } : { color: m[2]!, pct: parseFloat(m[1]!) };
+    });
+    if (parts.length !== 2) break;
+    let p1 = parts[0]!.pct, p2 = parts[1]!.pct;
+    if (p1 === null && p2 === null) { p1 = 50; p2 = 50; } else if (p1 === null) p1 = 100 - p2!; else if (p2 === null) p2 = 100 - p1;
+    const total = p1 + p2! || 100;
+    const w1 = p1 / total, w2 = p2! / total;
+    const a = parseColor(parts[0]!.color), b = parseColor(parts[1]!.color);
+    const mix = (x: number, y: number): number => Math.round(x * w1 + y * w2);
+    const alpha = Math.round((a.a * w1 + b.a * w2) * 1000) / 1000 * Math.min(1, total / 100);
+    out = `${out.slice(0, at)}rgba(${mix(a.r, b.r)}, ${mix(a.g, b.g)}, ${mix(a.b, b.b)}, ${alpha})${out.slice(end + 1)}`;
+  }
+  return out;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // NAMED COLOR TABLE (CSS Color Level 4 — 148 named colors)
@@ -224,6 +267,15 @@ export function resolveFontSizeKeyword(value: string, parentFontSize: number): s
   if (v === 'smaller') return `${Math.round(parentFontSize * 0.8)}px`;
   if (v === 'larger') return `${Math.round(parentFontSize * 1.2)}px`;
 
+  // Percentages and em are relative to the parent's font size; the computed value is px.
+  // Left as "100%", layout read it as parseFloat → a 100px font (iana.org's giant text).
+  const rel = /^(-?\d*\.?\d+)(%|em)$/.exec(v);
+  if (rel) {
+    const n = parseFloat(rel[1]!);
+    const px = rel[2] === '%' ? (n / 100) * parentFontSize : n * parentFontSize;
+    return `${Math.round(px * 100) / 100}px`;
+  }
+
   return null;
 }
 
@@ -310,6 +362,10 @@ export interface ResolutionContext {
   readonly viewportWidth?: number;
   /** Viewport height in px (default: 1080). */
   readonly viewportHeight?: number;
+  /** The root element's font-size in px, for rem (default: 16). */
+  readonly rootFontSize?: number;
+  /** The element's own computed font-size in px: `em` in every property but font-size itself. */
+  readonly fontSize?: number;
 }
 
 const DEFAULT_CTX: ResolutionContext = { parentFontSize: 16, parentFontWeight: 400 };
@@ -354,8 +410,10 @@ export function resolveComputedValue(
   // Resolve math functions (calc, min, max, clamp) if present
   if (hasMathFunctions(v)) {
     const mathCtx: MathResolutionContext = {
-      fontSize: ctx.parentFontSize,
-      rootFontSize: ctx.parentFontSize,
+      // em is the element's own font size, except in font-size itself (the parent's). It was always
+      // the parent's, so `font-size: 10px; width: calc(2em + 5px)` was 37px wide instead of 25px.
+      fontSize: prop === 'font-size' ? ctx.parentFontSize : (ctx.fontSize ?? ctx.parentFontSize),
+      rootFontSize: ctx.rootFontSize ?? 16, // rem is the root's size, not the parent's
       viewportWidth: ctx.viewportWidth,
       viewportHeight: ctx.viewportHeight,
     };
@@ -365,11 +423,24 @@ export function resolveComputedValue(
     }
   }
 
+  // color-mix(in <space>, a [p], b [p]) (CSS Color 5) as an rgba(): it painted black.
+  if (/color-mix\(/i.test(v)) v = resolveColorMix(v);
+
+  // light-dark(a, b) (CSS Color 5): the dark value when the user prefers dark.
+  if (v.includes('light-dark(')) v = resolveLightDark(v, getPreferredColorScheme() === 'dark');
+
   // ── Special values ──────────────────────────────────────────────────
   if (v === '' || v === 'initial') return v;
   if (v === 'auto' || v === 'normal' || v === 'none') return v;
   if (v === 'inherit') return v;
-  if (v === 'currentcolor') {
+  // currentColor is case-insensitive and can sit inside a value (box-shadow, gradients, the border
+  // shorthand). Only the lower-case whole value was resolved, so the usual camel-case
+  // `border: 1px solid currentColor` painted black.
+  if (prop !== 'color' && /\bcurrentcolor\b/i.test(v)) {
+    if (v.toLowerCase() === 'currentcolor') return ctx.currentColor ?? 'canvastext';
+    if (ctx.currentColor) v = v.replace(/\bcurrentcolor\b/gi, ctx.currentColor);
+  }
+  if (v.toLowerCase() === 'currentcolor') {
     // Resolve currentcolor to the element's computed color value.
     return ctx.currentColor ?? 'canvastext';
   }
@@ -386,6 +457,21 @@ export function resolveComputedValue(
   if (prop === 'font-size') {
     const resolved = resolveFontSizeKeyword(v, ctx.parentFontSize);
     if (resolved) return resolved;
+    // The computed font-size is px (children's em and % resolve against it). rem and the other
+    // units were left as written, so a child's `0.75em` of a `1rem` parent read parseFloat("1rem")
+    // = 1 and became 0.75px: Wikipedia's citation markers ([1]) were invisible dots.
+    const m = /^(-?\d*\.?\d+)(rem|ex|ch|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax)$/i.exec(v);
+    if (m) {
+      const n = parseFloat(m[1]!);
+      const unit = m[2]!.toLowerCase();
+      const vw = ctx.viewportWidth ?? 0, vh = ctx.viewportHeight ?? 0;
+      const per: Record<string, number> = {
+        rem: ctx.rootFontSize ?? 16, ex: ctx.parentFontSize / 2, ch: ctx.parentFontSize / 2,
+        pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6,
+        vw: vw / 100, vh: vh / 100, vmin: Math.min(vw, vh) / 100, vmax: Math.max(vw, vh) / 100,
+      };
+      return `${Math.round(n * per[unit]! * 100) / 100}px`;
+    }
   }
 
   // ── Font-weight ─────────────────────────────────────────────────────
@@ -425,10 +511,9 @@ export function resolveComputedValue(
   // ── Line-height: number multiplier vs keyword ───────────────────────
   if (prop === 'line-height') {
     if (v === 'normal') return 'normal';
-    const n = parseFloat(v);
-    if (!isNaN(n) && !v.endsWith('px') && !v.endsWith('em') && !v.endsWith('rem') && !v.endsWith('%')) {
-      return String(n);
-    }
+    // Only a bare number is a multiplier. Any other unit was stripped too (`12pt` → `12`), so Hacker
+    // News' `line-height: 12pt` header became 12 × the font size, a 120px-tall bar.
+    if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(v.trim())) return String(parseFloat(v));
   }
 
   // ── Visibility: normalize ───────────────────────────────────────────
@@ -593,6 +678,31 @@ export function resolveVarReferences(
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Replaces each light-dark(a, b) with a, or b when `dark`.
+ * ponytail: follows the user's preference without checking the element's color-scheme property
+ * (pages that use light-dark() declare `color-scheme: light dark`); check it if a page needs that.
+ */
+function resolveLightDark(value: string, dark = false): string {
+  let out = value;
+  for (let i = out.indexOf('light-dark('); i !== -1; i = out.indexOf('light-dark(')) {
+    const start = i + 'light-dark('.length;
+    let depth = 1;
+    let comma = -1;
+    let j = start;
+    for (; j < out.length && depth > 0; j++) {
+      if (out[j] === '(') depth++;
+      else if (out[j] === ')') depth--;
+      else if (out[j] === ',' && depth === 1 && comma === -1) comma = j;
+    }
+    const end = j - 1; // index of the closing paren
+    const light = out.slice(start, comma === -1 ? end : comma).trim();
+    const darkValue = comma === -1 ? light : out.slice(comma + 1, end).trim();
+    out = out.slice(0, i) + (dark ? darkValue : light) + out.slice(end + 1);
+  }
+  return out;
+}
+
+/**
  * Resolves a color value — named colors to hex, hex/rgb/hsl pass through.
  */
 function resolveColor(value: string): string {
@@ -601,6 +711,10 @@ function resolveColor(value: string): string {
   // Named color
   const hex = NAMED_COLORS[v];
   if (hex !== undefined) return hex;
+
+  // UA link colours (CSS Color 4 system colours): unresolved, the rasterizer drew links black.
+  if (v === '-webkit-link' || v === 'linktext') return '#0000ee';
+  if (v === 'visitedtext' || v === '-webkit-visited-link') return '#551a8b';
 
   // Pass through hex, rgb(), rgba(), hsl(), hsla(), currentcolor, transparent
   return v;
@@ -622,8 +736,20 @@ export function resolveAllComputedValues(
   computed: Map<string, string>,
   context?: ResolutionContext,
 ): Map<string, string> {
-  const ctx = context ?? DEFAULT_CTX;
+  let ctx = context ?? DEFAULT_CTX;
+  // font-size first: the other properties' em (in calc()/min()/max()) are relative to it.
+  const fs = computed.get('font-size');
+  if (fs !== undefined) {
+    const px = resolveComputedValue('font-size', fs, ctx);
+    computed.set('font-size', px);
+    const n = parseFloat(px);
+    if (px.trim().endsWith('px') && isFinite(n)) ctx = { ...ctx, fontSize: n };
+  }
   for (const [prop, value] of computed) {
+    if (prop === 'font-size') continue;
+    // Custom properties keep their tokens (resolveComputedValue returns them as is). Skipped here:
+    // CNN's 1,782 inherited ones made this ~9 million calls per page.
+    if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) continue;
     const resolved = resolveComputedValue(prop, value, ctx);
     if (resolved !== value) {
       computed.set(prop, resolved);

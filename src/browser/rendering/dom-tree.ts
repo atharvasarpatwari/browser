@@ -3,6 +3,7 @@ import type { HtmlDocument, HtmlElement, HtmlNode } from './html-parser';
 import { NodeType } from './html-parser';
 import { querySelector as css5QuerySelector, querySelectorAll as css5QuerySelectorAll, type SelectableElement } from './css5/selector';
 import { CssParser as Css5Parser } from './css5/parser';
+import { getInheritedProperties } from './css5/property-definitions';
 
 type DomNodeType = 'document' | 'element' | 'text' | 'comment';
 
@@ -14,7 +15,12 @@ interface DomNode {
   _dirtyStyle: boolean;
   _dirtyLayout: boolean;
   _dirtyPaint: boolean;
+  /** Style-dirty for itself only (an inline-style change): its subtree is restyled only if what it passes down changes. */
+  _styleSelf?: boolean;
 }
+
+/** How far an attribute change can restyle: nothing, the element alone, or it, its subtree and later siblings. */
+type StyleScope = 'none' | 'self' | 'subtree';
 
 interface DomElement extends DomNode {
   readonly nodeType: 'element';
@@ -30,8 +36,138 @@ interface DomElement extends DomNode {
   naturalHeight: number;
   /** Lazy loading state. */
   loadingState: 'none' | 'lazy' | 'loading' | 'loaded' | 'error';
+  /** A form control's current value once typed or set by script (null/undefined: its initial value). */
+  formValue?: string | null;
+  /** A checkbox/radio's checked state once toggled (undefined: the `checked` attribute). */
+  formChecked?: boolean;
   /** Cached will-change computed value (populated by CSS cascade). */
   willChange: string | null;
+  /** Generated ::before / ::after boxes. Not DOM children: scripts, textContent and queries never see them. */
+  pseudoBefore?: DomElement | null;
+  pseudoAfter?: DomElement | null;
+}
+
+/** A node's children as boxes for layout and paint: its ::before, its DOM children, its ::after. */
+function boxChildren(node: DomNode): readonly DomNode[] {
+  const el = node as DomElement;
+  // A closed <details> shows only its summary: its other elements are display:none (cascade), but
+  // bare text in it ("<details><summary>More</summary>Body text</details>") was still rendered.
+  if ((el.tagName === 'details' || el.tagName === 'DETAILS') && !el.attributes?.has('open')) {
+    return node.children.filter((c) => c.nodeType === 'element');
+  }
+  // A display:contents element is replaced by its children (CSS Display §2.5). It was laid out as
+  // one box, so the items of a flex or grid wrapped in it became a single item.
+  // Declarative shadow DOM: a host whose first element is `<template shadowrootmode>` renders that
+  // template's content (its shadow tree), not its own children (HTML §4.12.3); `<slot>`s in it show
+  // the host children assigned to them.
+  const shadow = shadowTemplateOf(el);
+  let kids: readonly DomNode[] = shadow ? shadow.children : node.children;
+  if (kids.some(isSlot)) kids = kids.flatMap((c) => (isSlot(c) ? slotted(c as DomElement) : [c]));
+  if (kids.some(isContents)) kids = kids.flatMap((c) => (isContents(c) ? boxChildren(c) : [c]));
+  if (isFlexOrGrid(el) && kids.some(isVisibleText)) kids = wrapTextRuns(el, kids);
+  if (!el.pseudoBefore && !el.pseudoAfter) return kids;
+  const out: DomNode[] = [];
+  if (el.pseudoBefore) out.push(el.pseudoBefore);
+  for (const c of kids) out.push(c);
+  if (el.pseudoAfter) out.push(el.pseudoAfter);
+  return out;
+}
+
+const isContents = (n: DomNode): boolean => n.nodeType === 'element' && (n as DomElement).computedStyle?.get('display') === 'contents';
+
+/** The `<template shadowrootmode>` that gives `el` a declarative shadow root, if any. */
+function shadowTemplateOf(el: DomElement): DomElement | null {
+  for (const c of el.children ?? []) {
+    if (c.nodeType !== 'element') continue;
+    const t = c as DomElement;
+    if (t.tagName?.toLowerCase() === 'template' && (t.attributes?.has('shadowrootmode') || t.attributes?.has('shadowroot'))) return t;
+    if (!/^(style|script|link|meta)$/i.test(t.tagName ?? '')) return null;
+  }
+  return null;
+}
+
+const isSlot = (n: DomNode): boolean => n.nodeType === 'element' && (n as DomElement).tagName?.toLowerCase() === 'slot';
+
+/**
+ * What a `<slot>` renders (it is display: contents): the host's children assigned to it, by
+ * `slot="name"` or, for the default slot, the children without one; else its fallback content.
+ */
+function slotted(slot: DomElement): readonly DomNode[] {
+  let template: DomElement | null = null;
+  for (let p = slot.parent as DomElement | null; p; p = p.parent as DomElement | null) {
+    if (p.nodeType === 'element' && shadowTemplateOf(p.parent as DomElement ?? ({} as DomElement)) === p) { template = p; break; }
+  }
+  const host = template?.parent as DomElement | null | undefined;
+  if (!template || !host) return slot.children;
+  const name = slot.attributes.get('name') ?? '';
+  const assigned = host.children.filter((c) => c !== template && (c.nodeType === 'element'
+    ? ((c as DomElement).attributes.get('slot') ?? '') === name
+    : name === '' && c.nodeType === 'text'));
+  return assigned.length > 0 ? assigned : slot.children;
+}
+
+const isFlexOrGrid = (el: DomElement): boolean => /^(inline-)?(flex|grid)$/.test(el.computedStyle?.get('display') ?? '');
+const isVisibleText = (n: DomNode): boolean => n.nodeType === 'text' && /\S/.test((n as DomTextNode).text ?? '');
+
+const anonItems = new WeakMap<DomNode, DomElement>();
+const anonStyles = new WeakMap<ReadonlyMap<string, string>, Map<string, string>>();
+
+/**
+ * Each run of text directly inside a flex or grid container is wrapped in an anonymous block item
+ * that inherits the container's style (CSS Flexbox §4, Grid §6); whitespace-only runs are dropped.
+ * Flex and grid layout took element children only, so `<a style="display:flex">Label</a>` (pill
+ * buttons, nav links, IANA's breadcrumb) painted no text at all.
+ */
+function wrapTextRuns(container: DomElement, kids: readonly DomNode[]): DomNode[] {
+  const out: DomNode[] = [];
+  let run: DomNode[] = [];
+  const flush = (): void => {
+    if (run.some(isVisibleText)) {
+      const first = run[0]!;
+      let item = anonItems.get(first);
+      if (!item) {
+        item = {
+          domId: `${first.domId}::anon`, nodeType: 'element', parent: container, children: [], tagName: '::anonymous', attributes: new Map(),
+          computedStyle: null, usedStyle: null, layoutBox: null, imageData: null, naturalWidth: 0, naturalHeight: 0,
+          loadingState: 'none', willChange: null, _dirtyStyle: false, _dirtyLayout: true, _dirtyPaint: true,
+        } as unknown as DomElement;
+        anonItems.set(first, item);
+      }
+      (item as { children: DomNode[] }).children = run;
+      const cs = container.computedStyle;
+      if (cs) {
+        let style = anonStyles.get(cs);
+        if (!style) {
+          style = new Map();
+          for (const p of getInheritedProperties()) { const v = cs.get(p); if (v !== undefined) style.set(p, v); }
+          for (const [k, v] of cs) if (k.startsWith('--')) style.set(k, v);
+          style.set('display', 'block');
+          anonStyles.set(cs, style);
+        }
+        item.computedStyle = style;
+      }
+      out.push(item);
+    }
+    run = [];
+  };
+  for (const c of kids) {
+    if (c.nodeType === 'text') { run.push(c); continue; }
+    flush();
+    out.push(c);
+  }
+  flush();
+  return out;
+}
+
+/**
+ * Every node under `node` for dirty-flag walks: all DOM children (boxed or not) and the generated
+ * boxes. A walk that skipped one (a display:contents element, text in a closed details) left its
+ * flag set, and markDirty stops at a dirty ancestor, so later changes never reached the top.
+ */
+function flagChildren(node: DomNode): readonly DomNode[] {
+  const el = node as DomElement;
+  if (!el.pseudoBefore && !el.pseudoAfter) return node.children;
+  return [...(el.pseudoBefore ? [el.pseudoBefore] : []), ...node.children, ...(el.pseudoAfter ? [el.pseudoAfter] : [])];
 }
 
 interface DomTextNode extends DomNode {
@@ -132,11 +268,25 @@ interface TextRun {
   readonly color: string;
   /** The width layout gave this run; the painter fits the glyphs into it so text never overruns its box. */
   readonly width?: number;
+  /** text-decoration lines that apply to this run (from its element or a decorating ancestor). */
+  readonly decoration?: { readonly underline: boolean; readonly lineThrough: boolean; readonly color: string };
+  /** letter-spacing in px: the painter places each character itself. */
+  readonly letterSpacing?: number;
 }
 
 type DomMutationType =
   | 'nodeInserted' | 'nodeRemoved' | 'attributeChanged'
   | 'textChanged' | 'styleChanged';
+
+/** A DOM change as MutationObserver reports it. */
+interface DomChange {
+  readonly type: 'childList' | 'attributes' | 'characterData';
+  readonly target: DomNode;
+  readonly added?: DomNode;
+  readonly removed?: DomNode;
+  readonly attributeName?: string;
+  readonly oldValue?: string | null;
+}
 
 interface DomMutation {
   readonly type: DomMutationType;
@@ -151,7 +301,10 @@ interface IDomTree extends IDisposable {
   getElementsByTagName(tagName: string): readonly DomElement[];
   getElementsByClassName(names: string): readonly DomElement[];
   querySelector(selector: string): DomElement | null;
-  querySelectorAll(selector: string): readonly DomElement[];
+  /** Matches in document order; `root` (default: the document) can be a detached subtree. */
+  querySelectorAll(selector: string, root?: DomElement): readonly DomElement[];
+  /** Converts parsed HTML nodes (e.g. an innerHTML fragment) into detached DOM nodes. */
+  parseFragment?(nodes: readonly HtmlNode[]): DomNode[];
   insertBefore(parent: DomElement, newChild: DomNode, referenceChild: DomNode | null): void;
   appendChild(parent: DomElement, child: DomNode): void;
   removeChild(parent: DomElement, child: DomNode): void;
@@ -162,9 +315,18 @@ interface IDomTree extends IDisposable {
   setUsedStyle(element: DomElement, used: UsedStyle): void;
   setLayoutBox(element: DomElement, box: LayoutBox): void;
   getMutations(): readonly DomMutation[];
+  /** Number of mutations recorded so far (cheap; getMutations copies the list). */
+  readonly mutationCount?: number;
+  /** Nodes removed so far (a removal can shift `:nth-child`/`+` matches of later siblings). */
+  readonly removalCount?: number;
+  /** Listen to DOM changes with the nodes themselves (MutationObserver). Returns an unsubscribe. */
+  onMutation?(listener: (change: DomChange) => void): () => void;
   clearMutations(): void;
   processMutations(): void;
   markDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void;
+  markStyleDirtyFrom?(el: DomElement): void;
+  /** Set by the page renderer from its stylesheet; unset, every attribute change marks the subtree. */
+  styleScope?: ((el: DomElement, name: string, oldValue: string | null, value: string | null) => StyleScope) | null;
   markSubtreeDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void;
   clearDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void;
   clearSubtreeDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void;
@@ -241,6 +403,23 @@ class DomTree implements IDomTree {
   private document: DomDocument | null = null;
   private readonly nodeIndex = new Map<string, DomNode>();
   private readonly mutations: DomMutation[] = [];
+  private readonly changeListeners = new Set<(change: DomChange) => void>();
+  private _mutationCount = 0;
+  private _removalCount = 0;
+
+  get mutationCount(): number { return this._mutationCount; }
+  get removalCount(): number { return this._removalCount; }
+
+  onMutation(listener: (change: DomChange) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => { this.changeListeners.delete(listener); };
+  }
+
+  private record(m: DomMutation, change: DomChange | null): void {
+    this.mutations.push(m);
+    this._mutationCount++;
+    if (change) for (const l of this.changeListeners) l(change);
+  }
   private readonly idIndex = new Map<string, DomElement>();
   private selectableCache = new WeakMap<DomElement, SelectableDomNode>();
 
@@ -296,15 +475,18 @@ class DomTree implements IDomTree {
   }
 
   querySelector(selector: string): DomElement | null {
-    const root = this.document?.bodyElement ?? this.document?.htmlElement;
+    // From <html> like querySelectorAll: from <body>, document.querySelector('head') was null and BBC's
+    // dotcom-bootstrap (webpack style-loader, insert: 'head') threw "Couldn't find a style target".
+    const root = this.document?.htmlElement ?? this.document?.bodyElement;
     if (!root) return null;
     const selectable = this.toSelectable(root);
     const result = css5QuerySelector(selectable, selector);
     return result instanceof SelectableDomNode ? result.domElement : null;
   }
 
-  querySelectorAll(selector: string): readonly DomElement[] {
-    const root = this.document?.bodyElement ?? this.document?.htmlElement;
+  querySelectorAll(selector: string, from?: DomElement): readonly DomElement[] {
+    // From <html>, not <body>: document.querySelector('meta[name=…]'), 'title', 'link' found nothing.
+    const root = from ?? this.document?.htmlElement ?? this.document?.bodyElement;
     if (!root) return [];
     const selectable = this.toSelectable(root);
     const results = css5QuerySelectorAll(selectable, selector);
@@ -322,24 +504,51 @@ class DomTree implements IDomTree {
     return cached;
   }
 
+  parseFragment(nodes: readonly HtmlNode[]): DomNode[] {
+    return nodes.map((n) => this.convertNode(n, null)).filter((n): n is DomNode => n !== null);
+  }
+
+  /** DOM §4.2.3: inserting a node first removes it from its current parent (it used to be duplicated). */
+  private detach(node: DomNode): void {
+    if (node.parent && node.parent.nodeType === 'element') this.removeChild(node.parent as DomElement, node);
+  }
+
   insertBefore(parent: DomElement, newChild: DomNode, referenceChild: DomNode | null): void {
-    const idx = referenceChild ? parent.children.indexOf(referenceChild) : parent.children.length;
+    if (newChild === referenceChild) return;
+    this.detach(newChild);
+    const found = referenceChild ? parent.children.indexOf(referenceChild) : -1;
+    const idx = found === -1 ? parent.children.length : found;
     parent.children.splice(idx, 0, newChild);
     (newChild as { parent: DomNode | null }).parent = parent;
     this.indexNode(newChild);
-    this.mutations.push({ type: 'nodeInserted', targetDomId: parent.domId, data: { childId: newChild.domId, index: idx } });
+    this.record({ type: 'nodeInserted', targetDomId: parent.domId, data: { childId: newChild.domId, index: idx } }, { type: 'childList', target: parent, added: newChild });
   }
 
   appendChild(parent: DomElement, child: DomNode): void {
+    this.detach(child);
     parent.children.push(child);
     (child as { parent: DomNode | null }).parent = parent;
     this.indexNode(child);
-    this.mutations.push({ type: 'nodeInserted', targetDomId: parent.domId, data: { childId: child.domId } });
+    this.record({ type: 'nodeInserted', targetDomId: parent.domId, data: { childId: child.domId } }, { type: 'childList', target: parent, added: child });
   }
 
   removeChild(parent: DomElement, child: DomNode): void {
     const idx = parent.children.indexOf(child);
-    if (idx !== -1) parent.children.splice(idx, 1);
+    if (idx !== -1) {
+      parent.children.splice(idx, 1);
+      // What a removal can restyle: the later siblings (`+`, `~`, `:nth-child`), the one before (`:last-child`) and an
+      // emptied parent (`:empty`). Nothing marked them, so a removal forced a full restyle after scripts and left
+      // stale styles after load. ponytail: `:has()` on ancestors and `:nth-last-child` further back aren't marked.
+      const siblings = parent.children;
+      let prev = idx - 1;
+      while (prev >= 0 && siblings[prev]!.nodeType !== 'element') prev--;
+      let next = idx;
+      while (next < siblings.length && siblings[next]!.nodeType !== 'element') next++;
+      // An already-marked sibling is skipped: emptying a long list one child at a time re-marked the rest each time.
+      const from = (prev >= 0 ? siblings[prev] : siblings[next]) as DomElement | undefined;
+      if (from && !from._dirtyStyle) this.markStyleDirtyFrom(from);
+      if (!siblings.some((c) => c.nodeType === 'element' || (c.nodeType === 'text' && (c as DomTextNode).text !== ''))) parent._dirtyStyle = true;
+    }
     (child as { parent: DomNode | null }).parent = null;
     this.nodeIndex.delete(child.domId);
     if (child.nodeType === 'element') {
@@ -348,17 +557,56 @@ class DomTree implements IDomTree {
         this.idIndex.delete(id);
       }
     }
-    this.mutations.push({ type: 'nodeRemoved', targetDomId: parent.domId, data: { childId: child.domId } });
+    this._removalCount++;
+    this.record({ type: 'nodeRemoved', targetDomId: parent.domId, data: { childId: child.domId } }, { type: 'childList', target: parent, removed: child });
   }
 
   setAttribute(element: DomElement, name: string, value: string): void {
+    const oldValue = element.attributes.get(name) ?? null;
     const attrs = new Map(element.attributes);
     attrs.set(name, value);
     (element as { attributes: ReadonlyMap<string, string> }).attributes = attrs;
     if (name === 'id') {
       this.idIndex.set(value, element);
     }
-    this.mutations.push({ type: 'attributeChanged', targetDomId: element.domId, data: { name, value } });
+    if (oldValue !== value) this.invalidateAttribute(element, name, oldValue, value);
+    this.record({ type: 'attributeChanged', targetDomId: element.domId, data: { name, value } }, { type: 'attributes', target: element, attributeName: name, oldValue });
+  }
+
+  /**
+   * An attribute change (class, style, data-*, aria-*…) can restyle the element, its descendants
+   * (`.open .menu`) and its later siblings (`+`, `~`). Nothing marked them: after the first frame,
+   * `el.style.x = …`, classList toggles and theme switches never changed what was drawn.
+   */
+  styleScope: ((el: DomElement, name: string, oldValue: string | null, value: string | null) => StyleScope) | null = null;
+
+  /**
+   * Marks what an attribute change can restyle, as far as `styleScope` says. On CNN a consent class on <html> and
+   * OneTrust's six inline-style edits on <body> each marked the whole page (3,300 elements), though no rule names
+   * those classes and inline styles reach the subtree only through inheritance.
+   */
+  private invalidateAttribute(el: DomElement, name: string, oldValue: string | null, value: string | null): void {
+    const scope = this.styleScope?.(el, name, oldValue, value) ?? 'subtree';
+    if (scope === 'subtree') this.markStyleDirtyFrom(el);
+    else if (scope === 'self' && !el._dirtyStyle) { el._dirtyStyle = true; el._styleSelf = true; }
+  }
+
+  /** Restyle `el`, its subtree and later siblings (descendant, `+` and `~` selectors may change). */
+  markStyleDirtyFrom(el: DomElement): void {
+    const mark = (n: DomNode): void => {
+      const stack: DomNode[] = [n];
+      while (stack.length > 0) {
+        const x = stack.pop()!;
+        x._dirtyStyle = true;
+        x._styleSelf = false;
+        for (const c of x.children) stack.push(c);
+      }
+    };
+    mark(el);
+    const siblings = el.parent?.children ?? [];
+    for (let i = siblings.indexOf(el) + 1; i > 0 && i < siblings.length; i++) {
+      if (siblings[i]!.nodeType === 'element') mark(siblings[i]!);
+    }
   }
 
   removeAttribute(element: DomElement, name: string): void {
@@ -369,19 +617,26 @@ class DomTree implements IDomTree {
     if (name === 'id' && oldValue !== undefined) {
       this.idIndex.delete(oldValue);
     }
-    this.mutations.push({ type: 'attributeChanged', targetDomId: element.domId, data: { name, value: null } });
+    if (oldValue !== undefined) this.invalidateAttribute(element, name, oldValue, null);
+    this.record({ type: 'attributeChanged', targetDomId: element.domId, data: { name, value: null } }, { type: 'attributes', target: element, attributeName: name, oldValue: oldValue ?? null });
   }
 
   setTextContent(node: DomElement | DomTextNode, text: string): void {
+    const oldValue = node.nodeType === 'text' ? (node as DomTextNode).text : null;
     if (node.nodeType === 'text') {
       (node as { text: string }).text = text;
     }
-    this.mutations.push({ type: 'textChanged', targetDomId: node.domId, data: { text } });
+    // A text node's data changed (characterData); an element's textContent replaced its children (childList).
+    this.record({ type: 'textChanged', targetDomId: node.domId, data: { text } },
+      { type: node.nodeType === 'text' ? 'characterData' : 'childList', target: node, oldValue });
   }
 
   setComputedStyle(element: DomElement, style: ReadonlyMap<string, string>): void {
-    element.computedStyle = new Map(style);
-    this.mutations.push({ type: 'styleChanged', targetDomId: element.domId, data: {} });
+    // Kept as given (the style pass builds a fresh map per element and never changes it after):
+    // the copy cost a full pass over every property again per element, ~1,800 custom properties
+    // each on CNN, and broke the per-parent custom-property cache the children look up.
+    element.computedStyle = style instanceof Map ? style as Map<string, string> : new Map(style);
+    this.record({ type: 'styleChanged', targetDomId: element.domId, data: {} }, null);
   }
 
   setUsedStyle(element: DomElement, used: UsedStyle): void {
@@ -412,6 +667,7 @@ class DomTree implements IDomTree {
 
   markDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void {
     if (kind === 'style') {
+      node._styleSelf = false; // a full restyle of it now
       if (node._dirtyStyle) return;
       node._dirtyStyle = true;
       node._dirtyLayout = true;
@@ -451,6 +707,7 @@ class DomTree implements IDomTree {
       const n = stack.pop()!;
       if (kind === 'style') {
         n._dirtyStyle = true;
+        n._styleSelf = false;
         n._dirtyLayout = true;
         n._dirtyPaint = true;
       } else if (kind === 'layout') {
@@ -459,13 +716,13 @@ class DomTree implements IDomTree {
       } else {
         n._dirtyPaint = true;
       }
-      for (const c of n.children) stack.push(c);
+      for (const c of flagChildren(n)) stack.push(c);
     }
     this.markDirty(node, kind);
   }
 
   clearDirty(node: DomNode, kind: 'style' | 'layout' | 'paint'): void {
-    if (kind === 'style') node._dirtyStyle = false;
+    if (kind === 'style') { node._dirtyStyle = false; node._styleSelf = false; }
     else if (kind === 'layout') node._dirtyLayout = false;
     else node._dirtyPaint = false;
   }
@@ -474,10 +731,12 @@ class DomTree implements IDomTree {
     const stack: DomNode[] = [node];
     while (stack.length > 0) {
       const n = stack.pop()!;
-      if (kind === 'style') n._dirtyStyle = false;
+      if (kind === 'style') { n._dirtyStyle = false; n._styleSelf = false; }
       else if (kind === 'layout') n._dirtyLayout = false;
       else n._dirtyPaint = false;
-      for (const c of n.children) stack.push(c);
+      // ::before/::after boxes too: one left layout-dirty was re-laid on its own on the next frame,
+      // at its parent's origin (a summary's ▸ jumped to x=0, away from its text).
+      for (const c of flagChildren(n)) stack.push(c);
     }
   }
 
@@ -545,7 +804,9 @@ class DomTree implements IDomTree {
     return doc;
   }
 
-  private findDomElement(children: DomNode[], tagName: string, id?: string | null): DomElement | null {
+  // No id given means any id. It meant "no id attribute", so `<body id="bpage">` (Bing's phone page) or any <head>/<body>
+  // with an id left document.body / document.head null, and every script reading them threw.
+  private findDomElement(children: DomNode[], tagName: string, id: string | null = null): DomElement | null {
     for (const child of children) {
       if (child.nodeType === 'element') {
         const el = child as DomElement;
@@ -648,5 +909,5 @@ class DomTree implements IDomTree {
   }
 }
 
-export { DomTree };
-export type { IDomTree, DomDocument, DomNode, DomElement, DomTextNode, DomMutation, DomMutationType, LayoutBox, UsedStyle, TextRun };
+export { DomTree, boxChildren };
+export type { IDomTree, StyleScope, DomDocument, DomNode, DomElement, DomTextNode, DomMutation, DomMutationType, DomChange, LayoutBox, UsedStyle, TextRun };

@@ -36,6 +36,8 @@ import { UrlParser } from '../browser/navigation/url-parser';
 import type { IUrlParser } from '../browser/navigation/url-parser';
 import { NavigationController } from '../browser/navigation/navigation-controller';
 import type { INavigationController } from '../browser/navigation/navigation-controller';
+import { NavigationType } from '../browser/navigation/navigation-controller';
+import { setPreferredColorScheme, setPrimaryPointer } from '../browser/rendering/color-scheme';
 import { Router } from '../browser/navigation/router';
 import type { IRouter } from '../browser/navigation/router';
 import { BrowserEngine } from '../browser/engine/browser-engine';
@@ -97,7 +99,9 @@ import { PermissionManager } from '../browser/security/permission-manager';
 import type { IPermissionManager } from '../browser/security/permission-manager';
 import { TrackerBlocker } from '../browser/security/tracker-blocker';
 import type { ITrackerBlocker } from '../browser/security/tracker-blocker';
-import { AdBlocker } from '../browser/security/ad-blocker';
+import { AdBlocker, adHidingCss, installNetworkAdBlocking } from '../browser/security/ad-blocker';
+import { setPlatformFetch } from '../browser/js/fetch-api';
+import { installDesktopLaunchUrls } from './desktop-launch';
 import type { IAdBlocker } from '../browser/security/ad-blocker';
 import { ThirdPartySecurityManager, extractOrigin } from '../browser/security/third-party-security';
 import { PrivacyGate } from '../browser/security/privacy-gate';
@@ -167,6 +171,7 @@ import type { IDesktopLayout } from '../ui/layout/desktop-layout';
 import { BrowserWindowPage } from '../ui/pages/browser-window';
 import type { IBrowserWindowPage } from '../ui/pages/browser-window';
 import { isNativeHostPresent, installAndroidNativeBridge } from './android-native-bridge';
+import { nativeDownloads } from '../browser/downloads/native-downloads';
 
 // Auth
 import { AuthManager } from '../browser/auth/auth-manager';
@@ -332,6 +337,8 @@ class ApplicationBootstrap {
   private readonly container: IServiceContainer;
   private shell: IAppShell | null = null;
   private running = false;
+  /** Removes the network ad-blocking fetch wrapper (installed by the engine bootstrap). */
+  private uninstallAdBlocking: (() => void) | null = null;
 
   constructor(env: Record<string, string | undefined> = getProcessEnv()) {
     this.config = new ConfigLoader(env).load();
@@ -378,6 +385,8 @@ class ApplicationBootstrap {
 
     this.container.dispose();
     clearMutationObservers();
+    this.uninstallAdBlocking?.();
+    this.uninstallAdBlocking = null;
     this.running = false;
     this.log('Stopped');
   }
@@ -858,6 +867,14 @@ class ApplicationBootstrap {
     // desktop/Electron/plain web, where NovaStateBridge is never present.
     installAndroidNativeBridge(page);
 
+    // Pages follow the phone's light/dark setting (the host WebView reports it). Applies to pages
+    // loaded from then on (RC-17).
+    const darkQuery = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
+    setPreferredColorScheme(darkQuery?.matches ? 'dark' : 'light');
+    darkQuery?.addEventListener?.('change', (e) => setPreferredColorScheme(e.matches ? 'dark' : 'light'));
+    // Pages see the platform's pointer: touch in the Android app, a mouse on desktop (the default).
+    if (isNativeHostPresent()) setPrimaryPointer('coarse');
+
     // Wire navigation controller to history service
     const navController = this.container.resolve<INavigationController>(Tokens.NavigationController);
     const historyService = this.container.resolve<IHistoryService>(Tokens.HistoryService);
@@ -873,11 +890,36 @@ class ApplicationBootstrap {
 
     // Plug the networking layer into the browser engine as the page loader
     const engine = this.container.resolve<IBrowserEngine>(Tokens.BrowserEngine);
+    // http:// is upgraded to https:// (security-layer rewriteUrl). When the https load fails, the
+    // site has no HTTPS: load it over http:// instead, replacing the failed entry (RC-4).
+    engine.on('pageLoadError', (event) => {
+      const failed = (event as { session?: { entry?: { url?: string } } }).session?.entry?.url;
+      const retry = failed ? securityLayer.fallbackToHttp(failed) : null;
+      if (retry) {
+        console.warn(`[SecurityLayer] ${failed} failed; falling back to ${retry} (not secure)`);
+        void navController.navigateTo({ url: retry, type: NavigationType.Replace, userInitiated: true });
+      }
+    });
     const resourceLoader = this.container.resolve<IResourceLoader>(Tokens.ResourceLoader);
     engine.setPageLoader(new PageLoader(resourceLoader));
 
     // Add ad blocking middleware
     const adBlocker = this.container.resolve<IAdBlocker>(Tokens.AdBlocker);
+    // ...and in front of every request the engine sends (ad scripts, images, iframes, page fetch/XHR).
+    this.uninstallAdBlocking?.();
+    // Trackers are checked here too (page fetch/XHR beacons bypassed the loader's check). Every stop
+    // is counted against the tab on screen: ad-list stops from here, tracker-list stops (here or in
+    // the ResourceLoader) from the tracker blocker's own requestBlocked events.
+    const trackerBlocker = this.container.resolve<ITrackerBlocker>(Tokens.TrackerBlocker);
+    this.uninstallAdBlocking = installNetworkAdBlocking(adBlocker, setPlatformFetch, globalThis, {
+      trackers: trackerBlocker,
+      pageUrl: () => navController.getCurrentEntry()?.url,
+      onBlocked: (kind, _url, byTrackerList) => { if (!byTrackerList) page.recordBlocked(kind); },
+    });
+    trackerBlocker.on('requestBlocked', (e) => {
+      const category = (e as { blocked?: { category?: string } }).blocked?.category;
+      page.recordBlocked(category === 'ad' ? 'ad' : 'tracker');
+    });
     engine.addMiddleware(async (session) => {
       const check = adBlocker.shouldBlock(session.entry.url);
       if (check.blocked) {
@@ -942,17 +984,30 @@ class ApplicationBootstrap {
       securityLayer,
       onFrameRendered: () => engine.notifyPageRepainted(),
       onDocumentReady: (url, doc) => page.onPageDocumentReady(url, doc),
+      userStylesheet: (pageUrl) => adHidingCss(adBlocker, pageUrl),
     });
     engine.setPageRenderer(pageRenderer);
 
-    // Android: lay pages out at the phone's size and density (see PageRenderer.setViewport);
-    // desktop keeps the 1920-wide layout scaled into the window.
-    if (isNativeHostPresent()) {
-      const fitViewport = (): void => pageRenderer.setViewport(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+    // Pages are laid out at the size and density they are shown at: the Android WebView, or the desktop content area.
+    // Desktop laid out at a fixed 1920×1080 and scaled that into the window (object-fit: contain), so a window shorter
+    // than 16:9 got white bands at the sides and text ~35% too small (Windows, bing.com in 1266×559: 993 px wide).
+    {
+      const area = isNativeHostPresent() ? null : document.querySelector<HTMLElement>('.content-area');
+      const fitViewport = (): void => {
+        const w = area ? area.clientWidth : window.innerWidth;
+        const h = area ? area.clientHeight : window.innerHeight;
+        if (w > 0 && h > 0) pageRenderer.setViewport(w, h, window.devicePixelRatio || 1);
+      };
       fitViewport();
-      window.addEventListener('resize', fitViewport);
+      // A resize relays the page out: once the window stops changing size, not on every step of a drag.
+      let settle: ReturnType<typeof setTimeout> | undefined;
+      const refit = (): void => { clearTimeout(settle); settle = setTimeout(fitViewport, 150); };
+      window.addEventListener('resize', refit); // also a move to a screen with another density
+      if (area && typeof ResizeObserver !== 'undefined') new ResizeObserver(refit).observe(area); // devtools, sidebar
     }
     page.setPageDocumentProvider(() => domTree.getDocument());
+    // Desktop: an address the app was started with, or that a second launch handed over, opens in a tab.
+    if (!isNativeHostPresent()) installDesktopLaunchUrls((address) => { page.createTab(address); });
 
     this.log('Browser UI mounted');
 
@@ -966,6 +1021,8 @@ class ApplicationBootstrap {
     page.setNavigationController(navController);
     page.setPaintEngine(paintEngine);
     page.setDownloadManager(downloadManager);
+    // Windows app: files Chromium's downloader saves show up in nova://downloads.
+    nativeDownloads()?.onEvent((e) => downloadManager.mirror(e));
     page.setBookmarkService(bookmarkService);
     page.setHistoryService(historyServiceInstance);
 
@@ -982,6 +1039,8 @@ class ApplicationBootstrap {
     const researchService = this.container.resolve<IResearchService>(Tokens.ResearchService);
     page.setResearchService(researchService);
 
+    // The engine's own document fetch (same loader the engine uses): Nova Search indexes existing history and bookmarks with it.
+    page.setDocumentLoader(new PageLoader(this.container.resolve<IResourceLoader>(Tokens.ResourceLoader)));
     // Wire extensions → BrowserWindowPage so nova://extensions works
     const extensionLoader = this.container.resolve<ExtensionLoader>(Tokens.ExtensionLoader);
     const extensionPermissions = this.container.resolve<Permissions>(Tokens.ExtensionPermissions);

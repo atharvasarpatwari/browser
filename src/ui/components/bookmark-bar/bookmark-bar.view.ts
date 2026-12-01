@@ -63,6 +63,9 @@ class BookmarkBarView implements IBookmarkBarView {
 
   update(state: BookmarkBarState): void {
     this.renderItems(state);
+    // With no bookmarks the bar was a whole row holding a lone "+" (pages are bookmarked from the toolbar's star and
+    // the menu). It appears with the first bookmark, as in other browsers.
+    if (this.container) this.container.style.display = state.items.length === 0 && !state.activeFolderId ? 'none' : '';
   }
 
   setEventHandler(handler: (event: BookmarkBarEventUnion) => void): void {

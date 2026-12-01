@@ -63,7 +63,7 @@ test('plain text lands on Nova search; the search page is rendered by the window
   await submitInOmnibox(page, 'hello world');
   await expect(page.locator('.content-area h1')).toHaveText('Nova Search', { timeout: 30_000 });
   await expect(page.locator('.content-area input[type="search"]')).toHaveValue('hello world');
-  await expect(omnibox(page)).toHaveValue('nova://search?q=hello%20world');
+  await expect(omnibox(page)).toHaveValue('hello world'); // the search words, not nova://search?q=… (2.16.5)
 });
 
 test('a local page is painted by the engine and can be searched with Ctrl+F', async () => {
@@ -165,11 +165,14 @@ test('the personal archive indexes visited pages and still finds them after a re
   // No waiting for the archive's 5 s debounced save: closing the window must flush it (a page indexed in the
   // last seconds used to be lost — SearchIntegration now saves on pagehide / visibilitychange).
   await nova.app.close();
+  const fetched = site.hits.filter((p) => p === '/quasar').length;
   nova = await launchNova(profile);
   page = nova.page;
   await submitInOmnibox(page, 'nova://search?q=luminous');
   await expect(page.locator('.content-area h1')).toHaveText('Nova Search', { timeout: 30_000 });
   await expect(page.locator('.content-area article').first()).toContainText('Quasar notes', { timeout: 30_000 });
+  // Found from the saved archive, not re-indexed by the history backfill (which would fetch the page again).
+  expect(site.hits.filter((p) => p === '/quasar').length).toBe(fetched);
 });
 
 test('an archive saved before sharding is imported, rewritten as shards in real IndexedDB, and found again after a restart', async () => {
@@ -291,7 +294,7 @@ test('text on a rendered page can be selected, copied, and searched from the rig
   await expect(menu.getByText(/^Ask Nova AI about “Alpha bravo charlie/)).toBeVisible();
   await menu.getByText(/^Search Nova for “Alpha bravo charlie/).click();
   await expect(page.locator('.nova-tab')).toHaveCount(2);
-  await expect(omnibox(page)).toHaveValue(/^nova:\/\/search\?q=Alpha%20bravo/, { timeout: 30_000 });
+  await expect(omnibox(page)).toHaveValue(/^Alpha bravo/, { timeout: 30_000 }); // the search words (2.16.5)
 
   // Back on the first tab, a click elsewhere ends the selection; Ctrl+A selects the whole page's text.
   await page.locator('.nova-tab').first().click();
@@ -341,7 +344,8 @@ test('a long page scrolls with the wheel, the keys and the scrollbar; clicks lan
   await expect.poll(redPixels, { timeout: 15_000 }).toBeGreaterThan(50_000);
 
   // Clicks land on what is shown: the link, at the bottom of the page, is found by a right-click there.
-  const onLink = await pagePointToClient(page, { x: 400, y: 1000 });
+  // At the bottom, the 200 px link fills the last 200 px of the ~691 px bitmap (the page is drawn 1:1 since 2.16.5).
+  const onLink = await pagePointToClient(page, { x: 400, y: 600 });
   await page.mouse.click(onLink.x, onLink.y, { button: 'right' });
   await expect(menu.getByText('Open link in new tab', { exact: true })).toBeVisible(); // found at its scrolled position
   await expect(menu.getByText(/^Search Nova for “Read about quasars”/)).toBeVisible();
@@ -422,14 +426,15 @@ test('the + button and Ctrl+T open a new tab showing the New Tab page', async ()
 
   await page.locator('.nova-new-tab').click();
   await expect(page.locator('.nova-tab')).toHaveCount(2);
-  await expect(omnibox(page)).toHaveValue('about:newtab');
-  await expect(page.getByText('Nova Browser', { exact: true }).first()).toBeVisible({ timeout: 15_000 }); // the page, not a spinner
+  await expect(omnibox(page)).toHaveValue(''); // a new tab shows an empty box with its placeholder (2.16.5)
+  // The page, not a spinner: the search-engine home (phase 1) has the Nova heading and its search box.
+  await expect(page.getByRole('textbox', { name: 'Search Nova or type a web address' }).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Loading', { exact: false })).toHaveCount(0);
 
   await page.locator('.content-area').click({ position: { x: 5, y: 5 } });
   await page.keyboard.press('Control+t');
   await expect(page.locator('.nova-tab')).toHaveCount(3);
-  await expect(omnibox(page)).toHaveValue('about:newtab');
+  await expect(omnibox(page)).toHaveValue('');
 });
 
 test('right-clicking a rendered page offers its links, its images and the page itself', async () => {
@@ -470,4 +475,128 @@ test('right-clicking a rendered page offers its links, its images and the page i
   await expect(entry('Copy page address')).toBeVisible();
   await entry('Find in page…').click();
   await expect(page.locator('.nova-find-bar')).toBeVisible();
+});
+
+/** Writes settings the way the settings service stores them, and reloads so the window reads them. */
+async function setSettings(page: import('@playwright/test').Page, values: Record<string, unknown>): Promise<void> {
+  await page.evaluate((v) => {
+    const settings = JSON.parse(localStorage.getItem('nova-settings') ?? '{}') as Record<string, unknown>;
+    localStorage.setItem('nova-settings', JSON.stringify({ ...settings, ...v }));
+  }, values);
+  await page.reload();
+  await expect(omnibox(page)).toBeVisible({ timeout: 45_000 });
+}
+
+/** Searches Nova until the results page lists something (indexing runs in the background). */
+async function pollResults(page: import('@playwright/test').Page, query: string): Promise<void> {
+  await expect.poll(async () => {
+    await submitInOmnibox(page, `nova://search?q=${encodeURIComponent(query)}`);
+    await expect(page.locator('.content-area h1')).toHaveText('Nova Search');
+    return page.locator('.content-area article').count();
+  }, { timeout: 90_000, intervals: [2_000] }).toBeGreaterThan(0);
+}
+
+test('the Windows app indexes visited pages by default, and says so once on the home page', async () => {
+  test.setTimeout(240_000);
+  nova = await launchNova(profile);
+  const { page } = nova;
+  await expect(page.locator('.new-tab-page .ns-notice')).toContainText('Nova Search now indexes the pages you visit', { timeout: 30_000 });
+
+  await openPage(page, `${site.origin}/quasar`); // no opt-in
+  await pollResults(page, 'luminous');
+  await expect(page.locator('.content-area article').first()).toContainText('Quasar notes');
+});
+
+test('history visited while indexing was off is indexed by the backfill when it is turned on', async () => {
+  test.setTimeout(300_000);
+  nova = await launchNova(profile);
+  const { page } = nova;
+  await setSettings(page, { archiveEnabled: false, archiveNoticeSeen: true });
+
+  await openPage(page, `${site.origin}/quasar`); // in history, not indexed
+  await submitInOmnibox(page, 'nova://search?q=luminous');
+  await expect(page.locator('.content-area h1')).toHaveText('Nova Search', { timeout: 30_000 });
+  await expect(page.locator('.content-area')).toContainText('Your personal archive is off');
+  expect(await page.locator('.content-area article').count()).toBe(0);
+  const visits = site.hits.filter((p) => p === '/quasar').length;
+
+  await page.locator('.content-area button', { hasText: 'Turn on personal archive' }).click();
+  // The backfill fetches the history entry again through the engine's loader...
+  await expect.poll(() => site.hits.filter((p) => p === '/quasar').length, { timeout: 60_000, intervals: [1_000] }).toBeGreaterThan(visits);
+  // ...and the page is now found.
+  await pollResults(page, 'luminous');
+  await expect(page.locator('.content-area article').first()).toContainText('Quasar notes');
+});
+
+test('a download link saves the file in the Downloads folder under a free name and lists it (Windows downloads)', async () => {
+  test.setTimeout(180_000);
+  const { REPORT_BYTES } = await import('./helpers/electron-app');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-dl-'));
+  process.env.NOVA_DOWNLOAD_DIR = dir; // launchNova passes process.env to the app
+  try {
+    nova = await launchNova(profile);
+    const { page } = nova;
+    const saved = (name: string) => path.join(dir, name);
+    await submitInOmnibox(page, `${site.origin}/report.bin`);
+    await expect.poll(() => (fs.existsSync(saved('report.bin')) ? fs.statSync(saved('report.bin')).size : -1), { timeout: 30_000 }).toBe(REPORT_BYTES.length);
+    expect(fs.readFileSync(saved('report.bin')).equals(REPORT_BYTES)).toBe(true);
+    await expect(page.locator('.content-area')).not.toContainText('Page Load Failed');
+
+    await submitInOmnibox(page, 'nova://downloads');
+    await submitInOmnibox(page, `${site.origin}/report.bin`);
+    await expect.poll(() => fs.existsSync(saved('report (1).bin')), { timeout: 30_000 }).toBe(true);
+    await submitInOmnibox(page, 'nova://downloads');
+    await expect(page.locator('.content-area')).toContainText('report (1).bin', { timeout: 15_000 });
+    await expect(page.locator('.content-area')).toContainText('report.bin');
+  } finally {
+    delete process.env.NOVA_DOWNLOAD_DIR;
+    await nova?.app.close().catch(() => undefined);
+    nova = null;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the toolbar works: Back goes back, and ☰ opens the main menu', async () => {
+  test.setTimeout(120_000);
+  nova = await launchNova(profile);
+  const { page } = nova;
+  await openPage(page, `${site.origin}/quasar`);
+  await openPage(page, `${site.origin}/links`);
+  await page.locator('.nova-nav-btn[title="Back"]').click();
+  await expect(omnibox(page)).toHaveValue(`${site.origin}/quasar`, { timeout: 15_000 });
+
+  await page.locator('.nova-menu-btn').click();
+  const menu = page.locator('.nova-context-menu');
+  await expect(menu).toContainText('New incognito tab');
+  await expect(menu).toContainText('Copy page address');
+  await menu.getByText('Settings', { exact: true }).click();
+  await expect(omnibox(page)).toHaveValue('nova://settings', { timeout: 15_000 });
+});
+
+test('compatibility mode: the ☰ switch shows the site in a Chromium view over the page area, blocking trackers, and back', async () => {
+  test.setTimeout(180_000);
+  nova = await launchNova(profile);
+  const { app, page } = nova;
+  const url = `${site.origin}/tracked`;
+  await openPage(page, url);
+  const compatUrl = () => app.evaluate(({ BrowserWindow }) => {
+    const views = BrowserWindow.getAllWindows()[0]!.contentView.children as Array<{ webContents?: { getURL(): string }; getVisible?(): boolean }>;
+    const v = views.find((c) => c.webContents);
+    return v ? `${v.getVisible?.() ? 'shown' : 'hidden'} ${v.webContents!.getURL()}` : 'none';
+  });
+  expect(await compatUrl()).toBe('none');
+
+  await page.locator('.nova-menu-btn').click();
+  await page.locator('.nova-context-menu').getByText('Compatibility mode: off').click();
+  await expect.poll(compatUrl, { timeout: 30_000 }).toBe(`shown ${url}`);
+  await expect(page.locator('.nova-tab').first()).toContainText('Tracked page', { timeout: 30_000 }); // the tab follows the view
+  const blocked = page.locator('.nova-statusbar-item', { hasText: 'blocked' });
+  await expect(blocked).toHaveText('1 blocked', { timeout: 30_000 }); // the analytics image, cancelled in the view
+
+  // The menu is a window overlay: the view steps aside while it is open, and the switch turns the site back.
+  await page.locator('.nova-menu-btn').click();
+  await expect.poll(compatUrl).toBe(`hidden ${url}`);
+  await page.locator('.nova-context-menu').getByText('Compatibility mode: on').click();
+  await expect.poll(compatUrl, { timeout: 30_000 }).toBe('none');
+  await expect(page.locator('.content-area canvas').first()).toBeVisible({ timeout: 30_000 }); // Nova's engine again
 });

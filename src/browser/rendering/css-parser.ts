@@ -10,10 +10,10 @@ import type { IDisposable } from '../../app/dependency-container';
 import type { HtmlDocument, HtmlElement } from './html-parser';
 import { getElementsByTagName } from './html-parser';
 
-import { CssParser as Css5Parser, computeSelectorSpecificity } from './css5/parser';
+import { CssParser as Css5Parser, computeSelectorSpecificity, parseMediaQueries } from './css5/parser';
 import { matchesSelector, querySelector as css5QuerySelector, querySelectorAll as css5QuerySelectorAll } from './css5/selector';
 import type { SelectableElement } from './css5/selector';
-import { computeComputedStyles, expandShorthands } from './css5/cascade';
+import { computeComputedStyles, evaluateSupportsCondition, expandShorthands, isInvalidLengthValue } from './css5/cascade';
 import type { StyleableElement } from './css5/cascade';
 import type { CssStylesheet as Css5Stylesheet, CssRule as Css5Rule, CssSelector, CssSpecificity as Css5Specificity, CssCompoundSelector, CssMediaQuery } from './css5/types';
 
@@ -38,6 +38,12 @@ interface CssRule {
    * Without it the legacy pipe dropped every @media block, so responsive styles never applied.
    */
   readonly media?: readonly (readonly CssMediaQuery[])[];
+  /** Properties declared `!important`. The map above holds values only, so importance was lost. */
+  readonly important?: ReadonlySet<string>;
+  /** The cascade layer the rule sits in (`a.b` when nested); absent when unlayered. */
+  readonly layer?: string;
+  /** On a `__layer_order__` marker: the names an `@layer a, b;` statement declares, in order. */
+  readonly layerNames?: readonly string[];
 }
 
 interface CssKeyframeDecl {
@@ -132,6 +138,7 @@ class CssParser implements ICssParser {
       const rel = link.attributes.get('rel')?.toLowerCase();
       if (rel === 'stylesheet') {
         const href = link.attributes.get('href');
+        const media = link.attributes.get('media')?.trim();
         if (href) {
           allRules.push({
             selector: '__external__',
@@ -139,6 +146,8 @@ class CssParser implements ICssParser {
             declarations: new Map(),
             source: 'external',
             sourceUrl: href,
+            // <link media="print"> etc.: the loader applies the sheet's rules only where this matches
+            ...(media && media.toLowerCase() !== 'all' ? { media: [parseMediaQueries(media)] } : {}),
           });
         }
       }
@@ -213,9 +222,34 @@ class CssParser implements ICssParser {
     order: number,
     sourceUrl: string | null,
     media: readonly (readonly CssMediaQuery[])[] = [],
+    layer?: string,
   ): CssRule[] {
     if (rule.type === 'media') {
-      return rule.rules.flatMap((inner) => this.convertRule(inner, order, sourceUrl, [...media, rule.mediaQueries]));
+      return rule.rules.flatMap((inner) => this.convertRule(inner, order, sourceUrl, [...media, rule.mediaQueries], layer));
+    }
+    // @supports is static (it doesn't depend on the viewport), so it's settled here.
+    if (rule.type === 'supports') {
+      return evaluateSupportsCondition(rule.condition)
+        ? rule.rules.flatMap((inner) => this.convertRule(inner, order, sourceUrl, media, layer))
+        : [];
+    }
+    // Cascade layers travel on each rule (and `@layer a, b;` as a marker) so the cascade can rank
+    // them: they were flattened, so layered rules beat unlayered ones by specificity (Tailwind v4's
+    // utilities, every layer of a framework vs. the page's own CSS).
+    if (rule.type === 'layer') {
+      const names = rule.names.length > 0 ? rule.names : [`__anonymous_layer_${++anonymousLayers}`];
+      const full = layer ? `${layer}.${names[0]}` : names[0]!;
+      return rule.rules.flatMap((inner) => this.convertRule(inner, order, sourceUrl, media, full));
+    }
+    if (rule.type === 'layer-order') {
+      return [{
+        selector: '__layer_order__',
+        specificity: { id: 0, class: 0, tag: 0 },
+        declarations: new Map(),
+        source: 'style-tag' as const,
+        sourceUrl,
+        layerNames: rule.names.map((n) => (layer ? `${layer}.${n}` : n)),
+      }];
     }
     if (rule.type === 'keyframes') {
       return [{
@@ -237,18 +271,29 @@ class CssParser implements ICssParser {
 
     return rule.selectors.map((selector) => {
       const selectorStr = selectorToString(selector);
+      // Each selector of a list has its own specificity (CSS Selectors §17): `button, input[type=button]`
+      // gave `button` the (0,1,1) of the input, so it beat `nav > button` (0,0,2) and a page's mobile
+      // hamburger button was 100 px wide (adblock.turtlecute.org).
+      const own = computeSelectorSpecificity(selector);
       const declMap = new Map<string, string>();
+      const important = new Set<string>();
       for (const decl of rule.declarations) {
+        // Invalid values are dropped, so the rule's earlier declaration of the property stays.
+        if (isInvalidLengthValue(decl.property.toLowerCase(), decl.value)) continue;
         declMap.set(decl.property, decl.value);
+        if (decl.important) important.add(decl.property);
+        else important.delete(decl.property);
       }
 
       return {
         selector: selectorStr,
-        specificity: { id: rule.specificity.id, class: rule.specificity.a, tag: rule.specificity.b },
+        specificity: { id: own.id, class: own.a, tag: own.b },
         declarations: declMap,
         source: 'style-tag' as const,
         sourceUrl: rule.sourceUrl ?? sourceUrl,
         ...(media.length > 0 ? { media } : {}),
+        ...(important.size > 0 ? { important } : {}),
+        ...(layer ? { layer } : {}),
       };
     });
   }
@@ -266,6 +311,8 @@ class CssParser implements ICssParser {
 // ─────────────────────────────────────────────────────────────────────────────
 // SELECTOR → STRING (for backward compat)
 // ─────────────────────────────────────────────────────────────────────────────
+
+let anonymousLayers = 0;
 
 function selectorToString(selector: CssSelector): string {
   if (selector.type === 'compound') {
@@ -285,6 +332,22 @@ function selectorToString(selector: CssSelector): string {
   }
 }
 
+/**
+ * A class or id name as selector text (CSSOM `CSS.escape`): `md:flex` must be written `md\:flex`.
+ * Names went out raw, so the re-parsed selector read `.md` plus a pseudo-class `:flex`.
+ */
+function escapeIdent(name: string): string {
+  let out = '';
+  for (let i = 0; i < name.length; i++) {
+    const ch = name[i]!;
+    const code = ch.charCodeAt(0);
+    if (/[0-9]/.test(ch) && (i === 0 || (i === 1 && name[0] === '-'))) out += `\\${code.toString(16)} `;
+    else if (/[a-zA-Z0-9_-]/.test(ch) || code >= 0x80) out += ch;
+    else out += `\\${ch}`;
+  }
+  return out;
+}
+
 function compoundToString(sel: CssCompoundSelector): string {
   let result = '';
 
@@ -294,13 +357,15 @@ function compoundToString(sel: CssCompoundSelector): string {
     result += '*';
   }
 
-  if (sel.id) result += `#${sel.id}`;
-  for (const cls of sel.classes) result += `.${cls}`;
+  if (sel.id) result += `#${escapeIdent(sel.id)}`;
+  for (const cls of sel.classes) result += `.${escapeIdent(cls)}`;
 
   for (const attr of sel.attributes) {
     if (attr.operator) {
-      const val = attr.value !== null ? `="${attr.value}"` : '';
-      result += `[${attr.name}${attr.operator}${val}]`;
+      // The operator already ends in "=": this wrote [data-theme=="dark"], which never matched,
+      // so every [attr="value"] rule on every page was dropped (httpforever's dark theme).
+      const val = `"${(attr.value ?? '').replace(/[\\"]/g, '\\$&')}"`;
+      result += `[${attr.name}${attr.operator}${val}${attr.caseInsensitive ? ' i' : ''}]`;
     } else {
       result += `[${attr.name}]`;
     }
@@ -314,7 +379,10 @@ function compoundToString(sel: CssCompoundSelector): string {
       const inner = pc.selectors.map((s: CssSelector) => selectorToString(s)).join(', ');
       result += `:is(${inner})`;
     } else if (pc.type === 'has') {
-      const inner = pc.selectors.map((s: CssSelector) => selectorToString(s)).join(', ');
+      const inner = pc.selectors.map((s: CssSelector, i: number) => {
+        const comb = pc.relative?.[i] ?? ' ';
+        return (comb === ' ' ? '' : `${comb} `) + selectorToString(s);
+      }).join(', ');
       result += `:has(${inner})`;
     } else if (pc.type === 'structural') {
       result += `:${pc.name}`;

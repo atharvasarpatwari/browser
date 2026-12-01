@@ -28,7 +28,7 @@ import { Lexer } from './lexer';
 import { Parser } from './parser';
 import {
   createHeadersClass, createResponseClass, createRequestClass,
-  createAbortControllerClass, createFetchFn,
+  createAbortControllerClass, createAbortSignalClass, createFetchFn,
 } from './fetch-api';
 import { createPromiseConstructor } from './promise';
 
@@ -315,7 +315,9 @@ export class Worker {
     env.setLocal('Headers', createHeadersClass(this.eventLoop));
     env.setLocal('Response', createResponseClass(this.eventLoop));
     env.setLocal('Request', createRequestClass(this.eventLoop));
-    env.setLocal('AbortController', createAbortControllerClass(this.eventLoop));
+    const abortControllerClass = createAbortControllerClass(this.eventLoop);
+    env.setLocal('AbortController', abortControllerClass);
+    env.setLocal('AbortSignal', createAbortSignalClass(this.eventLoop, abortControllerClass));
     env.setLocal('fetch', createFetchFn(this.eventLoop, this.platformFetch));
 
     // ── Worker-specific APIs ──
