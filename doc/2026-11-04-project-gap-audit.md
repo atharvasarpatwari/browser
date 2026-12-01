@@ -21,6 +21,18 @@ from a clean clone (§2)**. Nothing else on this list can be confirmed fixed or 
 until those two are closed, because neither CI nor a local run is currently testing
 the code that actually exists.
 
+### Status updates
+
+**2026-11-29** (re-checked against `claude/ecstatic-fermi-f08bd5` at `f726a43` and `origin/main`):
+
+| Item | Now |
+|---|---|
+| 1.4 | **Resolved on the engine branch.** The `ac6c172` purge arrived with the 2026-11-29 merge of `origin/main` ([2026-11-29-merge-main-into-live-engine-branch.md](2026-11-29-merge-main-into-live-engine-branch.md)). The per-file reference check kept `src/browser/extensions/index.ts` and `src/native/dns-resolver.ts` and took the deletion of `src/process/renderer-entry-sandboxed.ts`, which nothing imports. `tsc` reports no missing module, and 372 test files pass. |
+| 1.6 | `claude/ecstatic-fermi-f08bd5` now has [PR #13](https://github.com/atharvasarpatwari/browser/pull/13). After the merge it is 158 commits ahead of `main` and 0 behind, and GitHub reports it **mergeable (clean)**. PR #1 (pngjs decode) is still open, though its fix `3930751` is already on `origin/main`. |
+| 6.4 | **Fixed on the engine branch, still open on `main`.** `5f74977` (2026-11-19) routes the ordered-list capture through `inlineMarkdown()` (`src/ui/pages/research-page.ts:440`). `tests/research-page.test.ts` covers it, and the test fails with `main`'s copy of the file. `origin/main:440` still interpolates the raw `${num[1]}`. It closes on `main` when PR #13 merges. |
+| §13 fidelity audit | **Re-run 2026-11-29**, Electron E2E: `fidelity-audit.spec.ts` passed over all fixtures. `AUDIT_FIXTURE=images` passed on its own, with all four checker quadrants rendered in the `<img>`, the CSS background and the `object-fit` image. The PNG decode failure from [2026-10-17-electron-e2e-selectors.md](2026-10-17-electron-e2e-selectors.md) is fixed (`3930751`). |
+| New: tsc on `main` | `src/browser/service-worker/*.ts` arrived on `main` in `801563c`. The files import `idb`, which is neither a dependency nor installed, and nothing imports them. That gives 19 `tsc` errors on `main` and on the merged branch. They need to be finished (add `idb`) or removed. |
+
 ---
 
 ## 1. `main` has split in two
@@ -82,7 +94,7 @@ Each one was read and confirmed in the current tree.
 | 6.1 | **JWT signature verification accepts any algorithm it doesn't implement.** The `switch` handles `HS256`/`HS512`; the `default` branch logs `Algorithm "…" not fully implemented; skipping signature check` and **returns `true`** — so `RS256`, `ES256`, `PS256` and `alg: "none"` all verify. An attacker picks the header. `verifyHmac` is itself "a simple comparison", not a real HMAC, because SubtleCrypto is async. | `src/browser/auth/jwt-manager.ts:325` (+`:330`) |
 | 6.2 | **`webSecurity: false` on the main Electron `BrowserWindow`** — same-origin policy and mixed-content blocking off for the whole shell. The surrounding comment carefully justifies `nodeIntegration: false` / `contextIsolation: true` / `sandbox: false` and **says nothing about this line**, which suggests it was never a decision. | `electron/main.cjs:208` |
 | 6.3 | **`rejectUnauthorized: false` on the main-process TLS path** — in `tls.connect()` and `upgradeTls()`, the path all renderer TLS traffic actually takes, in both the CJS and TS owners. `raw-socket-http-client.ts:310-325` *does* reject a missing cert and call `tlsHandler.negotiate()` — but only `if (this.tlsHandler)`. Confirm the DI wiring can never leave it unset. | `electron/socket-owner.cjs:85,184`; `src/browser/networking/socket-owner.ts:114,210` |
-| 6.4 | **Stored XSS in the research report renderer.** Every branch of `renderMarkdown()` escapes through `inlineMarkdown()` — except the ordered-list branch, which interpolates the raw capture into a `<p>`. The result is assigned to `innerHTML` at `:276` from model- and web-derived text, so a report line `1. <img src=x onerror=…>` executes. One-line fix: route the capture through `inlineMarkdown()` like its sibling. | `src/ui/pages/research-page.ts:439` → sink at `:276` |
+| 6.4 | **Stored XSS in the research report renderer.** Every branch of `renderMarkdown()` escapes through `inlineMarkdown()` — except the ordered-list branch, which interpolates the raw capture into a `<p>`. The result is assigned to `innerHTML` at `:276` from model- and web-derived text, so a report line `1. <img src=x onerror=…>` executes. One-line fix: route the capture through `inlineMarkdown()` like its sibling. **2026-11-29: fixed on `claude/ecstatic-fermi-f08bd5` (`5f74977`, with a regression test); still raw on `origin/main` until PR #13 merges.** | `src/ui/pages/research-page.ts:439` → sink at `:276` |
 | 6.5 | **`android:usesCleartextTraffic="true"` app-wide**, with no `networkSecurityConfig` to narrow it — combined with two `addJavascriptInterface()` bridges exposed to the WebView (`EngineWebView.kt:207,213`), this is the Android attack surface worth auditing as one piece. | `android/app/src/main/AndroidManifest.xml:25` |
 | 6.6 | **Secrets stored unencrypted outside Electron.** A `ponytail:`-marked admission: the Anthropic API key passes through in the clear on web and Android — no keychain bridge. | `src/browser/storage/secure-value.ts:7` |
 | 6.7 | `eval()` is CSP-checked via `cspScriptEnforcer`, but the enforcer is *optional* — unset means unchecked `eval`. Same optional-dependency shape as 6.3. | `src/browser/js/interpreter.ts:1704`, `src/browser/js/index.ts:485` |
@@ -182,7 +194,7 @@ The most active area, and the one with the most open items. From the Android 1.2
 - `setFont` ignores family and weight (bold isn't drawn bolder); the canvas is rendered at CSS px then scaled, softening all text.
 - Desktop viewport hard-coded 1920×1080 (`setViewport` is Android-only) — no real desktop resize.
 - `https://example.com/` paints a blank bitmap in the Vite dev pane; verified against the committed tree, never explained.
-- `fidelity-audit.spec.ts` is supposed to be re-run after **any** rendering-pipeline change ("the kind of regression that fails silently otherwise"). ~40 rendering rounds have landed since the last run.
+- `fidelity-audit.spec.ts` is supposed to be re-run after **any** rendering-pipeline change ("the kind of regression that fails silently otherwise"). ~40 rendering rounds have landed since the last run. **2026-11-29: re-run; all fixtures pass, and the images fixture confirms the PNG decode fix (see Status updates).**
 
 ## 14. Engine scrolling / selection / find
 
