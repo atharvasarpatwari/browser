@@ -4,6 +4,7 @@
 
 | Date | File | Summary |
 |------|------|---------|
+| 2026-12-01 | [2026-12-01-tsc-service-worker-idb-dead-code.md](2026-12-01-tsc-service-worker-idb-dead-code.md) | `src/browser/service-worker/*` imported `idb` (never in package.json), causing 19 `tsc --noEmit` errors. The directory was dead/speculative code — nothing in `src/`, Electron, or Android imports it (the live module is `media/service-workers`, plural). Deleted it; tsc clean, 261 files / 10256 tests pass. |
 | 2026-11-29 | [2026-11-29-analytics-fallback-stats-sync.md](2026-11-29-analytics-fallback-stats-sync.md) | analytics.html static fallbacks (stat-line, KPIs, footer, GEN stamp) were stuck at 2026-11-14 / 419 docs; synced to the runtime-computed totals (439 docs, 92 days, 33,727 tests, 1,118 root causes, 2,799 files). |
 | 2026-12-01 | [2026-12-01-nova-emulator-site-check-modules-xhr.md](2026-12-01-nova-emulator-site-check-modules-xhr.md) | Fresh APK on the emulator (Pad not connected): GitHub and CNN 0 script errors; MDN 1 (HTMLDialogElement global missing, 142 s ready) and Google 1 (BigInt missing), both new code paths since the 2026-11-25 Pad run. Pad run pending. |
 | 2026-12-01 | [2026-12-01-nova-mem-same-tab-script.md](2026-12-01-nova-mem-same-tab-script.md) | Restored the same-tab memory check (Wikipedia↔BBC, PSS + GL per load) as android/scripts/mem-same-tab.mjs: waits for the load to start and end on the target host, retries navigate, stops if the app dies. Emulator: PSS 150–159 MB over 6 loads (flat). Pad run pending (not connected). |
