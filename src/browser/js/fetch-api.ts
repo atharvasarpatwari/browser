@@ -2,11 +2,11 @@
 // FETCH API — Headers, Response, Request, AbortController, fetch()
 // ─────────────────────────────────────────────────────────────────────────────
 
-import type { JSValue, JSObject, JSFunction } from './values';
+import type { JSValue, JSObject, JSFunction, NativeFunction } from './values';
 import {
   createObject, createArray, createNativeFunction,
   toString, toNumber, callJSFunction,
-  sharedPrototype,
+  sharedPrototype, iterateJS,
 } from './values';
 import type { EventLoop } from './event-loop';
 import { createWiredPromise, fulfillPromise, rejectPromise } from './promise';
@@ -91,6 +91,8 @@ interface RequestInternal {
 interface AbortSignalInternal {
   aborted: boolean;
   reason: JSValue;
+  /** Host callbacks run on abort (AbortSignal.any's combined signal follows its sources through these). */
+  followers?: Array<(reason: JSValue) => void>;
 }
 interface AbortControllerInternal {
   aborted: boolean;
@@ -647,10 +649,10 @@ export function createAbortControllerClass(eventLoop: EventLoop): JSObject {
 
     // AbortController.abort()
     ctrlObj.properties.set('abort', {
-      value: createNativeFunction('abort', () => {
+      value: createNativeFunction('abort', (_t, abortArgs) => {
         if (sigInternal.aborted) return undefined;
         sigInternal.aborted = true;
-        sigInternal.reason = createDOMException('The operation was aborted.', 'AbortError');
+        sigInternal.reason = abortArgs[0] !== undefined ? abortArgs[0] : createDOMException('The operation was aborted.', 'AbortError');
         ctrlInternal.aborted = true;
         ctrlInternal.reason = sigInternal.reason;
 
@@ -679,6 +681,7 @@ export function createAbortControllerClass(eventLoop: EventLoop): JSObject {
           evtObj.properties.set('type', { value: 'abort', writable: false, enumerable: true, configurable: false });
           try { callJSFunction(onAbort as JSFunction, signalObj, [evtObj]); } catch { /* swallow */ }
         }
+        for (const follow of sigInternal.followers ?? []) follow(sigInternal.reason);
 
         return undefined;
       }),
@@ -691,6 +694,48 @@ export function createAbortControllerClass(eventLoop: EventLoop): JSObject {
 
     return ctrlObj;
   };
+  return ctor;
+}
+
+/**
+ * The AbortSignal global: `abort(reason)`, `timeout(ms)` and `any(signals)`, each a fresh controller's signal.
+ * It was missing, so Google's xjs failed on `AbortSignal.any` ("reading 'any'"). Constructing it throws, as in
+ * browsers. ponytail: signals are not linked to this prototype, so `instanceof AbortSignal` is false.
+ */
+export function createAbortSignalClass(eventLoop: EventLoop, controllerClass: JSObject): JSObject {
+  const fresh = (): { signal: JSObject; abort: (reason: JSValue) => void } => {
+    const ctrl = controllerClass.nativeFn!(undefined, []) as JSObject;
+    const abortFn = ctrl.properties.get('abort')!.value as JSObject;
+    return {
+      signal: ctrl.properties.get('signal')!.value as JSObject,
+      abort: (reason) => { abortFn.nativeFn!(ctrl, [reason]); },
+    };
+  };
+  const ctor = createObject(null);
+  ctor.callable = true;
+  ctor.nativeFn = () => { throw new TypeError('Illegal constructor'); };
+  const statics: Record<string, NativeFunction> = {
+    abort: (_t, a) => { const f = fresh(); f.abort(a[0] !== undefined ? a[0] : createDOMException('signal is aborted without reason', 'AbortError')); return f.signal; },
+    timeout: (_t, a) => {
+      const f = fresh();
+      eventLoop.schedule(() => f.abort(createDOMException('signal timed out', 'TimeoutError')), Math.max(0, toNumber(a[0])));
+      return f.signal;
+    },
+    any: (_t, a) => {
+      const f = fresh();
+      const sources = a[0] && typeof a[0] === 'object' ? [...iterateJS(a[0] as JSObject)] : [];
+      for (const src of sources) {
+        const st = signalState.get(src as JSObject);
+        if (!st) continue;
+        if (st.aborted) { f.abort(st.reason); break; }
+        (st.followers ??= []).push((reason) => f.abort(reason));
+      }
+      return f.signal;
+    },
+  };
+  for (const [name, fn] of Object.entries(statics)) {
+    ctor.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
+  }
   return ctor;
 }
 

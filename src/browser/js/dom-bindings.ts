@@ -573,7 +573,7 @@ const TAG_INTERFACE: Record<string, string> = {
   select: 'HTMLSelectElement', option: 'HTMLOptionElement', textarea: 'HTMLTextAreaElement', label: 'HTMLLabelElement',
   div: 'HTMLDivElement', span: 'HTMLSpanElement', p: 'HTMLParagraphElement', ul: 'HTMLUListElement', ol: 'HTMLOListElement', li: 'HTMLLIElement',
   table: 'HTMLTableElement', tr: 'HTMLTableRowElement', td: 'HTMLTableCellElement', th: 'HTMLTableCellElement',
-  script: 'HTMLScriptElement', style: 'HTMLStyleElement', link: 'HTMLLinkElement', meta: 'HTMLMetaElement', iframe: 'HTMLIFrameElement',
+  script: 'HTMLScriptElement', style: 'HTMLStyleElement', link: 'HTMLLinkElement', meta: 'HTMLMetaElement', iframe: 'HTMLIFrameElement', dialog: 'HTMLDialogElement',
   canvas: 'HTMLCanvasElement', video: 'HTMLVideoElement', audio: 'HTMLAudioElement', body: 'HTMLBodyElement', html: 'HTMLHtmlElement',
   head: 'HTMLHeadElement', template: 'HTMLTemplateElement', h1: 'HTMLHeadingElement', h2: 'HTMLHeadingElement', h3: 'HTMLHeadingElement',
   h4: 'HTMLHeadingElement', h5: 'HTMLHeadingElement', h6: 'HTMLHeadingElement', br: 'HTMLBRElement', hr: 'HTMLHRElement', svg: 'SVGElement',
@@ -2545,6 +2545,36 @@ function defineTreeApis(obj: JSObject, el: DomElement, domTree: IDomTree): void 
       value: undefined, writable: true, enumerable: true, configurable: true,
       getter: createNativeFunction('get open', () => el.attributes.has('open')),
       setter: createNativeFunction('set open', (_t, args) => { setDetailsOpen(el, toBoolean(args[0]), domTree); return undefined; }),
+    });
+  }
+  if (el.tagName.toLowerCase() === 'dialog') {
+    // show()/showModal()/close() as the `open` attribute, returnValue, and a `close` event. HTMLDialogElement
+    // was missing, so MDN's `"closedBy" in HTMLDialogElement.prototype` threw. ponytail: no top layer,
+    // ::backdrop, inertness or Esc handling; showModal() shows the dialog like show().
+    let returnValue = '';
+    const open = (): JSValue => { if (!el.attributes.has('open')) domTree.setAttribute(el, 'open', ''); return undefined; };
+    for (const name of ['show', 'showModal']) {
+      obj.properties.set(name, { value: createNativeFunction(name, open), writable: true, enumerable: true, configurable: true });
+    }
+    obj.properties.set('close', {
+      value: createNativeFunction('close', (_t, args) => {
+        if (!el.attributes.has('open')) return undefined;
+        if (args[0] !== undefined) returnValue = toString(args[0]);
+        domTree.removeAttribute(el, 'open');
+        dispatchDomEvent(el, 'close', domTree);
+        return undefined;
+      }),
+      writable: true, enumerable: true, configurable: true,
+    });
+    obj.properties.set('open', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get open', () => el.attributes.has('open')),
+      setter: createNativeFunction('set open', (_t, args) => { if (toBoolean(args[0])) open(); else domTree.removeAttribute(el, 'open'); return undefined; }),
+    });
+    obj.properties.set('returnValue', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get returnValue', () => returnValue),
+      setter: createNativeFunction('set returnValue', (_t, args) => { returnValue = toString(args[0]); return undefined; }),
     });
   }
 }

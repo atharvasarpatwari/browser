@@ -442,7 +442,7 @@ export function toString(val: JSValue): string {
     return String(val);
   }
   if (typeof val === 'string') return val;
-  if (typeof val === 'bigint') return val.toString() + 'n';
+  if (typeof val === 'bigint') return val.toString(); // String(1n) is "1"; the n is only console notation
   if (typeof val === 'object' && val !== null) {
     const obj = val as JSObjectWithMeta;
     if (obj.__type_override === 'symbol') {

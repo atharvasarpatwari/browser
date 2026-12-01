@@ -11,12 +11,12 @@ import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
 import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from './history-bindings';
 import { EventLoop, bindTimers, bindQueueMicrotask } from './event-loop';
 import { createPromiseConstructor, createPromiseObj, fulfillPromise } from './promise';
-import { createObject, snapshotSharedPrototypes, constructJS, constructorPrototype, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
+import { createObject, snapshotSharedPrototypes, constructJS, constructorPrototype, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, toPrimitive, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
 import type { JSValue, JSObject, JSObjectWithMeta } from './values';
 import { IntersectionObserver } from '../rendering/intersection-observer';
 import {
   createHeadersClass, createResponseClass, createRequestClass,
-  createAbortControllerClass, createFetchFn,
+  createAbortControllerClass, createAbortSignalClass, createFetchFn,
 } from './fetch-api';
 import { createXMLHttpRequestClass } from './xhr';
 import { createWebSocketClass } from './websocket-api';
@@ -485,6 +485,13 @@ export function createGlobalEnv(
     MAX_SAFE_INTEGER: Number.MAX_SAFE_INTEGER, MIN_SAFE_INTEGER: Number.MIN_SAFE_INTEGER,
     MAX_VALUE: Number.MAX_VALUE, MIN_VALUE: Number.MIN_VALUE, EPSILON: Number.EPSILON,
     POSITIVE_INFINITY: Infinity, NEGATIVE_INFINITY: -Infinity, NaN: NaN,
+  });
+  // BigInt(value): primitives through the host conversion (RangeError for 1.5, SyntaxError for "x", TypeError for
+  // Symbol). It was missing, so Google's xjs failed with "BigInt is not a function".
+  env.setLocal('BigInt', createNativeFunction('BigInt', (_t, a) => BigInt(toPrimitive(a[0], 'number') as string | number | bigint | boolean)));
+  statics(env.get('BigInt'), {
+    asIntN: nativeFn('asIntN', (_t, a) => BigInt.asIntN(toNumber(a[0]), a[1] as bigint)),
+    asUintN: nativeFn('asUintN', (_t, a) => BigInt.asUintN(toNumber(a[0]), a[1] as bigint)),
   });
   env.setLocal('escape', nativeFn('escape', (_t, a) => escape(toString(a[0]))));
   env.setLocal('unescape', nativeFn('unescape', (_t, a) => unescape(toString(a[0]))));
@@ -2641,7 +2648,9 @@ export function createGlobalEnv(
   env.setLocal('Headers', createHeadersClass(eventLoop));
   env.setLocal('Response', createResponseClass(eventLoop));
   env.setLocal('Request', createRequestClass(eventLoop));
-  env.setLocal('AbortController', createAbortControllerClass(eventLoop));
+  const abortControllerClass = createAbortControllerClass(eventLoop);
+  env.setLocal('AbortController', abortControllerClass);
+  env.setLocal('AbortSignal', createAbortSignalClass(eventLoop, abortControllerClass));
   env.setLocal('fetch', createFetchFn(eventLoop, platformFetch, resourceEnforcer, pageOrigin, corsEngine));
 
   // XMLHttpRequest

@@ -271,6 +271,31 @@ function continuesHere(stmt: AST.Statement, sig: ContinueSignal): boolean {
   return !sig.label || ((stmt as { __labels?: string[] }).__labels?.includes(sig.label) ?? false);
 }
 
+const BIGINT_OPS = new Set(['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>', '>>>']);
+/**
+ * `op` when an operand is a BigInt: the host operator, which throws the spec's TypeError when a BigInt meets a
+ * Number ("Cannot mix BigInt and other types") and RangeError on `/ 0n`. Null when neither is a BigInt.
+ * Every operator used toNumber, so `10n * 3n` was the Number 30 and `7n / 2n` was 3.5 (Google's xjs).
+ */
+function bigintArith(op: string, a: JSValue, b: JSValue): { value: JSValue } | null {
+  if (!BIGINT_OPS.has(op) || (typeof a !== 'bigint' && typeof b !== 'bigint')) return null;
+  const x = a as bigint, y = b as bigint;
+  switch (op) {
+    case '+': return { value: x + y };
+    case '-': return { value: x - y };
+    case '*': return { value: x * y };
+    case '/': return { value: x / y };
+    case '%': return { value: x % y };
+    case '**': return { value: x ** y };
+    case '&': return { value: x & y };
+    case '|': return { value: x | y };
+    case '^': return { value: x ^ y };
+    case '<<': return { value: x << y };
+    case '>>': return { value: x >> y };
+    default: return { value: (x as unknown as number) >>> (y as unknown as number) }; // TypeError for BigInts, as in browsers
+  }
+}
+
 /** Source-ish text for a callee in "x is not a function" (a, a.b, a[...]). */
 function calleeText(e: AST.Expression | AST.Node): string {
   const n = e as AST.Expression;
@@ -1605,10 +1630,10 @@ export class Interpreter {
     }
     const val = this.evalExpr(expr.argument, env);
     switch (expr.operator) {
-      case '-': return -toNumber(val);
+      case '-': return typeof val === 'bigint' ? -val : -toNumber(val);
       case '+': return toNumber(val);
       case '!': return !toBoolean(val);
-      case '~': return ~toNumber(val);
+      case '~': return typeof val === 'bigint' ? ~val : ~toNumber(val);
       default: return val;
     }
   }
@@ -1620,15 +1645,17 @@ export class Interpreter {
       const key = expr.argument.computed
         ? toPropertyKey(this.evalExpr(expr.argument.property, env))
         : (expr.argument.property as AST.Identifier).name;
-      const old = toNumber(obj.properties.get(key)?.value);
-      const newVal = expr.operator === '++' ? old + 1 : old - 1;
+      const prev = obj.properties.get(key)?.value;
+      const old = typeof prev === 'bigint' ? prev : toNumber(prev);
+      const newVal = typeof old === 'bigint' ? (expr.operator === '++' ? old + 1n : old - 1n) : (expr.operator === '++' ? old + 1 : old - 1);
       obj.properties.set(key, { value: newVal, writable: true, enumerable: true, configurable: true });
       return expr.prefix ? newVal : old;
     }
     const name = (expr.argument as AST.Identifier)?.name;
     if (!name) return 0;
-    const old = toNumber(env.get(name));
-    const newVal = expr.operator === '++' ? old + 1 : old - 1;
+    const prev = env.get(name);
+    const old = typeof prev === 'bigint' ? prev : toNumber(prev);
+    const newVal = typeof old === 'bigint' ? (expr.operator === '++' ? old + 1n : old - 1n) : (expr.operator === '++' ? old + 1 : old - 1);
     env.set(name, newVal);
     return expr.prefix ? newVal : old;
   }
@@ -1637,6 +1664,8 @@ export class Interpreter {
     const left = this.evalExpr(expr.left, env);
     const right = this.evalExpr(expr.right, env);
 
+    const big = expr.operator === '+' ? null : bigintArith(expr.operator, left, right);
+    if (big) return big.value;
     switch (expr.operator) {
       case '+': {
         // ToPrimitive first: `obj + ""` uses the object's valueOf/toString, and a Date or an array
@@ -1644,6 +1673,8 @@ export class Interpreter {
         const l = toPrimitive(left, 'default');
         const r = toPrimitive(right, 'default');
         if (typeof l === 'string' || typeof r === 'string' || (l && typeof l === 'object') || (r && typeof r === 'object')) return toString(l) + toString(r);
+        const bigSum = bigintArith('+', l, r);
+        if (bigSum) return bigSum.value;
         return toNumber(l) + toNumber(r);
       }
       case '-': return toNumber(left) - toNumber(right);
@@ -1706,7 +1737,9 @@ export class Interpreter {
       }
       const current = env.get(name);
       let newVal: JSValue;
-      switch (expr.operator) {
+      const bigCompound = typeof current === 'string' || typeof right === 'string' ? null : bigintArith(expr.operator.slice(0, -1), current, right);
+      if (bigCompound) newVal = bigCompound.value;
+      else switch (expr.operator) {
         case '+=': newVal = (typeof current === 'string' || typeof right === 'string') ? toString(current) + toString(right) : toNumber(current) + toNumber(right); break;
         case '-=': newVal = toNumber(current) - toNumber(right); break;
         case '*=': newVal = toNumber(current) * toNumber(right); break;
@@ -1796,7 +1829,9 @@ export class Interpreter {
         current = undefined;
       }
       let newVal: JSValue;
-      switch (expr.operator) {
+      const bigCompound = typeof current === 'string' || typeof right === 'string' ? null : bigintArith(expr.operator.slice(0, -1), current, right);
+      if (bigCompound) newVal = bigCompound.value;
+      else switch (expr.operator) {
         case '+=': newVal = (typeof current === 'string' || typeof right === 'string') ? toString(current) + toString(right) : toNumber(current) + toNumber(right); break;
         case '-=': newVal = toNumber(current) - toNumber(right); break;
         case '*=': newVal = toNumber(current) * toNumber(right); break;
@@ -2161,6 +2196,14 @@ export class Interpreter {
       };
       if (key in numMethods) return createNativeFunction(key, numMethods[key]);
       return undefined;
+    }
+    if (typeof obj === 'bigint') {
+      const bigMethods: Record<string, NativeFunction> = {
+        toString: (_t: JSValue, a: JSValue[]) => obj.toString(a[0] === undefined ? undefined : toNumber(a[0])),
+        valueOf: () => obj,
+        toLocaleString: (_t: JSValue, a: JSValue[]) => obj.toLocaleString(a[0] === undefined ? undefined : jsToPlain(a[0]) as string, jsToPlain(a[1]) as BigIntToLocaleStringOptions),
+      };
+      return key in bigMethods ? createNativeFunction(key, bigMethods[key]) : undefined;
     }
     if (typeof obj === 'boolean') {
       const boolMethods: Record<string, NativeFunction> = {

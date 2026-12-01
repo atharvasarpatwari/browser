@@ -135,6 +135,11 @@ export class Parser {
         this.advance();
         return { type: 'Literal', value: Number(tok.value), raw: tok.value, loc: { line: tok.line, column: tok.column } };
 
+      case TokenType.BigInt:
+        // `10n`, `0xFFn`: a host bigint. The lexer made the token but nothing parsed it, so `10n` was an object.
+        this.advance();
+        return { type: 'Literal', value: BigInt(tok.value.slice(0, -1)), raw: tok.value, loc: { line: tok.line, column: tok.column } };
+
       case TokenType.String:
         this.advance();
         return { type: 'Literal', value: tok.value, raw: `"${tok.value}"`, loc: { line: tok.line, column: tok.column } };
