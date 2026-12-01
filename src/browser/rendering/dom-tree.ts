@@ -475,7 +475,9 @@ class DomTree implements IDomTree {
   }
 
   querySelector(selector: string): DomElement | null {
-    const root = this.document?.bodyElement ?? this.document?.htmlElement;
+    // From <html> like querySelectorAll: from <body>, document.querySelector('head') was null and BBC's
+    // dotcom-bootstrap (webpack style-loader, insert: 'head') threw "Couldn't find a style target".
+    const root = this.document?.htmlElement ?? this.document?.bodyElement;
     if (!root) return null;
     const selectable = this.toSelectable(root);
     const result = css5QuerySelector(selectable, selector);
