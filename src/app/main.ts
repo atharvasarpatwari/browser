@@ -913,6 +913,7 @@ class ApplicationBootstrap {
     const trackerBlocker = this.container.resolve<ITrackerBlocker>(Tokens.TrackerBlocker);
     this.uninstallAdBlocking = installNetworkAdBlocking(adBlocker, setPlatformFetch, globalThis, {
       trackers: trackerBlocker,
+      pageUrl: () => navController.getCurrentEntry()?.url,
       onBlocked: (kind, _url, byTrackerList) => { if (!byTrackerList) page.recordBlocked(kind); },
     });
     trackerBlocker.on('requestBlocked', (e) => {

@@ -873,7 +873,8 @@ interface IAdBlocker extends IDisposable {
   readonly enabledCategories: ReadonlySet<AdCategory>;
   setEnabled(enabled: boolean): void;
   setCategoryEnabled(category: AdCategory, enabled: boolean): void;
-  shouldBlock(url: string, resourceKind?: string): { blocked: boolean; match?: AdBlockMatch };
+  /** `pageUrl`: the page the request is for. Generic path rules (`/banner/`, `/ads/`…) then skip the page's own site. */
+  shouldBlock(url: string, resourceKind?: string, pageUrl?: string): { blocked: boolean; match?: AdBlockMatch };
   shouldBlockPopup(openerUrl: string, popupUrl: string): boolean;
   shouldRedirect(url: string): string | null;
   detectAntiAdblock(pageSource: string): { detected: boolean; patterns: string[] };
@@ -896,6 +897,13 @@ function extractAdHostname(url: string): string {
   } catch {
     return url.toLowerCase();
   }
+}
+
+/** The registrable domain, roughly. ponytail: last two labels, three under a short second level (co.uk, com.au); use a public suffix list if this misjudges a site. */
+function siteOf(host: string): string {
+  const labels = host.split('.');
+  const n = labels.length >= 3 && labels[labels.length - 1]!.length === 2 && labels[labels.length - 2]!.length <= 3 ? 3 : 2;
+  return labels.slice(-n).join('.');
 }
 
 function extractAdPath(url: string): string {
@@ -1002,8 +1010,12 @@ class AdBlocker implements IAdBlocker {
     this.emit({ kind: 'categoryToggled', category, enabled });
   }
 
-  shouldBlock(url: string, resourceKind?: string): { blocked: boolean; match?: AdBlockMatch } {
+  shouldBlock(url: string, resourceKind?: string, pageUrl?: string): { blocked: boolean; match?: AdBlockMatch } {
     if (!this._enabled) return { blocked: false };
+    // A generic path rule is for ad servers' paths, not a site's own files: microsoft.com's
+    // /clientlib-web-components/banner/ scripts were blocked and its page broke (13 errors).
+    // Compatibility mode (AdHosts.kt) has no path rules at all.
+    const firstParty = pageUrl !== undefined && siteOf(extractAdHostname(url)) === siteOf(extractAdHostname(pageUrl));
 
     const allRules = [...AD_FILTER_RULES, ...this.customRules];
 
@@ -1011,6 +1023,7 @@ class AdBlocker implements IAdBlocker {
       // Skip rules for disabled categories
       if (!this._enabledCategories.has(rule.category)) continue;
 
+      if (firstParty && rule.pattern.startsWith('/')) continue;
       if (matchesAdPattern(url, rule.pattern)) {
         // Validate not a first-party request to the page's own domain
         if (resourceKind === 'script' && this.isFirstPartyToPage(url)) {
@@ -1308,6 +1321,8 @@ interface NetworkBlockingOptions {
    * (that list reports its own stops as 'requestBlocked' events, so a counter skips those).
    */
   readonly onBlocked?: (kind: BlockedKind, url: string, byTrackerList: boolean) => void;
+  /** The page on screen, so generic path rules spare its own site's files. */
+  readonly pageUrl?: () => string | undefined;
 }
 
 /**
@@ -1328,7 +1343,7 @@ function installNetworkAdBlocking(
   const base = target.fetch;
   const blocking = ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    let kind: BlockedKind | null = blocker.shouldBlock(url).blocked ? 'ad' : null;
+    let kind: BlockedKind | null = blocker.shouldBlock(url, undefined, options.pageUrl?.()).blocked ? 'ad' : null;
     let byTrackerList = false;
     if (!kind && options.trackers) {
       const t = options.trackers.shouldBlock(url);
