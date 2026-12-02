@@ -53,6 +53,7 @@ import { PageContextMenuController } from '../components/context-menu/page-conte
 import { PageScrollController } from '../components/page-scroll/page-scroll-controller';
 import { dnsPrefetchHint } from '../../browser/search/speculative-loader';
 import { IncognitoManager, type IIncognitoManager } from '../../browser/settings/incognito';
+import { ReaderMode, renderReaderHtml, isReaderable } from '../../browser/navigation-controls/reader-mode';
 import { setCookieIncognito } from '../../browser/networking/cookie-service';
 import type { DomDocument, DomElement, DomNode, DomTextNode } from '../../browser/rendering/dom-tree';
 import type { ILayoutEngine } from '../../browser/rendering/layout-engine';
@@ -158,6 +159,10 @@ interface ChromeStateSnapshot {
   readonly searchTemplate: string;
   /** True while an incognito (private) session is active. */
   readonly incognito: boolean;
+  /** The current page is an article: reader mode can be offered. */
+  readonly readerModeAvailable: boolean;
+  /** Reader mode is currently rendering the article view. */
+  readonly readerModeActive: boolean;
 }
 
 /**
@@ -214,6 +219,8 @@ interface IBrowserWindowPage extends IDisposable {
 
   // ── Incognito (private browsing) session toggle for external chrome ────────
   setIncognitoExternal(enabled: boolean): void;
+  /** Toggle reader mode for the current page; returns the new active state. */
+  toggleReaderExternal(): boolean;
   /** Find in page for native chrome; `{total, index}` or null when no page is rendered. */
   findInPageExternal(query: string): { total: number; index: number } | null;
   findStepExternal(forward: boolean): { total: number; index: number } | null;
@@ -361,6 +368,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
     if (event.kind === 'navigationStarted') {
       this.search?.onPageLeaving();
       if (event.url) void this.compat?.onNavigationStarted(event.url);
+      // Leaving the page drops reader mode; availability is recomputed when the next document is ready.
+      this.readerAvailable = false;
+      if (this.readerMode.isActive()) this.readerMode.exit();
     }
     switch (event.kind) {
       case 'navigationStarted':
@@ -403,6 +413,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
   private pageContextMenu: PageContextMenuController | null = null;
   private pageScroll: PageScrollController | null = null;
   private incognitoManager: IIncognitoManager | null = null;
+  private readonly readerMode = new ReaderMode();
+  /** Whether the current page qualifies for reader mode (recomputed per page-load). */
+  private readerAvailable = false;
   private tabSessionBridge: TabSessionBridge | null = null;
   private tabPersistence: TabPersistenceManager | null = null;
   private contextManager: TabContextManager | null = null;
@@ -1672,6 +1685,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
       homeUrl: this.getHomeUrl(),
       searchTemplate: this.getSearchTemplate(),
       incognito: this.incognitoManager?.isActive() ?? false,
+      readerModeAvailable: this.readerAvailable,
+      readerModeActive: this.readerMode.isActive(),
     };
   }
 
@@ -1936,6 +1951,22 @@ class BrowserWindowPage implements IBrowserWindowPage {
     setCookieIncognito(enabled);
     this.historyService?.setRecordingPaused?.(enabled); // incognito visits aren't saved
     this.syncAll();
+  }
+
+  toggleReaderExternal(): boolean {
+    if (this.readerMode.isActive()) {
+      this.readerMode.exit();
+      // Repaint the retained page frame over the reader view (same signal a scroll uses to repaint).
+      this.browserEngine?.notifyPageRepainted();
+    } else if (this.readerAvailable) {
+      const doc = this.pageDocumentProvider?.() ?? null;
+      const content = doc ? this.readerMode.enter(doc, this.currentUrl) : null;
+      if (content) {
+        this.contentRenderer?.renderHtml(renderReaderHtml(content, this.currentUrl), { title: content.title });
+      }
+    }
+    this.syncAll();
+    return this.readerMode.isActive();
   }
 
   findInPageExternal(query: string): { total: number; index: number } | null {
@@ -2278,6 +2309,11 @@ class BrowserWindowPage implements IBrowserWindowPage {
 
   onPageDocumentReady(url: string, doc: DomDocument): void {
     this.search?.onPageDocumentReady(url, doc);
+    const available = isReaderable(doc);
+    if (available !== this.readerAvailable) {
+      this.readerAvailable = available;
+      this.syncAll();
+    }
   }
 
   setNavigationController(controller: INavigationController): void {

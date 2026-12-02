@@ -58,6 +58,8 @@ declare global {
       findNext: () => string;
       findPrevious: () => string;
       clearFind: () => void;
+      /** Toggle reader mode for the current page; returns the new active state. */
+      toggleReader: () => boolean;
     };
   }
 }
@@ -114,6 +116,7 @@ export function installAndroidNativeBridge(page: IBrowserWindowPage): void {
     findNext: () => JSON.stringify(page.findStepExternal(true) ?? { total: 0, index: -1 }),
     findPrevious: () => JSON.stringify(page.findStepExternal(false) ?? { total: 0, index: -1 }),
     clearFind: () => { page.clearFindExternal(); },
+    toggleReader: () => page.toggleReaderExternal(),
   };
 
   wireContextMenuDetection(page);

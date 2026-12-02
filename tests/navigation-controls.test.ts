@@ -11,6 +11,8 @@ import { DownloadsService } from '../src/browser/navigation-controls/downloads';
 import { BookmarksService } from '../src/browser/navigation-controls/bookmarks';
 import { HistoryServiceWrapper } from '../src/browser/navigation-controls/history';
 import { ReaderMode } from '../src/browser/navigation-controls/reader-mode';
+import { HtmlParser } from '../src/browser/rendering/html-parser';
+import { DomTree } from '../src/browser/rendering/dom-tree';
 import { PrintManager } from '../src/browser/navigation-controls/print';
 import { ZoomManager, DEFAULT_ZOOM, MIN_ZOOM, MAX_ZOOM, ZOOM_STEP } from '../src/browser/navigation-controls/zoom';
 import { FindInPage } from '../src/browser/navigation-controls/find-in-page';
@@ -586,49 +588,63 @@ describe('HistoryServiceWrapper', () => {
    ============================================================ */
 describe('ReaderMode', () => {
   let reader: ReaderMode;
+  const toDoc = (html: string) => new DomTree().buildFromHtml(new HtmlParser().parse(html).document);
+
+  // Enough body text to clear the article length threshold.
+  const LONG = 'Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. '.repeat(4);
+  const ARTICLE = `<html><head><title>Test Article</title><meta name="author" content="Ada Lovelace"></head><body>
+    <nav><a href="/">Home nav link</a></nav>
+    <article><h1>Headline</h1><nav>Inside nav junk</nav><p>${LONG}</p>
+      <figure><img src="/hero.jpg" alt="Hero"></figure><p>Second paragraph body.</p></article>
+    <aside>Sidebar junk content</aside>
+    <footer>Footer junk</footer>
+  </body></html>`;
 
   beforeEach(() => {
     reader = new ReaderMode();
   });
 
-  it('enter returns content for valid html', () => {
-    const html = '<html><head><title>Test Article</title></head><body><article><p>Hello world</p></article></body></html>';
-    const content = reader.enter(html);
+  it('extracts the article body, title, author and images from the DOM', () => {
+    const content = reader.enter(toDoc(ARTICLE), 'https://example.com/post');
     expect(content).not.toBeNull();
     expect(content!.title).toBe('Test Article');
+    expect(content!.author).toBe('Ada Lovelace');
+    expect(content!.content).toContain('Second paragraph body.');
+    expect(content!.content).toContain('<img src="/hero.jpg"');
+    expect(content!.readingTimeMinutes).toBeGreaterThanOrEqual(1);
   });
 
-  it('enter returns null for empty html', () => {
-    expect(reader.enter('')).toBeNull();
+  it('drops boilerplate (nav inside and around the article, aside, footer)', () => {
+    const content = reader.enter(toDoc(ARTICLE))!;
+    expect(content.content).not.toContain('Home nav link');   // nav sibling: outside the article root
+    expect(content.content).not.toContain('Inside nav junk');  // nav inside article: dropped by SKIP_TAGS
+    expect(content.content).not.toContain('Sidebar junk');
+    expect(content.content).not.toContain('Footer junk');
   });
 
-  it('isActive returns true after enter', () => {
-    reader.enter('<html><body><p>test</p></body></html>');
-    expect(reader.isActive()).toBe(true);
-  });
-
-  it('isActive returns false after exit', () => {
-    reader.enter('<html><body><p>test</p></body></html>');
-    reader.exit();
+  it('returns null (not an article) when there is no <article>/<main>', () => {
+    const content = reader.enter(toDoc(`<html><body><div><p>${LONG}</p></div></body></html>`));
+    expect(content).toBeNull();
     expect(reader.isActive()).toBe(false);
   });
 
-  it('exit emits event', () => {
+  it('returns null for an article below the length threshold', () => {
+    expect(reader.enter(toDoc('<html><body><article><p>Too short.</p></article></body></html>'))).toBeNull();
+  });
+
+  it('isActive/getContent track enter+exit and exit emits', () => {
     const handler = vi.fn();
     reader.onEvent(handler);
-    reader.enter('<html><body><p>test</p></body></html>');
+    reader.enter(toDoc(ARTICLE));
+    expect(reader.isActive()).toBe(true);
     reader.exit();
+    expect(reader.isActive()).toBe(false);
+    expect(reader.getContent()).toBeNull();
     expect(handler).toHaveBeenCalledWith(expect.objectContaining({ kind: 'exited' }));
   });
 
-  it('getContent returns null after exit', () => {
-    reader.enter('<html><body><p>test</p></body></html>');
-    reader.exit();
-    expect(reader.getContent()).toBeNull();
-  });
-
   it('dispose cleans up', () => {
-    reader.enter('<html><body><p>test</p></body></html>');
+    reader.enter(toDoc(ARTICLE));
     reader.dispose();
     expect(reader.isActive()).toBe(false);
   });

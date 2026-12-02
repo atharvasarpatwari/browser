@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ChromeReaderMode
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -131,6 +132,12 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
                         if (!onNewTabPage && pageUrl != null) {
                             HorizontalDivider()
                             MenuEntry("Find in page", Icons.Filled.Search) { close(); viewModel.openFind() }
+                            if (viewModel.readerAvailable.value) {
+                                MenuEntry(
+                                    if (viewModel.readerActive.value) "Exit reader mode" else "Reader mode",
+                                    Icons.AutoMirrored.Filled.ChromeReaderMode,
+                                ) { close(); viewModel.toggleReader() }
+                            }
                             MenuEntry("Share page", Icons.Filled.Share) { close(); viewModel.shareUrl(pageTitle, pageUrl) }
                             MenuEntry("Copy link", Icons.Filled.ContentCopy) { close(); viewModel.copyToClipboard("URL", pageUrl) }
                             // Nova's inspector: the page's element tree and console log (the engine's nova://devtools snapshot).
