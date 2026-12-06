@@ -155,6 +155,15 @@ function compare(left: JSValue, right: JSValue, op: (a: number | string, b: numb
   return op(toNumber(l), toNumber(r));
 }
 
+/**
+ * Whether a function has a `prototype`: arrow and async functions do not (async generators do). Preact renders
+ * a component with `'prototype' in H && H.prototype.render`, so an arrow component threw "reading 'render'" (Apple).
+ * ponytail: object-literal methods and bound functions have none either; they are not told apart from `function`.
+ */
+function hasPrototypeProperty(fn: JSFunction): boolean {
+  return !fn.isArrow && (!fn.async || fn.generator);
+}
+
 type ClassField = { key: string; init: AST.Expression | null };
 type ClassWithFields = JSObject & { __fields?: ClassField[]; __fieldEnv?: Environment };
 
@@ -299,6 +308,13 @@ function bigintArith(op: string, a: JSValue, b: JSValue): { value: JSValue } | n
     case '>>': return { value: x >> y };
     default: return { value: (x as unknown as number) >>> (y as unknown as number) }; // TypeError for BigInts, as in browsers
   }
+}
+
+/** `a ||= b`, `a &&= b`, `a ??= b` when `a` already decides: nothing is assigned and `b` is not evaluated. */
+function logicalAssignmentDone(op: string, current: JSValue): boolean {
+  if (op === '||=') return toBoolean(current);
+  if (op === '&&=') return !toBoolean(current);
+  return op === '??=' && current !== null && current !== undefined;
 }
 
 /** Source-ish text for a callee in "x is not a function" (a, a.b, a[...]). */
@@ -1746,7 +1762,8 @@ export class Interpreter {
           if (proxySlots(o)) return hasProperty(o, key); // a Proxy's has trap answers
           if (o.properties?.has(key)) return true;
         }
-        return 'closure' in (right as object) && ['length', 'name', 'prototype', 'call', 'apply', 'bind'].includes(key);
+        if (!('closure' in (right as object))) return false;
+        return key === 'prototype' ? hasPrototypeProperty(right as unknown as JSFunction) : ['length', 'name', 'call', 'apply', 'bind'].includes(key);
       }
       default: return undefined;
     }
@@ -1767,11 +1784,14 @@ export class Interpreter {
   }
 
   private evalAssignment(expr: AST.AssignmentExpression, env: Environment): JSValue {
-    const right = this.evalExpr(expr.right, env);
+    // Order (spec): the target's object and key, then its current value (compound), then the right side.
+    // The right side used to come first, so Apple's `(e=e||{}).renderer=e.renderer||a` read `e.renderer`
+    // before `e` was set. `||=`, `&&=` and `??=` don't evaluate the right side when they don't assign.
 
     // Destructuring assignment (`({g: _.ei, h} = v)`, `[a, b] = [b, a]`): the left side parses as an object or
     // array literal. It assigned nothing, so Google's xjs read `_.ei.values()` of undefined.
     if (expr.left.type === 'ObjectExpression' || expr.left.type === 'ArrayExpression') {
+      const right = this.evalExpr(expr.right, env);
       this.assignTarget(expr.left, right, env);
       return right;
     }
@@ -1779,10 +1799,13 @@ export class Interpreter {
     if (expr.left.type === 'Identifier') {
       const name = expr.left.name;
       if (expr.operator === '=') {
+        const right = this.evalExpr(expr.right, env);
         env.set(name, right);
         return right;
       }
       const current = env.get(name);
+      if (logicalAssignmentDone(expr.operator, current)) return current;
+      const right = this.evalExpr(expr.right, env);
       let newVal: JSValue;
       const bigCompound = typeof current === 'string' || typeof right === 'string' ? null : bigintArith(expr.operator.slice(0, -1), current, right);
       if (bigCompound) newVal = bigCompound.value;
@@ -1798,10 +1821,7 @@ export class Interpreter {
         case '<<=': newVal = toNumber(current) << toNumber(right); break;
         case '>>=': newVal = toNumber(current) >> toNumber(right); break;
         case '>>>=': newVal = toNumber(current) >>> toNumber(right); break;
-        case '??=': newVal = (current !== null && current !== undefined) ? current : right; break;
-        case '||=': newVal = toBoolean(current) ? current : right; break;
-        case '&&=': newVal = toBoolean(current) ? right : current; break;
-        default: newVal = right;
+        default: newVal = right; // ??= ||= &&= that got here assign the right side
       }
       env.set(name, newVal);
       return newVal;
@@ -1809,7 +1829,10 @@ export class Interpreter {
 
     if (expr.left.type === 'MemberExpression') {
       const obj = this.evalExpr(expr.left.object, env) as JSObject;
-      if (typeof obj !== 'object' || obj === null) return right;
+      if (typeof obj !== 'object' || obj === null) {
+        if (expr.left.computed) this.evalExpr(expr.left.property, env);
+        return this.evalExpr(expr.right, env);
+      }
       // Functions carry no property map until they need one. Assigning to one (`f.x = 1`,
       // jQuery's `$.fn`, `NS.util = …`) used to crash with "Cannot read properties of undefined
       // (reading 'get')", killing the script; Google's search page died exactly there.
@@ -1818,6 +1841,7 @@ export class Interpreter {
         ? toPropertyKey(this.evalExpr(expr.left.property, env))
         : (expr.left.property as AST.Identifier).name;
       if (expr.operator === '=') {
+        const right = this.evalExpr(expr.right, env);
         if (proxySlots(obj)) { reflectSet(obj, key, right, obj); return right; } // a Proxy's set trap decides
         const existingDesc = obj.properties.get(key);
         // A setter may be inherited (class `set x(v)`, defineProperty on a prototype); it used to
@@ -1877,6 +1901,8 @@ export class Interpreter {
       } else {
         current = undefined;
       }
+      if (logicalAssignmentDone(expr.operator, current)) return current;
+      const right = this.evalExpr(expr.right, env);
       let newVal: JSValue;
       const bigCompound = typeof current === 'string' || typeof right === 'string' ? null : bigintArith(expr.operator.slice(0, -1), current, right);
       if (bigCompound) newVal = bigCompound.value;
@@ -1892,10 +1918,7 @@ export class Interpreter {
         case '<<=': newVal = toNumber(current) << toNumber(right); break;
         case '>>=': newVal = toNumber(current) >> toNumber(right); break;
         case '>>>=': newVal = toNumber(current) >>> toNumber(right); break;
-        case '??=': newVal = (current !== null && current !== undefined) ? current : right; break;
-        case '||=': newVal = toBoolean(current) ? current : right; break;
-        case '&&=': newVal = toBoolean(current) ? right : current; break;
-        default: newVal = right;
+        default: newVal = right; // ??= ||= &&= that got here assign the right side
       }
       if (proxySlots(obj)) { reflectSet(obj, key, newVal, obj); return newVal; }
       obj.properties.has(key) && obj.properties.get(key)!.setter
@@ -1904,7 +1927,7 @@ export class Interpreter {
       return newVal;
     }
 
-    return right;
+    return this.evalExpr(expr.right, env);
   }
 
   /** Assign to a destructuring target: a name, a member, or an object/array literal read as a pattern (nested, defaults, rest). */
@@ -2220,7 +2243,7 @@ export class Interpreter {
       if (key === 'name') return fn.name ?? '';
       if (key === 'arguments') return undefined;
       if (key === 'caller') return undefined;
-      if (key === 'prototype' && !fn.isArrow) return functionPrototypeObject(fn);
+      if (key === 'prototype' && hasPrototypeProperty(fn)) return functionPrototypeObject(fn);
       // call/apply/bind as values (`typeof fn.bind`, `var call = fn.call`); invoking them through
       // a member call is handled in evalCall, this covers everything else.
       const fnMethod = functionMethod(fn, key);
@@ -2329,7 +2352,7 @@ export class Interpreter {
         if (key === 'caller') return undefined;
         const fnMethod = functionMethod(fn, key);
         if (fnMethod) return fnMethod;
-        if (key === 'prototype' && !fn.isArrow) {
+        if (key === 'prototype' && hasPrototypeProperty(fn)) {
           const existing = o.properties?.get('prototype');
           if (existing) return existing.value;
           let protoObj = (o as any).__proto_obj;
