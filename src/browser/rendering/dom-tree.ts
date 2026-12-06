@@ -361,9 +361,11 @@ class SelectableDomNode implements SelectableElement {
 
   private readonly _element: DomElement;
   private readonly _domTree: DomTree;
-  private _parent: SelectableElement | null = undefined as unknown as SelectableElement | null;
-  private _children: SelectableElement[] = undefined as unknown as SelectableElement[];
-  private _resolved = false;
+  // The child list as last read, and the array it was read from. Both were resolved once and kept (adapters are
+  // cached per element), so once a query had walked <head>, a script added there later was invisible to
+  // querySelector: CNN's OneTrust stub could not find its own tag and threw "reading 'hasAttribute'" of null.
+  private _children: SelectableElement[] | null = null;
+  private _childrenOf: readonly DomNode[] | null = null;
 
   constructor(element: DomElement, domTree: DomTree) {
     this._element = element;
@@ -373,29 +375,29 @@ class SelectableDomNode implements SelectableElement {
   }
 
   get parent(): SelectableElement | null {
-    if (!this._resolved) this._resolve();
-    return this._parent;
+    const p = this._element.parent;
+    return p != null && p.nodeType === 'element' ? this._domTree.toSelectable(p as DomElement) : null;
   }
 
   get children(): readonly SelectableElement[] {
-    if (!this._resolved) this._resolve();
+    const kids = this._element.children;
+    if (this._children === null || this._childrenOf !== kids) { // re-read after an insert/remove, or a replaced array
+      this._childrenOf = kids;
+      this._children = kids
+        .filter((c): c is DomElement => c.nodeType === 'element')
+        .map(c => this._domTree.toSelectable(c as DomElement));
+    }
     return this._children;
+  }
+
+  /** The element's child list changed in place (DomTree insert/append/remove). */
+  childrenChanged(): void {
+    this._children = null;
   }
 
   /** Return the original DomElement this adapter wraps. */
   get domElement(): DomElement {
     return this._element;
-  }
-
-  private _resolve(): void {
-    this._resolved = true;
-    const p = this._element.parent;
-    this._parent = (p != null && p.nodeType === 'element')
-      ? this._domTree.toSelectable(p as DomElement)
-      : null;
-    this._children = this._element.children
-      .filter((c): c is DomElement => c.nodeType === 'element')
-      .map(c => this._domTree.toSelectable(c as DomElement));
   }
 }
 
@@ -418,6 +420,7 @@ class DomTree implements IDomTree {
   private record(m: DomMutation, change: DomChange | null): void {
     this.mutations.push(m);
     this._mutationCount++;
+    if (change?.type === 'childList') this.selectableCache.get(change.target as DomElement)?.childrenChanged();
     if (change) for (const l of this.changeListeners) l(change);
   }
   private readonly idIndex = new Map<string, DomElement>();

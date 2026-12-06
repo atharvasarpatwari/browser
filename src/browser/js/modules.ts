@@ -36,6 +36,8 @@ interface ModuleRecord {
   status: 'loaded' | 'instantiated' | 'evaluating' | 'evaluated' | 'failed';
   error?: unknown;
   namespace?: JSObject;
+  /** Settles when a body with top-level await finishes. */
+  done?: Promise<void>;
 }
 
 /** The most modules one page may load (a runaway graph stops here). */
@@ -60,14 +62,18 @@ export class ModuleLoader {
     globalEnv.moduleLoader = this;
   }
 
-  /** Runs one `<script type="module">`: an external address, or inline source. Throws the module's error. */
-  async runScript(url: string | null, inlineSource?: string): Promise<void> {
+  /**
+   * Runs one `<script type="module">`: an external address, or inline source. Throws the module's error. A body
+   * with top-level await is not waited for (the page goes on, as in browsers); its later error goes to `onLateError`.
+   */
+  async runScript(url: string | null, inlineSource?: string, onLateError?: (err: unknown) => void): Promise<void> {
     const root = url === null
       ? this.fromSource(`${this.options.baseUrl}#module-${++this.inlineCount}`, inlineSource ?? '', this.options.baseUrl)
       : await this.load(url);
     await this.loadGraph(root);
     this.instantiate(root);
     this.evaluate(root);
+    root.done?.catch((err) => onLateError?.(err));
   }
 
   /** `import(specifier)` from code in module `referrer` (or a classic script: null). */
@@ -79,6 +85,7 @@ export class ModuleLoader {
       await this.loadGraph(rec);
       this.instantiate(rec);
       this.evaluate(rec);
+      await rec.done;
       return this.namespaceOf(rec);
     })().then(
       (ns) => fulfillPromise(promise, ns),
@@ -216,24 +223,34 @@ export class ModuleLoader {
     try {
       for (const url of rec.requests) this.evaluate(this.record(url));
       (globalThis as any).__modlog?.('eval ' + rec.url);
-      this.interp().evaluateModule(rec.body, rec.env);
+      const pending = this.interp().evaluateModule(rec.body, rec.env);
+      // ponytail: modules importing one with top-level await run without waiting for it; only the script's root,
+      // and import(), wait.
+      if (pending) {
+        rec.done = pending.catch((err) => { this.fail(rec, err); throw err; });
+        rec.done.catch(() => undefined); // nobody may await a dependency's: not an unhandled rejection
+      }
       (globalThis as any).__modlog?.('done ' + rec.url);
       rec.status = 'evaluated';
     } catch (err) {
-      // Where it failed: the last statement run (it may be inside a function another module defined).
-      // A page error object carries where it was first thrown; else the last statement run.
-      const thrown = err && typeof err === 'object' && 'value' in err ? (err as { value: JSValue }).value : undefined;
-      const line = thrown && typeof thrown === 'object' ? (thrown as JSObject).properties?.get('lineNumber')?.value : undefined;
-      const column = thrown && typeof thrown === 'object' ? (thrown as JSObject).properties?.get('columnNumber')?.value : undefined;
-      const at = typeof line === 'number' ? { line, column: typeof column === 'number' ? column : 0 } : this.interp().lastLoc;
-      // Once: the same error is re-thrown by every module that imports the failed one.
-      if (err instanceof Error && at && !/ \((in \S+|at line \d+:\d+, running \S+)\)$/.test(err.message)) {
-        err.message += ` (at line ${at.line}:${at.column}, running ${rec.url})`;
-      }
-      rec.status = 'failed';
-      rec.error = err;
+      this.fail(rec, err);
       throw err;
     }
+  }
+
+  private fail(rec: ModuleRecord, err: unknown): void {
+    // Where it failed: the last statement run (it may be inside a function another module defined).
+    // A page error object carries where it was first thrown; else the last statement run.
+    const thrown = err && typeof err === 'object' && 'value' in err ? (err as { value: JSValue }).value : undefined;
+    const line = thrown && typeof thrown === 'object' ? (thrown as JSObject).properties?.get('lineNumber')?.value : undefined;
+    const column = thrown && typeof thrown === 'object' ? (thrown as JSObject).properties?.get('columnNumber')?.value : undefined;
+    const at = typeof line === 'number' ? { line, column: typeof column === 'number' ? column : 0 } : this.interp().lastLoc;
+    // Once: the same error is re-thrown by every module that imports the failed one.
+    if (err instanceof Error && at && !/ \((in \S+|at line \d+:\d+, running \S+)\)$/.test(err.message)) {
+      err.message += ` (at line ${at.line}:${at.column}, running ${rec.url})`;
+    }
+    rec.status = 'failed';
+    rec.error = err;
   }
 
   private exportValue(rec: ModuleRecord, name: string, seen: Set<ModuleRecord>): JSValue {
