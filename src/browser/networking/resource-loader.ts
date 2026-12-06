@@ -389,10 +389,12 @@ class ResourceLoader implements IResourceLoader {
 
       // ── Populate cache ────────────────────────────────────────────────────
       // no-store is never kept; no-cache / max-age=0 (most HTML pages) only with a validator,
-      // since without one the 5-minute default TTL would serve a stale page.
+      // since without one the 5-minute default TTL would serve a stale page. A file to save
+      // (attachment) isn't kept either: a page load reads only its headers (RawSocketHttpClient).
       const etag = res.headers.get('etag') ?? null;
       const lastModified = res.headers.get('last-modified') ?? null;
-      const storable = !/no-store/.test(cacheControl) && (!mustRevalidate || etag !== null || lastModified !== null);
+      const storable = !/no-store/.test(cacheControl) && (!mustRevalidate || etag !== null || lastModified !== null)
+        && !/^\s*attachment/i.test(res.headers.get('content-disposition') ?? '');
       if (this.cache && storable && !isPost && res.statusCode >= 200 && res.statusCode < 400) {
         const immutable = cacheControl.includes('immutable');
 

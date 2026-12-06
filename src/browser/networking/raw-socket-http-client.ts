@@ -59,6 +59,9 @@ export class RawSocketTimeoutError extends RawSocketError {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const CRLF = encodeUtf8('\r\n');
+const HEAD_END = encodeUtf8('\r\n\r\n');
+/** Status line and headers of a 2xx `Content-Disposition: attachment` response. */
+const ATTACHMENT_HEAD = /^HTTP\/[\d.]+\s+2\d\d\b[\s\S]*\r\ncontent-disposition:[ \t]*attachment/i;
 
 function decodeChunkedBody(raw: Uint8Array): Uint8Array {
   const result: Uint8Array[] = [];
@@ -173,6 +176,12 @@ class RawSocketHttpClient implements IHttpClient {
     headerLines.push('', '');
     const requestBytes = encodeUtf8(headerLines.join('\r\n'));
 
+    // A page load (it asks for HTML) answered with a file to save stops at the headers: the
+    // downloader fetches the file again (PageLoader → nova.downloads.start), so its body is not read here.
+    // ponytail: a script fetch() that sends Accept: text/html to an attachment gets an empty body too.
+    const accept = [...(request.headers ?? [])].find(([k]) => k.toLowerCase() === 'accept')?.[1] ?? '';
+    let checkHead = /^\s*text\/html/i.test(accept);
+
     return new Promise<HttpResponseSpec>((resolve, reject) => {
       let settled = false;
       let handle: ISocketHandle | null = null;
@@ -218,7 +227,22 @@ class RawSocketHttpClient implements IHttpClient {
         const tunneled = this.socksProxy !== undefined || this.httpProxy !== undefined;
         handle = await this.openRawSocket({ hostname, port, useTls, timeoutMs, signal });
         unsubData = handle.onEvent('data', (chunk) => {
-          if (chunk instanceof Uint8Array) chunks.push(chunk);
+          if (!(chunk instanceof Uint8Array)) return;
+          chunks.push(chunk);
+          if (!checkHead) return;
+          const raw = concatBytes(chunks);
+          const headEnd = indexOfBytes(raw, HEAD_END);
+          if (headEnd === -1) return;
+          checkHead = false;
+          if (!ATTACHMENT_HEAD.test(decodeUtf8(raw.subarray(0, headEnd)))) return;
+          finish(async () => {
+            if (handle) void handle.destroy();
+            try {
+              resolve(await this.parseHttpResponse(raw.subarray(0, headEnd + HEAD_END.length), request.url));
+            } catch (err) {
+              reject(err instanceof Error ? err : new RawSocketError(String(err)));
+            }
+          });
         });
         unsubEnd = handle.onEvent('end', () => {
           finish(async () => {

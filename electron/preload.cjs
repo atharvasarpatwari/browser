@@ -89,9 +89,9 @@ const appBridge = Object.freeze({
 
 /** Downloads saved by Chromium's downloader (electron/downloads.cjs). */
 const downloadsBridge = Object.freeze({
-  /** True when a page fetch was just handed to the downloader (the engine then shows an empty page). */
-  handedOffRecently() {
-    return ipcRenderer.invoke('nova:download:handed-off')
+  /** Saves `url` with Chromium's downloader; `cookie` is the engine's Cookie header for it (or ''). */
+  start(url, cookie) {
+    return ipcRenderer.invoke('nova:download:start', String(url), String(cookie || ''))
   },
   cancel(id) { return ipcRenderer.invoke('nova:download:cancel', String(id)) },
   show(file) { return ipcRenderer.invoke('nova:download:show', String(file)) },

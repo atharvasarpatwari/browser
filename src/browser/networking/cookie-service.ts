@@ -111,6 +111,11 @@ function setActiveCookieService(service: CookieService | null): void {
   activeCookieService = service;
 }
 
+/** The Cookie header the engine would send to `url` ('' without an engine-side service, as on Android). */
+function cookieHeaderFor(url: string): string {
+  return activeCookieService?.jar.getCookieHeader(url) ?? '';
+}
+
 /** Called when the browser enters/leaves incognito. Android handles this natively. */
 function setCookieIncognito(enabled: boolean): void {
   activeCookieService?.setIncognito(enabled);
@@ -123,5 +128,6 @@ export {
   getScriptCookieProvider,
   setActiveCookieService,
   setCookieIncognito,
+  cookieHeaderFor,
 };
 export type { ScriptCookieProvider, KeyValueStorage };

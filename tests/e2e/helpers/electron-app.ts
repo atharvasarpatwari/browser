@@ -46,6 +46,16 @@ async function startTestSite(): Promise<TestSite> {
       case '/report.bin': // a download: saved by Chromium's downloader, never drawn as a page
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.bin"', 'cache-control': 'no-store' });
         return res.end(REPORT_BYTES);
+      case '/sign-in': // sets the cookie /members.txt asks for (kept by the engine's own cookie jar)
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': 'member=nova; Path=/; HttpOnly' });
+        return res.end(html('Signed in', '<p>Welcome back.</p>'));
+      case '/members.txt': // a download only for a signed-in visitor: the downloader must send the engine's cookie
+        if (!/(^|;\s*)member=nova(;|$)/.test(req.headers.cookie ?? '')) {
+          res.writeHead(403, { 'content-type': 'text/plain' });
+          return void res.end('sign in first');
+        }
+        res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="members.txt"', 'cache-control': 'no-store' });
+        return res.end('members only');
       case '/tracked': // a page with an analytics image: blocked in compatibility mode before any request leaves
         return send('text/html; charset=utf-8', html('Tracked page', `<p>${QUASAR_TEXT.repeat(4)}</p><img src="https://www.google-analytics.com/collect?v=1&tid=UA-1" width="1" height="1">`));
       case '/quasar':

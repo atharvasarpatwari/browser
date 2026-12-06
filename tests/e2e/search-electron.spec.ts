@@ -548,6 +548,11 @@ test('a download link saves the file in the Downloads folder under a free name a
     await submitInOmnibox(page, 'nova://downloads');
     await expect(page.locator('.content-area')).toContainText('report (1).bin', { timeout: 15_000 });
     await expect(page.locator('.content-area')).toContainText('report.bin');
+
+    // Signed in: the cookie lives in the engine's jar, and the downloader gets it with the address.
+    await openPage(page, `${site.origin}/sign-in`);
+    await submitInOmnibox(page, `${site.origin}/members.txt`);
+    await expect.poll(() => (fs.existsSync(saved('members.txt')) ? fs.readFileSync(saved('members.txt'), 'utf8') : ''), { timeout: 30_000 }).toBe('members only');
   } finally {
     delete process.env.NOVA_DOWNLOAD_DIR;
     await nova?.app.close().catch(() => undefined);

@@ -29,6 +29,12 @@ import type { IDisposable } from '../../app/dependency-container';
 import type { IResourceLoader, ResourceLoadResult } from '../networking/resource-loader';
 import type { IPageLoader, PageLoadResult } from './browser-engine';
 import { nativeDownloads, EMPTY_PAGE } from '../downloads/native-downloads';
+import { cookieHeaderFor } from '../networking/cookie-service';
+
+/** A 2xx response with `Content-Disposition: attachment`: a file to save. */
+function isAttachment(result: ResourceLoadResult): boolean {
+  return result.statusCode >= 200 && result.statusCode < 300 && /^\s*attachment/i.test(result.headers.get('content-disposition') ?? '');
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONCRETE IMPLEMENTATION
@@ -83,16 +89,19 @@ class PageLoader implements IPageLoader, IDisposable {
       if (result.error || result.statusCode === 0) {
         throw new Error(result.error || 'The server did not respond.');
       }
+      // Windows app: a file to save, not a page. The engine's client stopped at its headers (RawSocketHttpClient);
+      // Chromium's downloader fetches it again with the engine's cookies, and the tab shows an empty page.
+      // ponytail: the Rust client (NativeHttpClient) can't stop early, so it reads the file once before this.
+      const downloads = nativeDownloads();
+      if (downloads && isAttachment(result)) {
+        await downloads.start(result.url, cookieHeaderFor(result.url));
+        return { url, statusCode: 200, contentType: 'text/html', body: EMPTY_PAGE, headers: new Map(), loadedAt: Date.now() };
+      }
       return this.mapResult(result);
     } catch (err) {
       // Re-throw abort errors as-is.
       if (err instanceof DOMException && err.name === 'AbortError') {
         throw err;
-      }
-
-      // Windows app: an attachment was handed to the downloader, which cancelled this fetch. Not an error: an empty page.
-      if (await nativeDownloads()?.handedOffRecently().catch(() => false)) {
-        return { url, statusCode: 200, contentType: 'text/html', body: EMPTY_PAGE, headers: new Map(), loadedAt: Date.now() };
       }
 
       // Wrap other errors with context.
