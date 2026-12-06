@@ -16,6 +16,7 @@ import { createPromiseConstructor, createPromiseObj, fulfillPromise } from './pr
 import { createObject, snapshotSharedPrototypes, constructJS, constructorPrototype, classParent, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, toPrimitive, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
 import type { JSValue, JSObject, JSObjectWithMeta } from './values';
 import { IntersectionObserver } from '../rendering/intersection-observer';
+import { createProxy, proxySlots, proxyTrap, propertyKeyValue, reflectGet, reflectSet, hasProperty, deleteProperty, ownPropertyKeys, getOwnProperty, enumerableOwnKeys } from './values';
 import {
   createHeadersClass, createResponseClass, createRequestClass,
   createAbortControllerClass, createAbortSignalClass, createFetchFn,
@@ -514,6 +515,7 @@ export function createGlobalEnv(
       const obj = args[0];
       if (typeof obj !== 'object' || obj === null) return createArray([]);
       const jsObj = obj as JSObject;
+      if (proxySlots(jsObj)) return createArray(enumerableOwnKeys(jsObj));
       const keys: JSValue[] = [];
       for (const [k, desc] of jsObj.properties) {
         if (desc.enumerable && !isSymbolKey(k)) keys.push(k);
@@ -621,6 +623,13 @@ export function createGlobalEnv(
       const prop = toPropertyKey(args[1]);
       const desc = args[2];
       if (typeof obj !== 'object' || obj === null) return obj;
+      // A Proxy's defineProperty trap decides (a falsish answer throws); without one its target gets the property.
+      const px = proxySlots(obj) && proxyTrap(obj as JSObject, 'defineProperty');
+      if (px) {
+        if (!px.trap) callJSFunction(objectCtorObj.properties.get('defineProperty')!.value as JSFunction, undefined, [px.target, args[1], desc]);
+        else if (!toBoolean(callJSFunction(px.trap, px.handler!, [px.target, propertyKeyValue(prop), desc]))) throw new TypeError(`'defineProperty' on proxy: trap returned falsish for property '${prop}'`);
+        return obj;
+      }
       const jsObj = obj as JSObject;
       // Functions carry no property map until they need one (as in assignment). Webpack's
       // `require.n` defines a getter on a function, which threw and killed the whole bundle.
@@ -660,7 +669,7 @@ export function createGlobalEnv(
       const prop = toPropertyKey(args[1]);
       if (typeof obj !== 'object' || obj === null) return undefined;
       const jsObj = obj as JSObject;
-      const desc = jsObj.properties.get(prop);
+      const desc = getOwnProperty(jsObj, prop); // a Proxy answers through its getOwnPropertyDescriptor trap
       if (!desc) return undefined;
       const result = createObject(null);
       if (desc.getter || desc.setter) {
@@ -685,6 +694,9 @@ export function createGlobalEnv(
       objectCtorObj.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
     const asObj = (v: JSValue): JSObject | null => (v && typeof v === 'object' ? v as JSObject : null);
     method('getPrototypeOf', (_t, a) => {
+      // A Proxy's getPrototypeOf trap answers; without one, its target's prototype.
+      const px = proxySlots(a[0]) && proxyTrap(a[0] as JSObject, 'getPrototypeOf');
+      if (px) return px.trap ? callJSFunction(px.trap, px.handler!, [px.target]) : callJSFunction(objectCtorObj.properties.get('getPrototypeOf')!.value as JSFunction, undefined, [px.target]);
       const o = asObj(a[0]);
       if (!o || o === OBJECT_PROTOTYPE) return null;
       return classParent(o) ?? o.prototype ?? OBJECT_PROTOTYPE;
@@ -696,7 +708,7 @@ export function createGlobalEnv(
     });
     method('getOwnPropertyNames', (_t, a) => {
       const o = asObj(a[0]);
-      return createArray(o?.properties ? [...o.properties.keys()].filter((k) => !isSymbolKey(k)).map((k) => k as JSValue) : []);
+      return createArray(o ? ownPropertyKeys(o).filter((k) => !isSymbolKey(k)) : []);
     });
     // Symbol-keyed own properties, as their symbols (it was always []).
     method('getOwnPropertySymbols', (_t, a) => createArray([...(asObj(a[0])?.properties?.keys() ?? [])].filter(isSymbolKey).map((k) => SYMBOL_BY_KEY.get(k)).filter((v): v is JSObject => !!v)));
@@ -749,14 +761,9 @@ export function createGlobalEnv(
       if (!v || typeof v !== 'object') throw new TypeError('Reflect method called on non-object');
       return v as JSObject;
     };
-    const chainGet = (o: JSObject, key: string, receiver: JSValue): JSValue => {
-      for (let p: JSObject | null = o, d = 0; p && d < 64; p = p.prototype, d++) {
-        const desc = p.properties?.get(key);
-        if (desc) return desc.getter ? callJSFunction(desc.getter, receiver, []) : desc.value;
-      }
-      return undefined;
-    };
-    rmethod('ownKeys', (_t, a) => createArray([...(target(a[0]).properties?.keys() ?? [])]));
+    // ownKeys/has/get/set/deleteProperty are what Proxy traps forward to, so a target that is itself a Proxy answers
+    // through its traps. ownKeys gives symbol keys as their symbols.
+    rmethod('ownKeys', (_t, a) => createArray(ownPropertyKeys(target(a[0])).map(propertyKeyValue)));
     rmethod('apply', (_t, a) => callJSFunction(a[0] as JSFunction, a[1], a[2] ? [...iterateJS(a[2])] : []));
     rmethod('construct', (_t, a) => {
       const made = constructJS(a[0], a[1] ? [...iterateJS(a[1])] : []);
@@ -767,23 +774,32 @@ export function createGlobalEnv(
       }
       return made;
     });
-    rmethod('has', (_t, a) => { const k = toPropertyKey(a[1]); for (let p: JSObject | null = target(a[0]), d = 0; p && d < 64; p = p.prototype, d++) if (p.properties?.has(k)) return true; return false; });
-    rmethod('get', (_t, a) => chainGet(target(a[0]), toPropertyKey(a[1]), a.length > 2 ? a[2] : a[0]));
-    rmethod('set', (_t, a) => {
-      const o = target(a[0]); const k = toPropertyKey(a[1]);
-      const d = o.properties.get(k);
-      if (d?.setter) callJSFunction(d.setter, o, [a[2]]);
-      else if (d && d.writable === false) return false;
-      else o.properties.set(k, { value: a[2], writable: true, enumerable: d?.enumerable ?? true, configurable: true });
-      return true;
-    });
-    rmethod('deleteProperty', (_t, a) => { const o = target(a[0]); const d = o.properties.get(toPropertyKey(a[1])); if (d?.configurable === false) return false; o.properties.delete(toString(a[1])); return true; });
+    rmethod('has', (_t, a) => hasProperty(target(a[0]), toPropertyKey(a[1])));
+    rmethod('get', (_t, a) => reflectGet(target(a[0]), toPropertyKey(a[1]), a.length > 2 ? a[2] : a[0]));
+    rmethod('set', (_t, a) => reflectSet(target(a[0]), toPropertyKey(a[1]), a[2], a.length > 3 ? a[3] : a[0]));
+    rmethod('deleteProperty', (_t, a) => deleteProperty(target(a[0]), toPropertyKey(a[1])));
     rmethod('defineProperty', (_t, a) => { try { callJSFunction(objFn('defineProperty'), undefined, a); return true; } catch { return false; } });
     for (const name of ['getPrototypeOf', 'setPrototypeOf', 'getOwnPropertyDescriptor', 'isExtensible', 'preventExtensions']) {
       const fn = objFn(name);
       if (fn) rmethod(name, (_t, a) => { target(a[0]); const r = callJSFunction(fn, undefined, a); return name === 'setPrototypeOf' || name === 'preventExtensions' ? true : r; });
     }
     env.setLocal('Reflect', reflect);
+  }
+
+  // Proxy (ECMA-262 §28.2). `typeof Proxy` was "undefined": Piano's SDK (BBC) refused to run, and Vue 3, MobX and Immer
+  // need it. ponytail: `Proxy(t, h)` without `new` is accepted; the trap invariants (§10.5) are not checked.
+  {
+    const proxyCtor = createNativeFunction('Proxy', (_t, a) => createProxy(a[0], a[1]));
+    statics(proxyCtor, {
+      revocable: nativeFn('revocable', (_t, a) => {
+        const proxy = createProxy(a[0], a[1]);
+        const out = createObject(null);
+        out.properties.set('proxy', { value: proxy, writable: true, enumerable: true, configurable: true });
+        out.properties.set('revoke', { value: nativeFn('revoke', () => { const s = proxySlots(proxy)!; s.target = s.handler = null; }), writable: true, enumerable: true, configurable: true });
+        return out;
+      }),
+    });
+    env.setLocal('Proxy', proxyCtor);
   }
 
   // Error constructors. Errors are now linked to Error.prototype (TypeError.prototype → Error.prototype),

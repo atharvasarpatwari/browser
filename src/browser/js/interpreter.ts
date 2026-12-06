@@ -17,6 +17,7 @@ import { Parser } from './parser';
 import type { BytecodeFunction } from './bytecode';
 import { BytecodeVM } from './vm';
 import { BytecodeCompiler } from './bytecode-compiler';
+import { proxySlots, proxyTrap, propertyKeyValue, reflectGet, reflectSet, hasProperty, deleteProperty, enumerableOwnKeys } from './values';
 import type { CspScriptEnforcer } from '../security/csp-script-enforcer';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -172,6 +173,10 @@ function forInKeys(obj: JSValue): string[] {
   if (typeof obj === 'string') for (let i = 0; i < obj.length; i++) keys.push(String(i));
   const seen = new Set<string>();
   for (let p: JSObject | null = typeof obj === 'object' ? obj as JSObject : null, d = 0; p && d < 64; p = p.prototype, d++) {
+    if (proxySlots(p)) { // a Proxy lists through its ownKeys and getOwnPropertyDescriptor traps
+      for (const k of enumerableOwnKeys(p)) if (!seen.has(k)) { seen.add(k); keys.push(k); }
+      continue;
+    }
     for (const [k, desc] of p.properties ?? []) {
       if (seen.has(k)) continue;
       seen.add(k);
@@ -861,7 +866,7 @@ export class Interpreter {
           this.destructPattern(prop.argument, restObj, env, kind);
         } else {
           const key = prop.key.type === 'Identifier' ? prop.key.name : toPropertyKey(this.evalExpr(prop.key, env));
-          const propVal = obj?.properties?.get(key)?.value;
+          const propVal = proxySlots(obj) ? this.getPropertyValue(obj, key) : obj?.properties?.get(key)?.value;
           this.destructPattern(prop.value as any, propVal, env, kind);
         }
       }
@@ -1658,12 +1663,7 @@ export class Interpreter {
       const obj = this.evalExpr(target.object, env);
       const key = target.computed ? toPropertyKey(this.evalExpr(target.property, env)) : (target.property as AST.Identifier).name;
       if (obj === null || obj === undefined) throw new TypeError(`Cannot convert undefined or null to object`);
-      const props = typeof obj === 'object' ? (obj as JSObject).properties : undefined;
-      const desc = props?.get(key);
-      if (!desc) return true;
-      if (desc.configurable === false || (obj as { __frozen?: boolean }).__frozen) return false;
-      props!.delete(key);
-      return true;
+      return typeof obj === 'object' ? deleteProperty(obj as JSObject, key) : true; // a Proxy's deleteProperty trap decides
     }
     const val = this.evalExpr(expr.argument, env);
     switch (expr.operator) {
@@ -1682,10 +1682,12 @@ export class Interpreter {
       const key = expr.argument.computed
         ? toPropertyKey(this.evalExpr(expr.argument.property, env))
         : (expr.argument.property as AST.Identifier).name;
-      const prev = obj.properties.get(key)?.value;
+      const px = proxySlots(obj); // `p.n++` on a Proxy goes through its get and set traps
+      const prev = px ? this.getPropertyValue(obj, key) : obj.properties.get(key)?.value;
       const old = typeof prev === 'bigint' ? prev : toNumber(prev);
       const newVal = typeof old === 'bigint' ? (expr.operator === '++' ? old + 1n : old - 1n) : (expr.operator === '++' ? old + 1 : old - 1);
-      obj.properties.set(key, { value: newVal, writable: true, enumerable: true, configurable: true });
+      if (px) reflectSet(obj, key, newVal, obj);
+      else obj.properties.set(key, { value: newVal, writable: true, enumerable: true, configurable: true });
       return expr.prefix ? newVal : old;
     }
     const name = (expr.argument as AST.Identifier)?.name;
@@ -1741,6 +1743,7 @@ export class Interpreter {
         if (typeof right !== 'object' || right === null) return false;
         const key = toPropertyKey(left);
         for (let o: JSObject | null = right as JSObject, d = 0; o && d < 64; o = o.prototype ?? null, d++) {
+          if (proxySlots(o)) return hasProperty(o, key); // a Proxy's has trap answers
           if (o.properties?.has(key)) return true;
         }
         return 'closure' in (right as object) && ['length', 'name', 'prototype', 'call', 'apply', 'bind'].includes(key);
@@ -1815,6 +1818,7 @@ export class Interpreter {
         ? toPropertyKey(this.evalExpr(expr.left.property, env))
         : (expr.left.property as AST.Identifier).name;
       if (expr.operator === '=') {
+        if (proxySlots(obj)) { reflectSet(obj, key, right, obj); return right; } // a Proxy's set trap decides
         const existingDesc = obj.properties.get(key);
         // A setter may be inherited (class `set x(v)`, defineProperty on a prototype); it used to
         // be skipped and shadowed by a new own property.
@@ -1858,7 +1862,8 @@ export class Interpreter {
         return right;
       }
       let current: JSValue;
-      if (obj.properties.has(key)) {
+      if (proxySlots(obj)) current = this.getPropertyValue(obj, key);
+      else if (obj.properties.has(key)) {
         const d = obj.properties.get(key)!;
         current = d.getter ? callJSFunction(d.getter, obj, []) : d.value;
       } else if (obj.prototype) {
@@ -1892,6 +1897,7 @@ export class Interpreter {
         case '&&=': newVal = toBoolean(current) ? right : current; break;
         default: newVal = right;
       }
+      if (proxySlots(obj)) { reflectSet(obj, key, newVal, obj); return newVal; }
       obj.properties.has(key) && obj.properties.get(key)!.setter
         ? callJSFunction(obj.properties.get(key)!.setter!, obj, [newVal])
         : obj.properties.set(key, { value: newVal, writable: true, enumerable: true, configurable: true });
@@ -2099,6 +2105,14 @@ export class Interpreter {
 
   /** `new ctor(...args)`: also used by host code (custom elements are constructed when created or upgraded). */
   construct(ctor: JSValue, args: JSValue[]): JSValue {
+    // A Proxy: its construct trap builds the object (new.target: the proxy); without one its target is constructed.
+    const px = proxySlots(ctor) && proxyTrap(ctor as JSObject, 'construct');
+    if (px) {
+      if (!px.trap) return this.construct(px.target, args);
+      const made = callJSFunction(px.trap, px.handler!, [px.target, createArray(args), ctor]);
+      if (!made || typeof made !== 'object') throw new TypeError("'construct' on proxy: trap returned non-object");
+      return made;
+    }
     // Class constructor (type: 'class' on a JSObject)
     if (typeof ctor === 'object' && ctor !== null && 'type' in ctor && (ctor as JSObject).type === 'class') {
       const classObj = ctor as JSObject;
@@ -2197,6 +2211,7 @@ export class Interpreter {
     // A number or boolean (`n.foo`, `flag.toString`): it fell into the object path, whose
     // `'type' in obj` threw the host's "Cannot use 'in' operator to search for 'type' in 1" (Yahoo).
     if (typeof obj !== 'object') return this.getPropertyValue(obj, key);
+    if (proxySlots(nativeObj)) return this.getPropertyValue(nativeObj, key); // through the get trap
 
     // Closure (function) objects: provide .length, .name, .prototype, .constructor
     if ('type' in (nativeObj as any) && (nativeObj as any).type === 'closure') {
@@ -2298,6 +2313,13 @@ export class Interpreter {
     }
     if (typeof obj === 'object' && obj !== null) {
       const o = obj as JSObject;
+      // A Proxy: its get trap answers (receiver: the proxy). Without one the target's property is read (an object
+      // target's getters run on the proxy); a function proxy's call/apply/bind call the proxy, reaching its apply trap.
+      const px = proxySlots(o) && proxyTrap(o, 'get');
+      if (px) {
+        if (px.trap) return callJSFunction(px.trap, px.handler!, [px.target, propertyKeyValue(key), obj]);
+        return 'closure' in o ? functionMethod(o as unknown as JSFunction, key) ?? this.getPropertyValue(px.target, key) : reflectGet(px.target, key, obj);
+      }
       // Function objects (closures): provide .length, .name, .prototype, .constructor
       if ('type' in o && (o as any).type === 'closure') {
         const fn = o as unknown as JSFunction;
