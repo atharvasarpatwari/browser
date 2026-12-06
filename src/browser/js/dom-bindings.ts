@@ -7,7 +7,7 @@ import {
   toNumber, toString, toBoolean,
   Environment,
   callJSFunction, ITERATOR_KEY, createIteratorArray, type PropertyDescriptor,
-  sharedPrototype, constructJS, getGlobalCaller,
+  sharedPrototype, constructJS, getGlobalCaller, inheritedStatic,
 } from './values';
 import { HTMLCanvasElement } from '../rendering/canvas/canvas-element';
 import { CanvasRenderingContext2D } from '../rendering/canvas/canvas-context';
@@ -157,6 +157,15 @@ function makeTextNode(text: string, parent: DomNode | null): DomTextNode {
 }
 
 /** addEventListener's third argument: `true` (capture) or `{ capture, once }`. */
+/** removeEventListener(type, fn, capture | {capture}) on a node's listener list ({capture: true} was read as false). */
+function removeDomListener(node: DomNode, args: JSValue[]): void {
+  const type = toString(args[0]);
+  const { capture } = listenerOptions(args[2]);
+  const entries = getDomListeners(node);
+  const idx = entries.findIndex(e => e.type === type && e.fn === args[1] && e.capture === capture);
+  if (idx !== -1) entries.splice(idx, 1);
+}
+
 function listenerOptions(opts: JSValue): { capture: boolean; once: boolean; signal?: JSObject } {
   if (typeof opts === 'boolean') return { capture: opts, once: false };
   if (opts && typeof opts === 'object' && 'properties' in opts) {
@@ -491,6 +500,16 @@ export function createDocumentBinding(
       if (!dup && bindListenerSignal(signal, () => { const i = entries.findIndex(e => e.type === type && e.fn === fn && e.capture === capture); if (i >= 0) entries.splice(i, 1); })) {
         entries.push({ type, fn, capture, once, thisArg: _this });
       }
+      return undefined;
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+
+  // removeEventListener (document-level). It was missing, so CNN's consent manager threw
+  // "t.removeEventListener is not a function" taking down its readystatechange listener.
+  docObj.properties.set('removeEventListener', {
+    value: createNativeFunction('removeEventListener', (_this, args) => {
+      removeDomListener(doc, args);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -1041,13 +1060,7 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
   // removeEventListener
   obj.properties.set('removeEventListener', {
     value: createNativeFunction('removeEventListener', (_this, args) => {
-      const type = toString(args[0]);
-      const fn = args[1] as JSFunction;
-      const opts = args[2];
-      const capture = typeof opts === 'boolean' ? opts : false;
-      const entries = getDomListeners(el);
-      const idx = entries.findIndex(e => e.type === type && e.fn === fn && e.capture === capture);
-      if (idx !== -1) entries.splice(idx, 1);
+      removeDomListener(el, args);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -1882,7 +1895,7 @@ export function takePendingCustomElement(): JSObject | null {
 
 function lookupMember(obj: JSObject, name: string): JSValue {
   for (let o: JSObject | null = obj; o; o = o.prototype) {
-    const d = o.properties?.get(name);
+    const d = o.properties?.get(name) ?? (o === obj && o.type === 'class' ? inheritedStatic(o, name) : undefined);
     if (d) return d.getter ? callJSFunction(d.getter, obj, []) : d.value;
   }
   return undefined;
@@ -2263,6 +2276,24 @@ function defineTreeApis(obj: JSObject, el: DomElement, domTree: IDomTree): void 
   getter('children', () => createArray(elementChildren().map((c) => wrapElement(c, domTree))));
   getter('childNodes', () => createArray(el.children.map((c) => wrapNode(c, domTree))));
   getter('childElementCount', () => elementChildren().length);
+  // el.attributes (NamedNodeMap): by index, by name, length, item/getNamedItem, iteration. It was undefined, so
+  // jQuery 1.9.1's support test died ("reading 'onsubmit'" of undefined) and took microsoft.com's scripts with it.
+  // ponytail: a snapshot per read, and Attr.value writes don't reach the element; make it live if a page needs that.
+  getter('attributes', () => {
+    const attrs = [...el.attributes].map(([name, value]) => {
+      const a = createObject(null);
+      for (const [k, v] of [['name', name], ['localName', name], ['nodeName', name], ['value', value], ['nodeValue', value], ['specified', true], ['nodeType', 2], ['ownerElement', obj]] as const) {
+        a.properties.set(k, { value: v, writable: false, enumerable: true, configurable: true });
+      }
+      return a;
+    });
+    const map = createArray(attrs);
+    const named = (n: JSValue) => attrs.find((a) => a.properties.get('name')!.value === toString(n).toLowerCase()) ?? null;
+    attrs.forEach((a) => { const n = a.properties.get('name')!.value as string; if (!map.properties.has(n)) map.properties.set(n, { value: a, writable: false, enumerable: false, configurable: true }); });
+    map.properties.set('item', { value: createNativeFunction('item', (_t, a) => attrs[toNumber(a[0])] ?? null), writable: true, enumerable: false, configurable: true });
+    map.properties.set('getNamedItem', { value: createNativeFunction('getNamedItem', (_t, a) => named(a[0])), writable: true, enumerable: false, configurable: true });
+    return map;
+  });
 
   // Layout geometry. offsetWidth/clientWidth were undefined, so script-measured UI (menus sized to
   // their content, carousels, sticky headers, "is it overflowing?" checks) computed NaN and broke.

@@ -6,12 +6,14 @@ import { Parser } from './parser';
 import { Interpreter, stringMethods, functionMethod, jsToPlain, plainToJS } from './interpreter';
 import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, insertWrittenHtml, clearElementAnimations, takePendingCustomElement, installCustomElementReactions } from './dom-bindings';
 import { getPreferredColorScheme, getPrimaryPointer } from '../rendering/color-scheme';
+import { evaluateSupportsCondition } from '../rendering/css5/cascade';
+import { escapeIdent } from '../rendering/css-parser';
 import { parseColor, isParsableColor } from '../rendering/rasterizer';
 import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
 import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from './history-bindings';
 import { EventLoop, bindTimers, bindQueueMicrotask } from './event-loop';
 import { createPromiseConstructor, createPromiseObj, fulfillPromise } from './promise';
-import { createObject, snapshotSharedPrototypes, constructJS, constructorPrototype, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, toPrimitive, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
+import { createObject, snapshotSharedPrototypes, constructJS, constructorPrototype, classParent, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, toPrimitive, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
 import type { JSValue, JSObject, JSObjectWithMeta } from './values';
 import { IntersectionObserver } from '../rendering/intersection-observer';
 import {
@@ -685,7 +687,7 @@ export function createGlobalEnv(
     method('getPrototypeOf', (_t, a) => {
       const o = asObj(a[0]);
       if (!o || o === OBJECT_PROTOTYPE) return null;
-      return o.prototype ?? OBJECT_PROTOTYPE;
+      return classParent(o) ?? o.prototype ?? OBJECT_PROTOTYPE;
     });
     method('setPrototypeOf', (_t, a) => {
       const o = asObj(a[0]);
@@ -2350,6 +2352,22 @@ export function createGlobalEnv(
       out.properties.set('getPropertyValue', { value: createNativeFunction('getPropertyValue', (_tt, aa) => computed.get(toString(aa[0])) ?? ''), writable: true, enumerable: false, configurable: true });
       return out;
     });
+
+    // Event handler properties, null until set: pages feature-detect with `in` (`'onhashchange' in window`, jQuery 1.9's
+    // `'onsubmit' in window`), and all of them were missing. Touch handlers stay out: `'ontouchstart' in window` is the
+    // touch-device test, which is not answered here. focusin/focusout are not on Chrome's window, but Nova fires them
+    // natively and strips on* attributes (security), so jQuery 1.9-1.12's fallback, `div.attributes.onfocusin.expando`, would
+    // read undefined.
+    for (const t of ('abort afterprint animationend animationiteration animationstart beforeprint beforeunload blur cancel canplay canplaythrough change click close contextmenu dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focus focusin focusout hashchange input invalid keydown keypress keyup languagechange load loadeddata loadedmetadata loadstart message messageerror mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup offline online pagehide pageshow pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup popstate progress ratechange rejectionhandled reset resize scroll seeked seeking select stalled storage submit suspend timeupdate toggle transitionend unhandledrejection unload volumechange waiting wheel').split(' ')) {
+      if (!windowObj.properties.has('on' + t)) windowObj.properties.set('on' + t, { value: null, writable: true, enumerable: true, configurable: true });
+    }
+
+    // CSS.supports (the stylesheet's @supports rules) and CSS.escape. There was no CSS global, so Google's xjs died
+    // feature-testing scroll timelines ("reading 'supports'" of undefined).
+    const cssNs = createObject(null);
+    cssNs.properties.set('supports', { value: createNativeFunction('supports', (_t, a) => evaluateSupportsCondition(a.length > 1 ? `(${toString(a[0])}: ${toString(a[1])})` : toString(a[0]))), writable: true, enumerable: true, configurable: true });
+    cssNs.properties.set('escape', { value: createNativeFunction('escape', (_t, a) => escapeIdent(toString(a[0]))), writable: true, enumerable: true, configurable: true });
+    windowObj.properties.set('CSS', { value: cssNs, writable: true, enumerable: false, configurable: true });
 
     // matchMedia: width/height/orientation/resolution features against the viewport; user
     // preferences (dark scheme, reduced motion, hover) are answered for a plain touch phone.

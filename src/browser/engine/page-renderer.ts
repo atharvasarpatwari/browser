@@ -1074,9 +1074,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
         if (src === undefined) for (const child of el.children) if (child.nodeType === 'text') inline += (child as unknown as { text: string }).text;
         const url = src === undefined ? null : ctx.allowed(src);
         if (src !== undefined && !url) { this.dispatchPageEvent(el, 'error'); continue; }
-        ctx.modules.runScript(url, src === undefined ? inline : undefined).then(
+        const report = (err: unknown) => console.error(`[ScriptEngine] Error executing inserted module script: ${moduleError(err, url ?? undefined)}`);
+        ctx.modules.runScript(url, src === undefined ? inline : undefined, report).then(
           () => { if (ctx.loop === this.pageEventLoop) { if (src !== undefined) this.dispatchPageEvent(el, 'load'); this.requestReflow(); } },
-          (err) => { console.error(`[ScriptEngine] Error executing inserted module script: ${moduleError(err, url ?? undefined)}`); if (src !== undefined && ctx.loop === this.pageEventLoop) this.dispatchPageEvent(el, 'error'); },
+          (err) => { report(err); if (src !== undefined && ctx.loop === this.pageEventLoop) this.dispatchPageEvent(el, 'error'); },
         );
         continue;
       }
@@ -1373,10 +1374,11 @@ class PageRenderer implements IPageRenderer, IDisposable {
         console.warn('[CSP] Blocked module script');
         continue;
       }
+      const report = (err: unknown) => console.error(`[ScriptEngine] Error executing module script: ${moduleError(err, entry.url)}`);
       try {
-        await modules.runScript(entry.inline ? null : entry.url!, entry.inline ? entry.source : undefined);
+        await modules.runScript(entry.inline ? null : entry.url!, entry.inline ? entry.source : undefined, report);
       } catch (err) {
-        console.error(`[ScriptEngine] Error executing module script: ${moduleError(err, entry.url)}`);
+        report(err);
       }
     }
     for (const entry of asyncScripts) {

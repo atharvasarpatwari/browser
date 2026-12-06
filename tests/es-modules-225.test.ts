@@ -190,3 +190,35 @@ describe('numeric property keys are canonical numbers', () => {
     expect(str('out')).toBe('7,h,f,s,1,2');
   });
 });
+
+describe('top-level await', () => {
+  it("webpack's async entry (`await s` at the end) resumes when s settles; the script does not wait; import() does", async () => {
+    const { loader, str, loop } = setup({
+      [BASE + 'entry.js']: 'window.log = ["a"]; var s = window.gate; await s; log.push("b"); export const x = await Promise.resolve(5); log.push("x" + x);',
+      [BASE + 'dyn.js']: 'export const y = await window.gate2;',
+    });
+    str('window.gate = new Promise(function (r) { window.open1 = r; }); window.gate2 = new Promise(function (r) { window.open2 = r; });');
+    await loader.runScript(BASE + 'entry.js'); // the await used to escape as a raw suspend object ("[object Object]")
+    expect(str('log.join()')).toBe('a');
+    str('open1()');
+    await flush(loop);
+    expect(str('log.join()')).toBe('a,b,x5');
+    str('import("./dyn.js").then(function (m) { window.y = m.y; })');
+    await flush(loop);
+    expect(str('String(window.y)')).toBe('undefined');
+    str('open2(9)');
+    await flush(loop);
+    expect(str('String(window.y)')).toBe('9');
+  });
+
+  it('an error after an await goes to the late-error callback', async () => {
+    const { loader, str, loop } = setup({ [BASE + 'bad.js']: 'await window.gate; throw new TypeError("late");' });
+    str('window.gate = new Promise(function (r) { window.open1 = r; });');
+    const late: string[] = [];
+    await loader.runScript(BASE + 'bad.js', undefined, (err) => late.push(String((err as Error).message ?? err)));
+    expect(late).toEqual([]);
+    str('open1()');
+    await flush(loop);
+    expect(late.join()).toMatch(/late/);
+  });
+});

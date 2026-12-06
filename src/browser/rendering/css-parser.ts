@@ -336,7 +336,7 @@ function selectorToString(selector: CssSelector): string {
  * A class or id name as selector text (CSSOM `CSS.escape`): `md:flex` must be written `md\:flex`.
  * Names went out raw, so the re-parsed selector read `.md` plus a pseudo-class `:flex`.
  */
-function escapeIdent(name: string): string {
+export function escapeIdent(name: string): string {
   let out = '';
   for (let i = 0; i < name.length; i++) {
     const ch = name[i]!;

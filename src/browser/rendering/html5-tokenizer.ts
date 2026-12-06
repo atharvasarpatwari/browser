@@ -297,7 +297,9 @@ class Html5Tokenizer {
   // ──────────────────────────────────────────────────────────────────
 
   tokenize(input: string): Token[] {
-    this.input  = input;
+    // Spec input-stream preprocessing: CRLF and lone CR become LF, so `<link\r\n rel=…>` parses
+    // like `<link\n rel=…>` (no state below treats \r as whitespace).
+    this.input  = input.replace(/\r\n?/g, '\n');
     this.pos    = 0;
     this.tokens = [];
     this.state  = S.DATA;

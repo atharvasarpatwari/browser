@@ -611,7 +611,9 @@ export class Parser {
     // Shorthand property
     if (key.type === 'Identifier') {
       isShorthand = true;
-      return { type: 'PropertyDefinition', key, value: key, kind, computed, shorthand: true, method: false };
+      // `({ x = 1 } = obj)`: a shorthand default, which only a destructuring target may hold.
+      const value = this.is(TokenType.Equal) ? (this.advance(), { type: 'AssignmentPattern', left: key, right: this.parseAssignExpr() } as unknown as AST.Expression) : key;
+      return { type: 'PropertyDefinition', key, value, kind, computed, shorthand: true, method: false };
     }
 
     return { type: 'PropertyDefinition', key, value: null, kind, computed, shorthand: false, method: false };
@@ -726,6 +728,11 @@ export class Parser {
   }
 
   // ── Statement parsing ─────────────────────────────────────────────────────
+
+  /** A loop/if/with/label body: `;` is an EmptyStatement there. It was null, so `for (k in o);` (jQuery 1.x's isPlainObject) and `if (x);` crashed the interpreter ("reading 'loc'" of null). */
+  private parseBody(): AST.Statement {
+    return this.parseStatement() ?? { type: 'EmptyStatement' };
+  }
 
   private parseStatement(): AST.Statement | null {
     const tok = this.peek();
@@ -922,7 +929,7 @@ export class Parser {
     this.expect(TokenType.LParen);
     const object = this.parseExpression();
     this.expect(TokenType.RParen);
-    const body = this.parseStatement()!;
+    const body = this.parseBody();
     return { type: 'WithStatement', object, body, loc: { line: tok.line, column: tok.column } };
   }
 
@@ -1180,7 +1187,7 @@ export class Parser {
     this.expect(TokenType.LParen);
     const test = this.parseExpression();
     this.expect(TokenType.RParen);
-    const consequent = this.parseStatement()!;
+    const consequent = this.parseBody();
     let alternate: AST.Statement | null = null;
     if (this.is(TokenType.Else)) {
       this.advance();
@@ -1195,14 +1202,14 @@ export class Parser {
     this.expect(TokenType.LParen);
     const test = this.parseExpression();
     this.expect(TokenType.RParen);
-    const body = this.parseStatement()!;
+    const body = this.parseBody();
     return { type: 'WhileStatement', test, body, loc: { line: tok.line, column: tok.column } };
   }
 
   private parseDoWhileStatement(): AST.DoWhileStatement {
     const tok = this.peek();
     this.advance();
-    const body = this.parseStatement()!;
+    const body = this.parseBody();
     this.expect(TokenType.While);
     this.expect(TokenType.LParen);
     const test = this.parseExpression();
@@ -1228,14 +1235,14 @@ export class Parser {
         this.advance();
         const right = this.parseExpression();
         this.expect(TokenType.RParen);
-        const body = this.parseStatement()!;
+        const body = this.parseBody();
         return { type: 'ForInStatement', left: { type: 'VariableDeclaration', declarations: [{ type: 'VariableDeclarator', id, init: null }], kind: kind as 'var' | 'let' | 'const' }, right, body, loc: { line: tok.line, column: tok.column } };
       }
       if (this.is(TokenType.Of)) {
         this.advance();
         const right = this.parseExpression();
         this.expect(TokenType.RParen);
-        const body = this.parseStatement()!;
+        const body = this.parseBody();
         return { type: 'ForOfStatement', left: { type: 'VariableDeclaration', declarations: [{ type: 'VariableDeclarator', id, init: null }], kind: kind as 'var' | 'let' | 'const' }, right, body, await: isAwait, loc: { line: tok.line, column: tok.column } };
       }
       // for (var x = ..., y = ...; ...): every declarator, not just the first (jQuery's
@@ -1259,7 +1266,7 @@ export class Parser {
       this.expect(TokenType.Semicolon);
       const update = this.is(TokenType.RParen) ? null : this.parseExpression();
       this.expect(TokenType.RParen);
-      const body = this.parseStatement()!;
+      const body = this.parseBody();
       return { type: 'ForStatement', init: decl, test, update, body, loc: { line: tok.line, column: tok.column } };
     }
 
@@ -1272,14 +1279,14 @@ export class Parser {
         this.advance();
         const right = this.parseExpression();
         this.expect(TokenType.RParen);
-        const body = this.parseStatement()!;
+        const body = this.parseBody();
         return { type: 'ForInStatement', left: { type: 'Identifier', name }, right, body, loc: { line: tok.line, column: tok.column } };
       }
       if (this.is(TokenType.Of)) {
         this.advance();
         const right = this.parseExpression();
         this.expect(TokenType.RParen);
-        const body = this.parseStatement()!;
+        const body = this.parseBody();
         return { type: 'ForOfStatement', left: { type: 'Identifier', name }, right, body, await: isAwait, loc: { line: tok.line, column: tok.column } };
       }
       this.pos = savedPos;
@@ -1289,13 +1296,23 @@ export class Parser {
     let init: AST.Expression | AST.VariableDeclaration | null = null;
     if (!this.is(TokenType.Semicolon)) {
       init = this.parseExpression();
+      // A target that is not a bare name: `for (o.k of xs)`, `for ([k, v] of m)`, `for ({a: o.k} of xs)`, `for (o.k in obj)`.
+      const inHead = init.type === 'BinaryExpression' && init.operator === 'in' && this.is(TokenType.RParen);
+      if (inHead || this.is(TokenType.Of)) {
+        const left = inHead ? (init as AST.BinaryExpression).left : init;
+        const right = inHead ? (init as AST.BinaryExpression).right : (this.advance(), this.parseExpression());
+        this.expect(TokenType.RParen);
+        const body = this.parseBody();
+        const loc = { line: tok.line, column: tok.column };
+        return inHead ? { type: 'ForInStatement', left, right, body, loc } : { type: 'ForOfStatement', left, right, body, await: isAwait, loc };
+      }
     }
     this.expect(TokenType.Semicolon);
     const test = !this.is(TokenType.Semicolon) ? this.parseExpression() : null;
     this.expect(TokenType.Semicolon);
     const update = !this.is(TokenType.RParen) ? this.parseExpression() : null;
     this.expect(TokenType.RParen);
-    const body = this.parseStatement()!;
+    const body = this.parseBody();
     return { type: 'ForStatement', init, test, update, body, loc: { line: tok.line, column: tok.column } };
   }
 
@@ -1398,8 +1415,8 @@ export class Parser {
     const label: AST.Identifier = { type: 'Identifier', name: tok.value, loc: { line: tok.line, column: tok.column } };
     this.advance();
     this.expect(TokenType.Colon);
-    const body = this.parseStatement();
-    return { type: 'LabeledStatement', label, body: body as AST.Statement, loc: { line: tok.line, column: tok.column } };
+    const body = this.parseBody();
+    return { type: 'LabeledStatement', label, body, loc: { line: tok.line, column: tok.column } };
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────

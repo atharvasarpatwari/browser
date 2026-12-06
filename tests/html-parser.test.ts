@@ -423,6 +423,14 @@ describe('decodeHtmlEntities', () => {
     expect(decodeHtmlEntities('&quot;hello&quot;')).toBe('"hello"');
   });
 
+  it('treats CRLF / CR inside tags as whitespace (input-stream newline normalization)', () => {
+    const result = new HtmlParser().parse('<html><head>\r\n<link\r\n rel="a"\r\n href="/a" />\r<link rel="b" />\r\n</head><body><header>x</header></body></html>');
+    const links = getElementsByTagName(result.document, 'link');
+    expect(links.map((l) => l.attributes.get('rel'))).toEqual(['a', 'b']);
+    expect(links.every((l) => l.children.length === 0)).toBe(true);
+    expect(getElementsByTagName(result.document.bodyElement!, 'header')).toHaveLength(1);
+  });
+
   it('should decode &apos; and &#39;', () => {
     expect(decodeHtmlEntities('&apos;hello&apos;')).toBe("'hello'");
     expect(decodeHtmlEntities('&#39;hello&#39;')).toBe("'hello'");

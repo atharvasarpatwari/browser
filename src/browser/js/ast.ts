@@ -413,7 +413,7 @@ export interface ForStatement {
 
 export interface ForInStatement {
   type: 'ForInStatement';
-  left: VariableDeclaration | Identifier;
+  left: VariableDeclaration | Expression; // an Expression is an assignment target: `x`, `o.k`, `[a, b]`, `{a: o.k}`
   right: Expression;
   body: Statement;
   loc?: SourceLocation;
@@ -421,7 +421,7 @@ export interface ForInStatement {
 
 export interface ForOfStatement {
   type: 'ForOfStatement';
-  left: VariableDeclaration | Identifier;
+  left: VariableDeclaration | Expression; // an Expression is an assignment target: `x`, `o.k`, `[a, b]`, `{a: o.k}`
   right: Expression;
   body: Statement;
   await: boolean;

@@ -6,7 +6,7 @@ import {
   createObject, createArray, createFunction, createNativeFunction,
   isBreakSignal, isContinueSignal, isReturnSignal, isThrowSignal, isAwaitSignal,
   type BreakSignal, type ContinueSignal, type ReturnSignal, type ThrowSignal, type AwaitSignal,
-  setGlobalCaller, getGlobalCaller, callJSFunction, JSError, functionPrototypeObject, objectPrototypeMember, constructorPrototype,
+  setGlobalCaller, getGlobalCaller, callJSFunction, JSError, functionPrototypeObject, objectPrototypeMember, constructorPrototype, inheritedStatic,
 } from './values';
 import { GarbageCollector, getGC } from './gc';
 import { createPromiseConstructor, wrapAsyncResult, isPromiseObject, isPromiseFulfilled, isPromiseRejected, isPromisePending, getPromiseResult, createPromiseObj, fulfillPromise, rejectPromise, resolvePromise } from './promise';
@@ -640,13 +640,22 @@ export class Interpreter {
     for (const name of this.varNames(body.map((st) => moduleDeclarationOf(st) ?? st))) env.hoistVar(name);
   }
 
-  /** Second phase: the module's statements, in order (functions were made by instantiateModule). */
-  evaluateModule(body: AST.Statement[], env: Environment): void {
+  /**
+   * Second phase: the module's statements, in order (functions were made by instantiateModule). A body with a
+   * top-level `await` returns a promise that settles when it ends: the await used to escape as a raw suspend signal,
+   * so webpack's async entry (`var s = e(e.s = …); await s;`, MDN) failed with "[object Object]".
+   */
+  evaluateModule(body: AST.Statement[], env: Environment): Promise<void> | void {
     this.executionStartTime = Date.now(); // the time limit counts from this module's start, as for run()
     this.opCount = 0;
     const prevCaller = getGlobalCaller();
     setGlobalCaller(this);
     try {
+      if (this.eventLoop && body.some((s) => s.type !== 'FunctionDeclaration' && hasSuspend(s))) {
+        const done = this.runModuleAsync(body, env);
+        this.eventLoop.drainMicrotasks();
+        return done;
+      }
       for (const stmt of body) {
         if (stmt.type === 'FunctionDeclaration') continue;
         const result = this.exec(stmt, env);
@@ -656,6 +665,32 @@ export class Interpreter {
     } finally {
       setGlobalCaller(prevCaller);
     }
+  }
+
+  /** A module body with top-level await, run as an async function's body is: it resumes when each awaited value settles. */
+  private runModuleAsync(body: AST.Statement[], env: Environment): Promise<void> {
+    const self = this;
+    const gen = (function* (): Resumable<void> {
+      for (const stmt of body) {
+        if (stmt.type === 'FunctionDeclaration') continue;
+        // ponytail: `export default await …` is not resumable; `export const x = await …` is.
+        const s = stmt.type === 'ExportNamedDeclaration' && stmt.declaration && stmt.declaration.type !== 'FunctionDeclaration' ? stmt.declaration : stmt;
+        const result = yield* self.execR(s as AST.Statement, env);
+        if (result !== undefined && isThrowSignal(result)) throw new JSError(result.value);
+      }
+    })();
+    return new Promise<void>((resolve, reject) => {
+      const step = (input: JSValue, isThrow: boolean, resumed: boolean): void => {
+        if (resumed) { this.executionStartTime = Date.now(); this.opCount = 0; }
+        let r: IteratorResult<Suspend, void>;
+        try {
+          r = isThrow ? gen.throw(new JSError(input)) : gen.next(input);
+        } catch (err) { reject(err); return; }
+        if (r.done) { resolve(); return; }
+        this.awaitValue(r.value.value, (v) => step(v, false, true), (e) => step(e, true, true));
+      };
+      step(undefined, false, false);
+    });
   }
 
   /** `import(specifier)`: a promise of the module's namespace, from the page's module loader. */
@@ -875,6 +910,9 @@ export class Interpreter {
       classEnv.setLocal('super', constructorPrototype(superVal) ?? superVal);
       classEnv.setLocal('__superCtor', superVal);
     }
+    // Static members' `super` is the parent class (`static f() { return super.f() }`, `[...super.styles]`).
+    const staticEnv = new Environment(classEnv);
+    if (superVal && typeof superVal === 'object') staticEnv.setLocal('super', superVal);
 
     // Members: methods, getters/setters (they became plain methods named after the key, plus a
     // member called "get"), static members, computed keys, and instance/static fields (ignored).
@@ -887,7 +925,7 @@ export class Interpreter {
           ? toPropertyKey(this.evalExpr(member.key, classEnv))
           : member.key.name;
         if (member.type === 'MethodDefinition') {
-          const fn = makeFunction(key, member.value.params, member.value.body, classEnv, !!member.value.async, false, !!member.value.generator, true);
+          const fn = makeFunction(key, member.value.params, member.value.body, member.static ? staticEnv : classEnv, !!member.value.async, false, !!member.value.generator, true);
           if (member.kind === 'constructor') {
             hasConstructor = true;
             classObj.properties.set('constructor', { value: fn, writable: true, enumerable: true, configurable: true });
@@ -938,7 +976,7 @@ export class Interpreter {
 
     env.declare(className, classObj, 'var');
     // Static fields run once, with `this` = the class, after the class exists (`static x = A.y`).
-    this.initFields({ __fields: staticFields, __fieldEnv: classEnv } as unknown as JSValue, classObj);
+    this.initFields({ __fields: staticFields, __fieldEnv: staticEnv } as unknown as JSValue, classObj);
     return classObj;
   }
 
@@ -1032,10 +1070,9 @@ export class Interpreter {
       const id = left.declarations[0]!.id;
       if (kind === 'var' && id.type === 'Identifier') { if (!env.set(id.name, value)) env.declare(id.name, value, 'var'); }
       else this.destructPattern(id, value, iterEnv, kind);
-    } else if ((left as AST.Node).type === 'Identifier') {
-      env.set((left as AST.Identifier).name, value);
+    } else {
+      this.assignTarget(left, value, env); // `x`, `o.k`, `[k, v]`, `{a: o.k}`
     }
-    // ponytail: a member target (`for (o.k of xs)`) is not bound; add it if a site needs it.
     return iterEnv;
   }
 
@@ -1729,6 +1766,13 @@ export class Interpreter {
   private evalAssignment(expr: AST.AssignmentExpression, env: Environment): JSValue {
     const right = this.evalExpr(expr.right, env);
 
+    // Destructuring assignment (`({g: _.ei, h} = v)`, `[a, b] = [b, a]`): the left side parses as an object or
+    // array literal. It assigned nothing, so Google's xjs read `_.ei.values()` of undefined.
+    if (expr.left.type === 'ObjectExpression' || expr.left.type === 'ArrayExpression') {
+      this.assignTarget(expr.left, right, env);
+      return right;
+    }
+
     if (expr.left.type === 'Identifier') {
       const name = expr.left.name;
       if (expr.operator === '=') {
@@ -1855,6 +1899,44 @@ export class Interpreter {
     }
 
     return right;
+  }
+
+  /** Assign to a destructuring target: a name, a member, or an object/array literal read as a pattern (nested, defaults, rest). */
+  private assignTarget(target: AST.Node, value: JSValue, env: Environment): void {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const t = target as any;
+    switch (t.type) {
+      case 'AssignmentExpression': // `[a = 1] = v`, `({k: a = 1} = v)`
+      case 'AssignmentPattern':    // `({a = 1} = v)`
+        return this.assignTarget(t.left, value === undefined ? this.evalExpr(t.right, env) : value, env);
+      case 'ObjectExpression': {
+        // Reads go through the member path (getters, prototype chain, host objects, strings); a null/undefined value throws there.
+        const get = (key: JSValue) => this.evalExpr({ type: 'MemberExpression', object: valueNode(value), property: valueNode(key), computed: true } as unknown as AST.Expression, env);
+        const seen: string[] = [];
+        for (const p of t.properties) {
+          if (p.type === 'SpreadElement') { // `{a, ...rest}`: the own enumerable rest, as object spread copies it
+            const rest = this.evalExpr({ type: 'ObjectExpression', properties: [{ type: 'SpreadElement', argument: valueNode(value) }] } as unknown as AST.Expression, env) as JSObject;
+            for (const k of seen) rest.properties.delete(k);
+            this.assignTarget(p.argument, rest, env);
+            continue;
+          }
+          const key = p.computed ? this.evalExpr(p.key, env) : p.key.type === 'Identifier' ? p.key.name : p.key.value;
+          seen.push(toPropertyKey(key));
+          this.assignTarget(p.value, get(key), env);
+        }
+        return;
+      }
+      case 'ArrayExpression': {
+        const items = this.spreadValues(value);
+        t.elements.forEach((el: AST.Node | null, i: number) => {
+          if (el?.type === 'SpreadElement') this.assignTarget((el as AST.SpreadElement).argument, createArray(items.slice(i)), env);
+          else if (el) this.assignTarget(el, items[i], env);
+        });
+        return;
+      }
+    }
+    // A name or a member: the plain `=` path (setters, array length, typed arrays).
+    this.evalAssignment({ type: 'AssignmentExpression', operator: '=', left: target, right: valueNode(value) } as AST.AssignmentExpression, env);
   }
 
   private evalConditional(expr: AST.ConditionalExpression, env: Environment): JSValue {
@@ -2133,9 +2215,10 @@ export class Interpreter {
 
     if (!nativeObj.properties) return undefined;
     const desc = nativeObj.properties.get(key);
-    if (desc) {
-      if (desc.getter) return callJSFunction(desc.getter, obj, []);
-      return desc.value;
+    const own = desc ?? (nativeObj.type === 'class' ? inheritedStatic(nativeObj, key) : undefined);
+    if (own) {
+      if (own.getter) return callJSFunction(own.getter, obj, []);
+      return own.value;
     }
     // TypedArray: delegate indexed access to __nativeView
     const typeOverride = (nativeObj as any).__type_override;
@@ -2248,7 +2331,7 @@ export class Interpreter {
         if (key in symMethods) return createNativeFunction(key, symMethods[key]);
         return undefined;
       }
-      const desc = o.properties?.get(key);
+      const desc = o.properties?.get(key) ?? (o.type === 'class' ? inheritedStatic(o, key) : undefined);
       if (desc) {
         if (desc.getter) return callJSFunction(desc.getter, obj, []);
         return desc.value;

@@ -516,6 +516,26 @@ export function instanceofCheck(left: JSValue, right: JSValue): boolean {
   return false;
 }
 
+/** `class B extends A` → A: the class's own [[Prototype]] (its `prototype` field is the instances' prototype). */
+export function classParent(o: JSObject): JSObject | null {
+  if (o.type !== 'class') return null;
+  const s = o.properties.get('super')?.value;
+  return s && typeof s === 'object' ? s as JSObject : null;
+}
+
+/**
+ * A static member a class inherits from its parent classes (`A.m = …`, `static m`, static methods and getters
+ * read through B). Lookups walked only the instances' prototype chain, so Lit's `this.constructor.elementProperties`
+ * was undefined in every subclass (MDN's components threw "reading 'keys'"). Getters take the original class as `this`.
+ */
+export function inheritedStatic(cls: JSObject, key: string): PropertyDescriptor | undefined {
+  for (let c = classParent(cls), d = 0; c && d < 64; c = classParent(c), d++) {
+    const desc = c.properties?.get(key);
+    if (desc) return desc;
+  }
+  return undefined;
+}
+
 /** The `.prototype` object of any constructor: a class, a closure (JS or native) or a callable native object. */
 export function constructorPrototype(ctor: JSValue): JSObject | null {
   if (!ctor || typeof ctor !== 'object') return null;
