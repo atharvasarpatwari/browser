@@ -3,8 +3,9 @@
  * throws (as in browsers), so each gap would stop a page's script. See
  * doc/2026-10-26-nova-android-1.30-*.md.
  */
-import { describe, expect, it, vi } from 'vitest';
-import { runJS } from '../src/browser/js/index';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runJS, createGlobalEnv } from '../src/browser/js/index';
+import { EventLoop } from '../src/browser/js/event-loop';
 import { DomTree } from '../src/browser/rendering/dom-tree';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
@@ -81,6 +82,103 @@ describe('DOM interfaces', () => {
     expect(run('var d = document.getElementById("d"); [d instanceof HTMLElement, d instanceof Element, d instanceof Node, d instanceof HTMLDivElement, d instanceof HTMLInputElement, document instanceof Node].join("|")')).toBe('true|true|true|true|false|true');
     expect(run('HTMLElement.prototype.hello = function(){ return "hi " + this.tagName; }; document.getElementById("d").hello()')).toBe('hi DIV');
     expect(run('Node.ELEMENT_NODE + "|" + Node.TEXT_NODE')).toBe('1|3');
+  });
+});
+
+// The prototypes carry the DOM methods (bbc.com's Piano SDK checks Element.prototype.closest).
+// See doc/2026-12-06-nova-dom-interface-prototype-methods.md.
+describe('DOM methods on the interface prototypes', () => {
+  // Each page's env is disposed after the test, which puts the shared prototypes back as they were.
+  const envs: { dispose(): void }[] = [];
+  afterEach(() => { while (envs.length) envs.pop()!.dispose(); });
+  const page = (html = '<html><body><div id="d" data-user-id="7"><span id="s">x</span></div><button id="b">go</button></body></html>') => {
+    const domTree = new DomTree();
+    const doc = domTree.buildFromHtml((new HtmlParser().parse(html) as unknown as { document: never }).document);
+    const eventLoop = new EventLoop();
+    const env = createGlobalEnv(doc as never, domTree as never, eventLoop);
+    envs.push(env);
+    return (src: string): unknown => {
+      const r = runJS(src, { document: doc, domTree, globalEnv: env, eventLoop } as never);
+      if (r.error) throw new Error('script error: ' + r.error.message);
+      return r.value;
+    };
+  };
+  const els = 'var d = document.getElementById("d"), s = document.getElementById("s"), b = document.getElementById("b"); ';
+
+  it('feature detection finds them', () => {
+    const p = page();
+    expect(p(`[Element.prototype.closest, Element.prototype.matches, Element.prototype.getAttribute, Element.prototype.setAttribute,
+      Element.prototype.querySelector, Element.prototype.querySelectorAll, Element.prototype.remove, Element.prototype.append,
+      Node.prototype.contains, Node.prototype.appendChild, EventTarget.prototype.addEventListener, EventTarget.prototype.removeEventListener,
+      HTMLElement.prototype.click, CharacterData.prototype.remove, HTMLFormElement.prototype.requestSubmit,
+      HTMLCanvasElement.prototype.toBlob, HTMLDialogElement.prototype.showModal].map(function (f) { return typeof f; }).join()`))
+      .toBe(Array(17).fill('function').join());
+    expect(p('[Object.prototype.hasOwnProperty.call(Element.prototype, "closest"), "matches" in HTMLDivElement.prototype, "closest" in Node.prototype].join()'))
+      .toBe('true,true,false');
+    // cdn.tinypass.com/api/tinypass.min.js refuses to run without Element.prototype.closest.
+    expect(p('Element.prototype.closest ? "runs" : "refuses"')).toBe('runs');
+    expect(p(`var before = Element.prototype.closest;
+      if (!Element.prototype.closest) Element.prototype.closest = function () { return "polyfill"; };
+      if (!Element.prototype.matches) Element.prototype.matches = Element.prototype.msMatchesSelector;
+      Element.prototype.closest === before && typeof Element.prototype.matches === "function"`)).toBe(true);
+  });
+
+  it('.call and .apply act on another node', () => {
+    const p = page();
+    expect(p(els + `[Element.prototype.matches.call(s, "span"), Element.prototype.matches.call(d, "span"),
+      Element.prototype.closest.call(s, "div") === d, Element.prototype.getAttribute.apply(d, ["data-user-id"]),
+      Element.prototype.querySelectorAll.call(d, "span").length, Element.prototype.querySelector.call(b, "span")].join()`))
+      .toBe('true,false,true,7,1,');
+    expect(p(els + 'Element.prototype.setAttribute.call(b, "aria-x", "1"); b.getAttribute("aria-x")')).toBe('1');
+    expect(p(els + 'var matches = Element.prototype.matches; matches.call(d, "#d") && !matches.call(s, "#d")')).toBe(true);
+    expect(p(els + 'Node.prototype.contains.call(d, s) + "|" + Node.prototype.contains.call(s, d)')).toBe('true|false');
+    expect(p(els + 'Node.prototype.appendChild.call(d, document.createElement("i")); d.lastChild.tagName')).toBe('I');
+    expect(p(els + `var hits = [];
+      EventTarget.prototype.addEventListener.call(s, "ping", function (e) { hits.push(this === s, e.type); });
+      EventTarget.prototype.dispatchEvent.call(s, new Event("ping"));
+      hits.join()`)).toBe('true,ping');
+    expect(p(els + 'var n = 0; b.addEventListener("click", function () { n++; }); HTMLElement.prototype.click.call(b); n')).toBe(1);
+    expect(p(els + 'CharacterData.prototype.remove.call(s.firstChild); s.childNodes.length')).toBe(0);
+  });
+
+  it('a receiver without the method is an illegal invocation', () => {
+    expect(page()(`var out = [];
+      [function () { Element.prototype.closest.call({}, "div"); }, function () { Node.prototype.appendChild.call(null); },
+       function () { Element.prototype.getAttribute.call(document.createTextNode("t"), "id"); }].forEach(function (f) {
+        try { f(); out.push("no error"); } catch (e) { out.push(e instanceof TypeError && /Illegal invocation/.test(e.message)); }
+      });
+      out.join()`)).toBe('true,true,true');
+  });
+
+  it('a polyfill assigned to a prototype does not break elements', () => {
+    expect(page()(els + `Element.prototype.closest = function () { return "polyfill"; };
+      Element.prototype.remove = function () { throw new Error("broken polyfill"); };
+      [s.closest("div") === d, Element.prototype.closest(), (s.remove(), d.querySelector("span"))].join()`)).toBe('true,polyfill,');
+    expect(page()(els + `var orig = Element.prototype.matches;
+      Element.prototype.matches = function (sel) { return "wrapped:" + orig.call(this, sel); };
+      Element.prototype.matches.call(s, "span")`)).toBe('wrapped:true');
+    expect(page()(els + 'Element.prototype.tagLower = function () { return this.tagName.toLowerCase(); }; s.tagLower() + b.tagLower()')).toBe('spanbutton');
+  });
+
+  it("prototype changes go with the page that made them", () => {
+    page()('Element.prototype.closest = "gone"; delete Node.prototype.contains;');
+    envs.pop()!.dispose();
+    expect(page()('typeof Element.prototype.closest + "|" + typeof Node.prototype.contains')).toBe('function|function');
+  });
+
+  it('instanceof, own methods and custom elements are unchanged', () => {
+    expect(page()(els + `var t = s.firstChild; [d instanceof HTMLDivElement, d instanceof HTMLElement, d instanceof Element, d instanceof Node,
+      d instanceof EventTarget, t instanceof Text, t instanceof CharacterData, t instanceof Element].join()`))
+      .toBe('true,true,true,true,true,true,true,false');
+    expect(page()(els + 'd.getAttribute = function () { return "mine"; }; d.getAttribute("id") + "|" + s.getAttribute("id")')).toBe('mine|s');
+    expect(page()(`class XEl extends HTMLElement { idViaSuper() { return super.getAttribute("id"); } }
+      customElements.define("x-el", XEl);
+      var x = document.createElement("x-el"); x.setAttribute("id", "x1"); x.idViaSuper()`)).toBe('x1');
+  });
+
+  it('document.contains works, now that Node.prototype.contains exists', () => {
+    expect(page()(els + '[document.contains(s), document.contains(document.createElement("p")), document.contains(document), document.contains(null)].join()'))
+      .toBe('true,false,true,false');
   });
 });
 

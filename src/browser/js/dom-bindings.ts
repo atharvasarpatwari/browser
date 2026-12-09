@@ -427,6 +427,15 @@ export function createDocumentBinding(
     value: createNativeFunction('hasFocus', () => true),
     writable: true, enumerable: true, configurable: true,
   });
+  // document.contains: Node.prototype.contains now exists, so `document.contains ? … : fallback` takes it.
+  docObj.properties.set('contains', {
+    value: createNativeFunction('contains', (_this, args) => {
+      if (args[0] === docObj) return true;
+      for (let n = domNodeOf(args[0]); n; n = n.parent) if (n === doc) return true;
+      return false;
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
 
   // createTextNode
   docObj.properties.set('createTextNode', {
@@ -599,12 +608,46 @@ const TAG_INTERFACE: Record<string, string> = {
   '#document-fragment': 'DocumentFragment',
 };
 export const DOM_INTERFACE_NAMES = [...new Set([...Object.keys(INTERFACE_PARENT), ...Object.values(TAG_INTERFACE)])];
+
+// The interfaces' methods. Wrappers carry their own (closures over their node) and the prototypes had none, so
+// `if (!Element.prototype.closest)` failed (bbc.com's Piano SDK then refused to run) and so did
+// `Element.prototype.matches.call(el, s)`. A prototype method calls the receiver's own one; elements keep theirs,
+// so a polyfill assigned to a prototype still reaches them only for names they lack.
+// ponytail: it calls the receiver's current own method, so an instance override that calls the prototype's
+// (`el.focus = function () { HTMLElement.prototype.focus.call(this) }`) recurses; keep each wrapper's originals if a page needs it.
+const VALIDITY = ['checkValidity', 'reportValidity'];
+const INTERFACE_METHODS: Record<string, string[]> = {
+  EventTarget: ['addEventListener', 'removeEventListener', 'dispatchEvent'],
+  Node: ['appendChild', 'removeChild', 'insertBefore', 'replaceChild', 'cloneNode', 'contains', 'hasChildNodes', 'compareDocumentPosition', 'normalize'],
+  Element: ['getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute', 'toggleAttribute', 'getAttributeNames', 'matches', 'closest',
+    'querySelector', 'querySelectorAll', 'getElementsByTagName', 'getElementsByClassName', 'getBoundingClientRect', 'getClientRects',
+    'insertAdjacentHTML', 'insertAdjacentElement', 'scrollIntoView', 'scroll', 'scrollTo', 'scrollBy', 'setPointerCapture', 'releasePointerCapture',
+    'animate', 'getAnimations', 'append', 'prepend', 'replaceChildren', 'before', 'after', 'remove', 'replaceWith'],
+  HTMLElement: ['click', 'focus', 'blur'],
+  CharacterData: ['remove'],
+  HTMLFormElement: ['submit', 'requestSubmit', 'reset', ...VALIDITY],
+  HTMLInputElement: VALIDITY, HTMLSelectElement: VALIDITY, HTMLTextAreaElement: VALIDITY, HTMLButtonElement: VALIDITY,
+  HTMLCanvasElement: ['getContext', 'toDataURL', 'toBlob'],
+  HTMLDialogElement: ['show', 'showModal', 'close'],
+};
+function interfaceMethod(name: string): JSFunction {
+  const method: JSFunction = createNativeFunction(name, (self, args) => {
+    const own = self && typeof self === 'object' ? (self as JSObject).properties?.get(name)?.value : undefined;
+    if (!own || typeof own !== 'object' || (own as JSFunction).type !== 'closure' || own === method) {
+      throw new TypeError(`Failed to execute '${name}': Illegal invocation`);
+    }
+    return callJSFunction(own as JSFunction, self, args);
+  });
+  return method;
+}
+
 const interfaceProtos = new Map<string, JSObject>();
 export function interfacePrototype(name: string): JSObject {
   let proto = interfaceProtos.get(name);
   if (!proto) {
     const parent = name in INTERFACE_PARENT ? INTERFACE_PARENT[name] : name === 'SVGElement' ? 'Element' : 'HTMLElement';
     proto = sharedPrototype(createObject(parent ? interfacePrototype(parent) : null));
+    for (const m of INTERFACE_METHODS[name] ?? []) proto.properties.set(m, { value: interfaceMethod(m), writable: true, enumerable: false, configurable: true });
     interfaceProtos.set(name, proto);
   }
   return proto;
