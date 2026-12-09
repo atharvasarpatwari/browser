@@ -1223,3 +1223,169 @@ const BUILTIN_TAGS: Record<string, string> = {
 export function objectPrototypeMember(key: string): JSValue {
   return OBJECT_PROTOTYPE.properties.get(key)?.value;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PROXY (ECMA-262 §10.5, §28.2). A proxy is an object carrying __proxy. The interpreter's reads, writes, `in`,
+// `delete`, for-in, calls and `new`, and the Object/Reflect statics, go through its handler's traps. What reads
+// `properties` or `prototype` directly (built-in methods, JSON, spread) sees the target's, as a trapless proxy would.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A Proxy's [[ProxyTarget]] and [[ProxyHandler]]; both null once revoked. */
+export interface ProxySlots { target: JSObject | null; handler: JSObject | null }
+
+export function proxySlots(v: JSValue): ProxySlots | undefined {
+  return v !== null && typeof v === 'object' ? (v as { __proxy?: ProxySlots }).__proxy : undefined;
+}
+
+/** A property key as a trap receives it: a symbol's key as the symbol. */
+export function propertyKeyValue(key: string): JSValue {
+  return isSymbolKey(key) ? SYMBOL_BY_KEY.get(key) ?? key : key;
+}
+
+/**
+ * Trap `name` of the first proxy along o's chain of proxy targets that has one, with that proxy's target and handler.
+ * Without one, `target` is the innermost object, for the ordinary operation. A revoked proxy on the way throws.
+ */
+export function proxyTrap(o: JSObject, name: string): { target: JSObject; handler?: JSObject; trap?: JSFunction } {
+  for (let p = proxySlots(o); p; p = proxySlots(o)) {
+    if (!p.target || !p.handler) throw new TypeError(`Cannot perform '${name}' on a proxy that has been revoked`);
+    const trap = reflectGet(p.handler, name, p.handler);
+    if (trap !== undefined && trap !== null) {
+      if (getType(trap) !== 'function') throw new TypeError(`'${name}' on proxy: trap is not a function`);
+      return { target: p.target, handler: p.handler, trap: trap as JSFunction };
+    }
+    o = p.target;
+  }
+  return { target: o };
+}
+
+/** `new Proxy(target, handler)`. A callable target gets a native-function proxy, so every call reaches the apply trap. */
+export function createProxy(target: JSValue, handler: JSValue): JSObject {
+  if (!target || typeof target !== 'object' || !handler || typeof handler !== 'object') {
+    throw new TypeError('Cannot create proxy with a non-object as target or handler');
+  }
+  const slots: ProxySlots = { target: target as JSObject, handler: handler as JSObject };
+  const callable = getType(target) === 'function';
+  const proxy = (callable
+    ? createNativeFunction((target as { name?: string }).name ?? '', (thisArg, args) => proxyCall(proxy, thisArg, args))
+    : { type: (target as JSObject).type }) as unknown as JSObject;
+  (proxy as { __proxy?: ProxySlots }).__proxy = slots;
+  Object.defineProperties(proxy, {
+    properties: {
+      get: () => (slots.target ? (slots.target.properties ??= new Map()) : new Map()),
+      set: (m: Map<string, PropertyDescriptor>) => { if (slots.target) slots.target.properties = m; },
+    },
+    prototype: {
+      get: () => slots.target?.prototype ?? null,
+      set: (p: JSObject | null) => { if (slots.target) slots.target.prototype = p; },
+    },
+    // `x instanceof proxy` reads the target's .prototype
+    ...(callable ? { __proto_obj: { get: () => (slots.target ? constructorPrototype(slots.target) : undefined), set: () => {} } } : {}),
+  });
+  return proxy;
+}
+
+function proxyCall(proxy: JSObject, thisArg: JSValue, args: JSValue[]): JSValue {
+  const t = proxyTrap(proxy, 'apply');
+  if (t.trap) return callJSFunction(t.trap, t.handler!, [t.target, thisArg, createArray(args)]);
+  const fn = t.target;
+  return !('closure' in fn) && fn.nativeFn ? fn.nativeFn(thisArg, args) as JSValue : callJSFunction(fn as unknown as JSFunction, thisArg, args);
+}
+
+/** [[Get]] (Reflect.get): a proxy's get trap, else the first property along the chain; a getter runs on `receiver`. */
+export function reflectGet(o: JSObject, key: string, receiver: JSValue): JSValue {
+  const t = proxyTrap(o, 'get');
+  if (t.trap) return callJSFunction(t.trap, t.handler!, [t.target, propertyKeyValue(key), receiver]);
+  for (let p: JSObject | null = t.target, d = 0; p && d < 64; p = p.prototype, d++) {
+    const desc = p.properties?.get(key);
+    if (desc) return desc.getter ? callJSFunction(desc.getter, receiver, []) : desc.value;
+  }
+  return objectPrototypeMember(key);
+}
+
+/**
+ * [[Set]] (Reflect.set, assignment to a proxy): a proxy's set trap; else the first setter along the chain runs on
+ * `receiver`, or the value becomes receiver's own data property (through its defineProperty trap if it is a proxy).
+ * False when refused.
+ */
+export function reflectSet(o: JSObject, key: string, value: JSValue, receiver: JSValue): boolean {
+  const t = proxyTrap(o, 'set');
+  if (t.trap) return toBoolean(callJSFunction(t.trap, t.handler!, [t.target, propertyKeyValue(key), value, receiver]));
+  for (let p: JSObject | null = t.target, d = 0; p && d < 64; p = p.prototype, d++) {
+    const desc = p.properties?.get(key);
+    if (!desc) continue;
+    if (desc.setter) { callJSFunction(desc.setter, receiver, [value]); return true; }
+    if (desc.getter || desc.writable === false) return false;
+    break;
+  }
+  if (!receiver || typeof receiver !== 'object') return false;
+  const own = getOwnProperty(receiver as JSObject, key);
+  if (own && (own.getter || own.setter || own.writable === false)) return false;
+  const r = proxyTrap(receiver as JSObject, 'defineProperty');
+  if (r.trap) {
+    const desc = createObject(null);
+    const field = (k: string, v: JSValue) => desc.properties.set(k, { value: v, writable: true, enumerable: true, configurable: true });
+    field('value', value);
+    if (!own) { field('writable', true); field('enumerable', true); field('configurable', true); }
+    return toBoolean(callJSFunction(r.trap, r.handler!, [r.target, propertyKeyValue(key), desc]));
+  }
+  const props = (r.target.properties ??= new Map());
+  if (r.target.type === 'array') { // an index past the end grows the array; a shorter length drops the tail
+    const len = Number(props.get('length')?.value ?? 0);
+    if (key === 'length') for (let i = toNumber(value); i < len; i++) props.delete(String(i));
+    else if (/^(0|[1-9]\d*)$/.test(key) && Number(key) >= len) props.set('length', { ...props.get('length')!, value: Number(key) + 1 });
+  }
+  const old = props.get(key);
+  props.set(key, old ? { ...old, value } : { value, writable: true, enumerable: true, configurable: true });
+  return true;
+}
+
+/** [[HasProperty]] (`in`, Reflect.has): own or inherited; a proxy on the way answers through its has trap. */
+export function hasProperty(o: JSObject, key: string): boolean {
+  for (let p: JSObject | null = o, d = 0; p && d < 64; p = p.prototype, d++) {
+    const t = proxyTrap(p, 'has');
+    if (t.trap) return toBoolean(callJSFunction(t.trap, t.handler!, [t.target, propertyKeyValue(key)]));
+    p = t.target;
+    if (p.properties?.has(key)) return true;
+  }
+  return false;
+}
+
+/** [[Delete]] (`delete`, Reflect.deleteProperty): the deleteProperty trap, else removing a configurable own property. */
+export function deleteProperty(o: JSObject, key: string): boolean {
+  const t = proxyTrap(o, 'deleteProperty');
+  if (t.trap) return toBoolean(callJSFunction(t.trap, t.handler!, [t.target, propertyKeyValue(key)]));
+  const desc = t.target.properties?.get(key);
+  if (!desc) return true;
+  if (desc.configurable === false || (t.target as { __frozen?: boolean }).__frozen) return false;
+  t.target.properties.delete(key);
+  return true;
+}
+
+/** [[OwnPropertyKeys]] (Reflect.ownKeys, Object.keys, for-in): the ownKeys trap's list, else the own keys. */
+export function ownPropertyKeys(o: JSObject): string[] {
+  const t = proxyTrap(o, 'ownKeys');
+  if (!t.trap) return [...(t.target.properties?.keys() ?? [])];
+  return [...iterateJS(callJSFunction(t.trap, t.handler!, [t.target]))].map(toPropertyKey);
+}
+
+/** [[GetOwnProperty]]: the getOwnPropertyDescriptor trap's answer, else the own descriptor. */
+export function getOwnProperty(o: JSObject, key: string): PropertyDescriptor | undefined {
+  const t = proxyTrap(o, 'getOwnPropertyDescriptor');
+  if (!t.trap) return t.target.properties?.get(key);
+  const d = callJSFunction(t.trap, t.handler!, [t.target, propertyKeyValue(key)]);
+  if (d === undefined) return undefined;
+  if (!d || typeof d !== 'object') throw new TypeError(`'getOwnPropertyDescriptor' on proxy: trap returned neither object nor undefined for property '${key}'`);
+  const field = (k: string) => reflectGet(d as JSObject, k, d);
+  const getter = field('get'), setter = field('set');
+  return {
+    value: field('value'), writable: toBoolean(field('writable')), enumerable: toBoolean(field('enumerable')), configurable: toBoolean(field('configurable')),
+    ...(getType(getter) === 'function' ? { getter: getter as JSFunction } : {}),
+    ...(getType(setter) === 'function' ? { setter: setter as JSFunction } : {}),
+  };
+}
+
+/** Own enumerable string keys (Object.keys, for-in), through a proxy's ownKeys and getOwnPropertyDescriptor traps. */
+export function enumerableOwnKeys(o: JSObject): string[] {
+  return ownPropertyKeys(o).filter((k) => !isSymbolKey(k) && getOwnProperty(o, k)?.enumerable);
+}
