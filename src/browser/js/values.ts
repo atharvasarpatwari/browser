@@ -1333,7 +1333,7 @@ export function reflectSet(o: JSObject, key: string, value: JSValue, receiver: J
   if (r.target.type === 'array') { // an index past the end grows the array; a shorter length drops the tail
     const len = Number(props.get('length')?.value ?? 0);
     if (key === 'length') for (let i = toNumber(value); i < len; i++) props.delete(String(i));
-    else if (/^(0|[1-9]\d*)$/.test(key) && Number(key) >= len) props.set('length', { ...props.get('length')!, value: Number(key) + 1 });
+    else growArrayLength(r.target, key);
   }
   const old = props.get(key);
   props.set(key, old ? { ...old, value } : { value, writable: true, enumerable: true, configurable: true });
@@ -1388,4 +1388,12 @@ export function getOwnProperty(o: JSObject, key: string): PropertyDescriptor | u
 /** Own enumerable string keys (Object.keys, for-in), through a proxy's ownKeys and getOwnPropertyDescriptor traps. */
 export function enumerableOwnKeys(o: JSObject): string[] {
   return ownPropertyKeys(o).filter((k) => !isSymbolKey(k) && getOwnProperty(o, k)?.enumerable);
+}
+
+/** An index write at or past an array's `length` grows it (§10.4.2.1): `a = []; a[2] = 1` makes length 3. */
+export function growArrayLength(o: JSObject, key: string): void {
+  if (o.type !== 'array' || (o as { __type_override?: unknown }).__type_override || !/^(0|[1-9]\d*)$/.test(key)) return;
+  const d = o.properties.get('length');
+  const i = Number(key);
+  if (i < 4294967295 && i >= Number(d?.value ?? 0)) o.properties.set('length', d ? { ...d, value: i + 1 } : { value: i + 1, writable: true, enumerable: false, configurable: false });
 }

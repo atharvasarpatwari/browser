@@ -17,7 +17,7 @@ import { Parser } from './parser';
 import type { BytecodeFunction } from './bytecode';
 import { BytecodeVM } from './vm';
 import { BytecodeCompiler } from './bytecode-compiler';
-import { proxySlots, proxyTrap, propertyKeyValue, reflectGet, reflectSet, hasProperty, deleteProperty, enumerableOwnKeys } from './values';
+import { proxySlots, proxyTrap, propertyKeyValue, reflectGet, reflectSet, hasProperty, deleteProperty, enumerableOwnKeys, growArrayLength } from './values';
 import type { CspScriptEnforcer } from '../security/csp-script-enforcer';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1687,7 +1687,7 @@ export class Interpreter {
       const old = typeof prev === 'bigint' ? prev : toNumber(prev);
       const newVal = typeof old === 'bigint' ? (expr.operator === '++' ? old + 1n : old - 1n) : (expr.operator === '++' ? old + 1 : old - 1);
       if (px) reflectSet(obj, key, newVal, obj);
-      else obj.properties.set(key, { value: newVal, writable: true, enumerable: true, configurable: true });
+      else { obj.properties.set(key, { value: newVal, writable: true, enumerable: true, configurable: true }); growArrayLength(obj, key); }
       return expr.prefix ? newVal : old;
     }
     const name = (expr.argument as AST.Identifier)?.name;
@@ -1858,6 +1858,7 @@ export class Interpreter {
           }
           // Keep an existing property's attributes (non-enumerable stays non-enumerable).
           obj.properties.set(key, existingDesc ? { ...existingDesc, value: right } : { value: right, writable: true, enumerable: true, configurable: true });
+          growArrayLength(obj, key);
         }
         return right;
       }
@@ -1900,7 +1901,7 @@ export class Interpreter {
       if (proxySlots(obj)) { reflectSet(obj, key, newVal, obj); return newVal; }
       obj.properties.has(key) && obj.properties.get(key)!.setter
         ? callJSFunction(obj.properties.get(key)!.setter!, obj, [newVal])
-        : obj.properties.set(key, { value: newVal, writable: true, enumerable: true, configurable: true });
+        : (obj.properties.set(key, { value: newVal, writable: true, enumerable: true, configurable: true }), growArrayLength(obj, key));
       return newVal;
     }
 
