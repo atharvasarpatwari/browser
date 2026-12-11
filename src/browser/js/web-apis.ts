@@ -127,6 +127,9 @@ export function createCryptoObject() {
       }
       // Handle JSObject-wrapped TypedArrays
       const obj = typedArray as JSObject;
+      // Nova's own typed arrays keep a host view: fill it (Clarity on Microsoft passes a Uint32Array).
+      const view = (obj as { __nativeView?: ArrayBufferView }).__nativeView;
+      if (view) { globalThis.crypto.getRandomValues(view as Uint8Array); return typedArray; }
       const lenProp = obj.properties.get('length');
       if (!lenProp) throw new TypeError('Argument must be a TypedArray');
       const len = Number(lenProp.value);

@@ -179,6 +179,17 @@ function createIntl(): JSObject {
   ctor('ListFormat', (l, o) => new (Intl as unknown as { ListFormat: new (l: unknown, o: unknown) => { format(x: string[]): string; resolvedOptions(): Record<string, unknown> } }).ListFormat(l, o), (o, h) => {
     method(o, 'format', (a) => h.format((jsToPlain(a[0]) as unknown[] ?? []).map(String)));
   });
+  // Segmenter (CNN calls it while loading). segment() gives the segments as an array, which iterates like the spec's
+  // Segments object. ponytail: containing() is the only Segments method; add more if a page needs them.
+  type Seg = { segment: string; index: number; input: string; isWordLike?: boolean };
+  ctor('Segmenter', (l, o) => new (Intl as unknown as { Segmenter: new (l: unknown, o: unknown) => { segment(s: string): Iterable<Seg>; resolvedOptions(): Record<string, unknown> } }).Segmenter(l, o), (o, h) => {
+    method(o, 'segment', (a) => {
+      const segs = [...h.segment(toString(a[0]))];
+      const arr = createArray(segs.map((x) => plainToJS({ ...x }) as unknown as JSValue));
+      method(arr, 'containing', (b) => { const i = b[0] === undefined ? 0 : toNumber(b[0]); const x = segs.find((g) => i >= g.index && i < g.index + g.segment.length); return x ? plainToJS({ ...x }) as unknown as JSValue : undefined; });
+      return arr;
+    });
+  });
   method(intl, 'getCanonicalLocales', (a) => createArray(Intl.getCanonicalLocales(jsToPlain(a[0]) as L) as JSValue[]));
   return intl;
 }
@@ -1059,8 +1070,10 @@ export function createGlobalEnv(
   // RegExp constructor
   const regExpProto = createObject(null);
   const regExpCtor = createNativeFunction('RegExp', (_this, args) => {
-    const pattern = toString(args[0]);
-    const flags = args.length > 1 ? toString(args[1]) : '';
+    // undefined flags mean none (or the source regexp's), and a regexp pattern contributes its source (§22.2.4.1).
+    const src = (args[0] as JSObjectWithMeta | null)?.nativeRegExp;
+    const pattern = src ? src.source : args[0] === undefined ? '(?:)' : toString(args[0]);
+    const flags = args[1] !== undefined ? toString(args[1]) : src ? src.flags : '';
     const re = new RegExp(pattern, flags);
     const reObj = createObject(regExpProto) as JSObjectWithMeta;
     reObj.__type_override = 'regexp';
@@ -2178,10 +2191,10 @@ export function createGlobalEnv(
   funcProtoObj.properties.set('constructor', { value: funcCtorObj, writable: true, enumerable: false, configurable: true });
   // Function.prototype.call/apply/bind with `this` as the target, for `Function.prototype.call.bind(fn)`
   // and similar; they were missing.
-  for (const name of ['call', 'apply', 'bind']) {
+  for (const name of ['call', 'apply', 'bind', 'toString']) {
     funcProtoObj.properties.set(name, {
       value: createNativeFunction(name, (t, a) => {
-        const m = t && typeof t === 'object' && 'closure' in t ? functionMethod(t as JSFunction, name) : null;
+        const m = t && typeof t === 'object' && ('closure' in t || (name === 'toString' && (t as JSObject).callable)) ? functionMethod(t as JSFunction, name) : null;
         if (!m) throw new TypeError(`Function.prototype.${name} called on a non-function`);
         return m.nativeFn!(undefined, a);
       }),
@@ -2519,7 +2532,9 @@ export function createGlobalEnv(
       hidden(o, 'delete', (_t, a) => { sp.delete(toString(a[0])); return undefined; });
       hidden(o, 'sort', () => { sp.sort(); return undefined; });
       hidden(o, 'toString', () => sp.toString());
-      hidden(o, 'forEach', (_t, a) => { for (const [k, v] of [...sp]) callJSFunction(a[0] as JSFunction, a[1], [v, k, o]); return undefined; });
+      // Live, by index (§6.2 'for each'): a delete inside the callback skips the next entry. core-js tests this and
+      // swapped in its own URL when it failed. ponytail: re-spreads per step, O(n²) on huge query strings.
+      hidden(o, 'forEach', (_t, a) => { for (let i = 0, e; (e = [...sp][i]); i++) callJSFunction(a[0] as JSFunction, a[1], [e[1], e[0], o]); return undefined; });
       hidden(o, 'keys', () => createIteratorArray([...sp.keys()]));
       hidden(o, 'values', () => createIteratorArray([...sp.values()]));
       hidden(o, 'entries', () => createIteratorArray([...sp].map(([k, v]) => createArray([k, v]))));
