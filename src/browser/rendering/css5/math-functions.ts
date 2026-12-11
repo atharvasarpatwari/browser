@@ -573,9 +573,13 @@ function formatResult(result: { value: number; unit: string }): string {
 /**
  * Checks if a CSS value contains math functions.
  */
+// A math function name, not the end of another one: `minmax(150px, 1fr)` holds `max(`, which was
+// evaluated, so `repeat(auto-fill, minmax(150px, 1fr))` became `repeat(auto-fill,min150px)` and
+// every responsive card grid fell back to one column.
+const MATH_CALL = /(?:^|[^a-z0-9-])(calc|min|max|clamp)\s*\(/i;
+
 export function hasMathFunctions(value: string): boolean {
-  const lower = value.toLowerCase();
-  return lower.includes('calc(') || lower.includes('min(') || lower.includes('max(') || lower.includes('clamp(');
+  return MATH_CALL.test(value);
 }
 
 /**
@@ -644,14 +648,14 @@ export function resolveMathFunctions(
 function resolveInnermostFunction(value: string, ctx: MathResolutionContext): string {
   let i = 0;
   while (i < value.length) {
-    const nameMatch = value.slice(i).match(/^(calc|min|max|clamp)\s*\(/i);
+    const nameMatch = i > 0 && /[a-z0-9-]/i.test(value[i - 1]!) ? null : value.slice(i).match(/^(calc|min|max|clamp)\s*\(/i);
     if (nameMatch) {
       const name = nameMatch[1]!.toLowerCase();
       const openParenIdx = i + nameMatch[0].length - 1; // index of the '('
       const closeParenIdx = findMatchingParen(value, openParenIdx);
       if (closeParenIdx >= 0) {
         const argsContent = value.slice(openParenIdx + 1, closeParenIdx);
-        const hasNested = /(calc|min|max|clamp)\s*\(/i.test(argsContent);
+        const hasNested = MATH_CALL.test(argsContent);
         if (!hasNested) {
           const evaluated = evaluateFunction(name, argsContent, ctx);
           if (evaluated !== null) {
@@ -713,21 +717,16 @@ function evaluateFunction(
     if (values.some((v) => v === null)) return null;
 
     const nums = values as Array<{ value: number; unit: string }>;
-    const best = name === 'min'
-      ? nums.reduce((a, b) => {
-          const aPx = resolveToPx(a.value, a.unit, ctx);
-          const bPx = resolveToPx(b.value, b.unit, ctx);
-          if (aPx !== null && bPx !== null) return aPx <= bPx ? a : b;
-          return a;
-        })
-      : nums.reduce((a, b) => {
-          const aPx = resolveToPx(a.value, a.unit, ctx);
-          const bPx = resolveToPx(b.value, b.unit, ctx);
-          if (aPx !== null && bPx !== null) return aPx >= bPx ? a : b;
-          return a;
-        });
-
-    return formatResult(best);
+    // Same unit: compare directly. Mixed: in px, or leave the function to layout when an argument
+    // can't be converted here (`min(100%, 600px)` used to become `100%`).
+    if (nums.every((n) => n.unit === nums[0]!.unit)) {
+      const pick = nums.reduce((a, b) => (name === 'min' ? (a.value <= b.value ? a : b) : (a.value >= b.value ? a : b)));
+      return formatResult(pick);
+    }
+    const px = nums.map((n) => resolveToPx(n.value, n.unit, ctx));
+    if (px.some((v) => v === null)) return null;
+    const best = name === 'min' ? Math.min(...(px as number[])) : Math.max(...(px as number[]));
+    return `${Math.round(best * 10000) / 10000}px`;
   }
 
   if (name === 'clamp') {
@@ -760,7 +759,9 @@ function evaluateFunction(
 
     const clamped = Math.min(Math.max(valPx, minPx), maxPx);
 
-    // Express in the val's unit
+    // Mixed units come out in px: expressed in the middle value's unit (`8.3vw`), a value worked
+    // out for one viewport was re-scaled by the next.
+    if (minV.unit !== valV.unit || maxV.unit !== valV.unit) return `${Math.round(clamped * 10000) / 10000}px`;
     if (valV.unit) {
       const converter = UNIT_TO_PX[valV.unit];
       if (converter) {

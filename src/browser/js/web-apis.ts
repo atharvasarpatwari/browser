@@ -36,6 +36,9 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+import type { EventLoop } from './event-loop';
+import { createPromiseObj, fulfillPromise } from './promise';
+import { setCustomElementRegistry, upgradeDefinedElements } from './dom-bindings';
 import {
   createObject, createArray, createNativeFunction,
   toString, toNumber, toBoolean,
@@ -124,6 +127,9 @@ export function createCryptoObject() {
       }
       // Handle JSObject-wrapped TypedArrays
       const obj = typedArray as JSObject;
+      // Nova's own typed arrays keep a host view: fill it (Clarity on Microsoft passes a Uint32Array).
+      const view = (obj as { __nativeView?: ArrayBufferView }).__nativeView;
+      if (view) { globalThis.crypto.getRandomValues(view as Uint8Array); return typedArray; }
       const lenProp = obj.properties.get('length');
       if (!lenProp) throw new TypeError('Argument must be a TypedArray');
       const len = Number(lenProp.value);
@@ -185,7 +191,16 @@ export function createCryptoObject() {
 /** Shared channel registry for cross-tab messaging */
 const broadcastChannels = new Map<string, Set<JSObject>>();
 
-export function createBroadcastChannelConstructor() {
+/** `onDispose` receives a function that closes this page's channels (they kept the page's scripts alive, and got messages). */
+export function createBroadcastChannelConstructor(onDispose?: (fn: () => void) => void) {
+  const mine = new Set<JSObject>();
+  onDispose?.(() => {
+    for (const ch of mine) {
+      (ch as JSObjectWithMeta).__closed = true;
+      broadcastChannels.get((ch as JSObjectWithMeta).__channelName as string)?.delete(ch);
+    }
+    mine.clear();
+  });
   return createNativeFunction('BroadcastChannel', (_this, args) => {
     const name = toString(args[0] ?? '');
     const channelObj = createObject(null);
@@ -202,6 +217,7 @@ export function createBroadcastChannelConstructor() {
     let set = broadcastChannels.get(name);
     if (!set) { set = new Set(); broadcastChannels.set(name, set); }
     set.add(channelObj);
+    mine.add(channelObj);
 
     // postMessage — posts to all other channels with same name
     channelObj.properties.set('postMessage', {
@@ -280,17 +296,29 @@ export function createBroadcastChannelConstructor() {
 // CUSTOM ELEMENTS
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function createCustomElementsObject() {
+/**
+ * `eventLoop` makes whenDefined() a real promise, settled when the name is defined. It returned an object with no
+ * `then`, and define() accepted only native function objects: a `class` (what every component library passes) threw
+ * "Custom element constructor must be a function", which stopped GitHub's core bundle.
+ */
+export function createCustomElementsObject(eventLoop?: EventLoop) {
   const registry = new Map<string, JSFunction>();
+  const waiting = new Map<string, JSObject[]>();
+  setCustomElementRegistry(registry as unknown as Map<string, JSObject>);
   const obj = createObject(null);
   obj.properties.set('define', {
     value: createNativeFunction('define', (_this, args) => {
       const name = toString(args[0]);
-      const ctor = args[1];
-      if (typeof ctor !== 'object' || ctor === null || (ctor as JSObject).type !== 'function') {
+      const ctor = args[1] as JSObject | null;
+      const kind: string | undefined = typeof ctor === 'object' && ctor !== null ? ctor.type : undefined;
+      if (!(kind === 'function' || kind === 'class' || kind === 'closure' || (ctor as JSObject | null)?.callable)) {
         throw new TypeError('Custom element constructor must be a function');
       }
-      registry.set(name, ctor as JSFunction);
+      if (registry.has(name)) throw new TypeError(`Failed to execute 'define' on 'CustomElementRegistry': the name "${name}" has already been used with this registry`);
+      registry.set(name, ctor as unknown as JSFunction);
+      upgradeDefinedElements(name.toLowerCase());
+      for (const p of waiting.get(name) ?? []) fulfillPromise(p, ctor as unknown as JSValue);
+      waiting.delete(name);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -321,6 +349,13 @@ export function createCustomElementsObject() {
   obj.properties.set('whenDefined', {
     value: createNativeFunction('whenDefined', (_this, args) => {
       const name = toString(args[0]);
+      if (eventLoop) {
+        const promise = createPromiseObj(eventLoop);
+        const defined = registry.get(name);
+        if (defined) fulfillPromise(promise, defined as unknown as JSValue);
+        else waiting.set(name, [...(waiting.get(name) ?? []), promise]);
+        return promise;
+      }
       const p = createObject(null);
       p.type = 'function';
       p.callable = true;
@@ -525,6 +560,24 @@ export function createPerformanceObject() {
     writable: true, enumerable: true, configurable: true,
   });
 
+  // timeOrigin and the legacy Navigation Timing objects. Pages read `performance.timing.navigationStart` (Bing's
+  // start-up script threw on it and stopped). ponytail: every timestamp is the page's start; real phase times if a
+  // site's own timing logic needs them.
+  const origin = Date.now() - performance.now();
+  perfObj.properties.set('timeOrigin', { value: origin, writable: false, enumerable: true, configurable: true });
+  const timing = createObject(null);
+  for (const k of ['navigationStart', 'unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'fetchStart',
+    'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart',
+    'responseStart', 'responseEnd', 'domLoading', 'domInteractive', 'domContentLoadedEventStart',
+    'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd']) {
+    timing.properties.set(k, { value: k.startsWith('unload') || k.startsWith('redirect') ? 0 : Math.round(origin), writable: false, enumerable: true, configurable: true });
+  }
+  perfObj.properties.set('timing', { value: timing, writable: false, enumerable: true, configurable: true });
+  const navigation = createObject(null);
+  navigation.properties.set('type', { value: 0, writable: false, enumerable: true, configurable: true });
+  navigation.properties.set('redirectCount', { value: 0, writable: false, enumerable: true, configurable: true });
+  perfObj.properties.set('navigation', { value: navigation, writable: false, enumerable: true, configurable: true });
+
   perfObj.properties.set('mark', {
     value: createNativeFunction('mark', (_this, args) => {
       const name = toString(args[0] ?? '');
@@ -648,7 +701,7 @@ export function createPerformanceObject() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function createPerformanceObserverConstructor() {
-  return createNativeFunction('PerformanceObserver', (_this, args) => {
+  const ctor = createNativeFunction('PerformanceObserver', (_this, args) => {
     const callback = args[0] as JSFunction;
     const observerObj = createObject(null);
 
@@ -667,6 +720,12 @@ export function createPerformanceObserverConstructor() {
 
     return observerObj;
   });
+  // The entry types Nova records (performance.mark/measure). It was undefined, so feature checks such as Bing's
+  // `PerformanceObserver.supportedEntryTypes.indexOf("element")` threw and its image-of-the-day script stopped.
+  const fn = ctor as unknown as JSObject;
+  if (!fn.properties) fn.properties = new Map();
+  fn.properties.set('supportedEntryTypes', { value: createArray(['mark', 'measure']), writable: false, enumerable: true, configurable: true });
+  return ctor;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2726,15 +2785,15 @@ export function registerSpeculationRulesHandler(docBinding: any) {
 // WIRE ALL Web APIs INTO GLOBAL ENVIRONMENT
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function bindWebAPIs(env: any, docBinding?: any) {
+export function bindWebAPIs(env: any, docBinding?: any, eventLoop?: EventLoop) {
   // Web Crypto API
   env.setLocal('crypto', createCryptoObject());
 
   // BroadcastChannel
-  env.setLocal('BroadcastChannel', createBroadcastChannelConstructor());
+  env.setLocal('BroadcastChannel', createBroadcastChannelConstructor(env.onDispose ? (fn) => env.onDispose(fn) : undefined));
 
   // Custom Elements
-  env.setLocal('customElements', createCustomElementsObject());
+  env.setLocal('customElements', createCustomElementsObject(eventLoop));
 
   // ReadableStream / WritableStream / TransformStream
   env.setLocal('ReadableStream', createReadableStreamConstructor());

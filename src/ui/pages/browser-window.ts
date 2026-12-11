@@ -12,8 +12,14 @@ import type { IAdBlocker } from '../../browser/security/ad-blocker';
 import type { IUrlParser, ParsedUrl } from '../../browser/navigation/url-parser';
 import type { IContentRenderer } from '../components/content-renderer/content-renderer';
 import type { INavigationBridge } from '../components/navigation-bridge';
-import type { IBrowserEngine, EngineEvent } from '../../browser/engine/browser-engine';
-import type { INavigationController } from '../../browser/navigation/navigation-controller';
+import type { IBrowserEngine, EngineEvent, IPageLoader } from '../../browser/engine/browser-engine';
+import { computeViewTransform, mapRect, pointToFrame } from '../components/find-bar/find-overlay';
+import {
+  controlKind, controlValue, setControlValue, isTextEditable, isSubmitButton, isDisabled, toggleControl,
+  formOf, formDataEntries, firstMissingRequired,
+} from '../../browser/rendering/form-controls';
+import type { INavigationController, PostData } from '../../browser/navigation/navigation-controller';
+import { setActivationHandler } from '../../browser/js/dom-bindings';
 import type { IPaintEngine } from '../../browser/rendering/paint-engine';
 import type { IDownloadManager } from '../../browser/downloads/download-manager';
 import type { IBookmarkService } from '../../browser/bookmarks/bookmark-services';
@@ -21,7 +27,7 @@ import type { IHistoryService } from '../../browser/history/history-service';
 
 import { TabManager } from '../../browser/tabs/tab-manager';
 import { TabSessionBridge } from '../../browser/tabs/tab-session-bridge';
-import { TabPersistenceManager, MemoryStore } from '../../browser/tabs/tab-persistence';
+import { TabPersistenceManager, LocalStorageStore } from '../../browser/tabs/tab-persistence';
 import { TabContextManager } from '../../browser/engine/tab-context';
 import { AddressBar } from '../components/address-bar/address-bar';
 import { AddressBarView } from '../components/address-bar/address-bar.view';
@@ -57,6 +63,13 @@ import { DownloadsPage } from './downloads-page';
 import { NewTabPage } from './new-tab-page';
 import { ResearchPage } from './research-page';
 import { SearchIntegration } from './search-integration';
+import { nativeDownloads } from '../../browser/downloads/native-downloads';
+import { CompatController, compatBridge, isBotChallenge } from '../components/compat-controller';
+import type { CompatState } from '../components/compat-controller';
+import { SEARCH_SETTINGS, ARCHIVE_ON_BY_DEFAULT } from '../components/search-subsystem';
+
+/** Set once the home page's "indexing is on" notice was dismissed. */
+const INDEX_NOTICE_SEEN = 'archiveNoticeSeen';
 import type { ISettingsPage } from './settings-page';
 import type { IResearchPage } from './research-page';
 import type { ISettingsService } from '../../browser/storage/settings-service';
@@ -130,6 +143,10 @@ interface ChromeStateSnapshot {
     readonly loading: boolean;
     /** Load error from the last failed navigation, null when the tab is healthy. */
     readonly error: { readonly code: string; readonly description: string; readonly url: string } | null;
+    /** Ads and trackers the blockers stopped in this tab since it was opened. */
+    readonly blocked: { readonly ads: number; readonly trackers: number };
+    /** The page is a bot check only a full browser engine passes: open it in compatibility mode (Android). */
+    readonly needsCompat: boolean;
   }>;
   readonly activeTabId: string | null;
   readonly addressValue: string;
@@ -175,6 +192,8 @@ interface IBrowserWindowPage extends IDisposable {
   setAdBlocker(blocker: IAdBlocker): void;
   setBrowserName(name: IBrowserName): void;
   setResearchService(service: IResearchService): void;
+  /** The engine's document fetch: indexes existing history and bookmarks for Nova Search (desktop). */
+  setDocumentLoader(loader: IPageLoader): void;
   /** Where the loaded page's DOM comes from (find-in-page searches its laid-out text). */
   setPageDocumentProvider(provider: () => DomDocument | null): void;
   /** A page finished loading — feeds the personal search archive (when the user opted in). */
@@ -187,6 +206,8 @@ interface IBrowserWindowPage extends IDisposable {
   offChromeState(handler: (snapshot: ChromeStateSnapshot) => void): void;
   /** Pull-based: get the current state without waiting for the next change. */
   getChromeState(): ChromeStateSnapshot;
+  /** Counts a request the ad or tracker blocker stopped against the tab on screen. */
+  recordBlocked(kind: 'ad' | 'tracker'): void;
   createTab(url?: string): string;
   closeTab(tabId: string): boolean;
   activateTabExternal(tabId: string): boolean;
@@ -202,6 +223,10 @@ interface IBrowserWindowPage extends IDisposable {
   // ── Context-menu (long-press) element resolution for external chrome ───────
   /** Resolve the link/image under page coordinates, if any. Returns null when no target is found. */
   resolveContextTarget(x: number, y: number): ContextTarget | null;
+  /** A viewport (client) point → page coordinates (canvas offset, object-fit scaling, scroll), or null off the page. */
+  clientToPage(x: number, y: number): { x: number; y: number } | null;
+  /** A tap on the page at a viewport point: fires click for page scripts, then follows a link. */
+  activateAt(clientX: number, clientY: number): 'link' | 'scripted' | 'field' | 'submit' | 'none';
 
   // ── Bookmarks/history for external chrome (shared with desktop's own data) ──
   onLibraryChanged(handler: () => void): void;
@@ -213,6 +238,8 @@ interface IBrowserWindowPage extends IDisposable {
   listHistoryExternal(maxResults?: number): Promise<ReadonlyArray<{ id: string; title: string; url: string; visitedAt: number }>>;
   removeHistoryEntryExternal(id: string): Promise<void>;
   clearHistoryExternal(): Promise<void>;
+  /** Records a visit made outside the engine (Android compatibility mode). */
+  addHistoryEntryExternal(url: string, title: string): Promise<void>;
 }
 
 class BrowserWindowPage implements IBrowserWindowPage {
@@ -273,8 +300,24 @@ class BrowserWindowPage implements IBrowserWindowPage {
 
   /** Per-tab load errors (keyed by tab id) recorded from navigationFailed bridge events. */
   private readonly tabErrors = new Map<string, { code: string; description: string; url: string }>();
+  /** Per-tab counts of blocked ads and trackers (recordBlocked), kept while the tab is open. */
+  private readonly tabBlocked = new Map<string, { ads: number; trackers: number }>();
+  private blockedPushTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Engine-bus handlers (unregistered on re-set so a long-lived page leaks no subscriptions). */
+  /** Tabs whose page is a bot check only a full browser engine can pass: the Android shell opens them in compatibility mode. */
+  private readonly challengedTabs = new Set<string>();
+
+  private readonly engineFetchedHandler = (event: EngineEvent): void => {
+    if (event.kind !== 'pageLoadFetched') return;
+    const id = this.tabManager?.activeTabId;
+    if (!id) return;
+    if (!isBotChallenge(event.raw.headers)) { this.challengedTabs.delete(id); return; }
+    this.challengedTabs.add(id);
+    if (!this.isIncognito()) void this.compat?.open(event.session.entry.url); // the Windows app's own view
+    this.emitChromeState();
+  };
+
   private readonly engineLoadErrorHandler = (event: EngineEvent): void => {
     if (event.kind !== 'pageLoadError') return;
     this.search?.onContentReplaced();
@@ -315,7 +358,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
    */
   private readonly onBridgeNavState = (event: { kind: string; url?: string; error?: Error }): void => {
     const activeTabId = this.tabManager?.activeTabId ?? null;
-    if (event.kind === 'navigationStarted') this.search?.onPageLeaving();
+    if (event.kind === 'navigationStarted') {
+      this.search?.onPageLeaving();
+      if (event.url) void this.compat?.onNavigationStarted(event.url);
+    }
     switch (event.kind) {
       case 'navigationStarted':
       case 'navigationCompleted':
@@ -346,6 +392,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
   private diTrackerBlocker: ITrackerBlocker | null = null;
   private diAdBlocker: IAdBlocker | null = null;
   private researchService: IResearchService | null = null;
+  private documentLoader: IPageLoader | null = null;
+  /** Compatibility mode (Windows app only): sites the engine cannot run, in a Chromium view over the page area. */
+  private compat: CompatController | null = null;
+  private lastCompatVisit: string | null = null;
   private downloadsEventHandler: ((event: { kind: string }) => void) | null = null;
   private historyEventHandler: ((event: { kind: string }) => void) | null = null;
   private bookmarkEventHandler: ((event: { kind: string }) => void) | null = null;
@@ -408,8 +458,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
     this.container.className = 'browser-window';
     this.container.style.cssText = 'display:flex;flex-direction:column;height:100%;width:100%;overflow:hidden;';
 
-    // Detect mobile viewport: use MobileLayout when width < 768px
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    // Detect mobile viewport: use MobileLayout when width < 768px. Inside the Android app
+    // (hideChromeUI) always: a tablet's WebView is wider than 768 px, and the desktop layout then
+    // showed its status strip above the native bottom bar and a white sidebar column.
+    const isMobile = this.config.hideChromeUI || (typeof window !== 'undefined' && window.innerWidth < 768);
     this.layoutType = isMobile ? 'mobile' : 'desktop';
 
     if (isMobile) {
@@ -428,21 +480,35 @@ class BrowserWindowPage implements IBrowserWindowPage {
       : (this.layout as IDesktopLayout).areas) as DesktopLayoutAreas & MobileLayoutAreas;
 
     this.tabManager = new TabManager();
+    // Page scripts' el.click() / form.submit() / form.requestSubmit() reach the same default
+    // actions as a tap.
+    setActivationHandler({
+      activate: (el) => { this.activateElement(el); },
+      submit: (form, submitter, fireSubmitEvent) => { this.submitForm(form, submitter, fireSubmitEvent); },
+    });
     this.contextManager = new TabContextManager();
     this.tabSessionBridge = new TabSessionBridge(this.tabManager, this.contextManager);
-    this.tabPersistence = new TabPersistenceManager(new MemoryStore());
-    this.tabPersistence.startAutoSave(this.tabManager);
+    // Open tabs survive a restart (RC-9): saved to localStorage, never while incognito. The store
+    // was in-memory, so every launch started with one blank tab.
+    const disk = new LocalStorageStore();
+    this.tabPersistence = new TabPersistenceManager({
+      read: () => disk.read(),
+      write: (data) => { if (!this.incognitoManager?.isActive()) disk.write(data); },
+      clear: () => disk.clear(),
+    });
     const savedTabs = this.tabPersistence.restoreTabs();
     if (savedTabs && savedTabs.tabs.length > 0) {
-      for (const tabState of savedTabs.tabs) {
-        const tab = this.tabManager.createTab(tabState.url, tabState.pinned);
+      const restored = savedTabs.tabs.map((tabState) => {
+        const tab = this.tabManager!.createTab(tabState.url, tabState.pinned);
         if (tabState.title) tab.setTitle(tabState.title);
         if (tabState.groupId) tab.setGroupId(tabState.groupId);
-      }
-      if (savedTabs.activeTabId && this.tabManager.getTab(savedTabs.activeTabId)) {
-        this.tabManager.activateTab(savedTabs.activeTabId);
-      }
+        return tab;
+      });
+      // Restored tabs get new ids, so the saved active id is matched by position.
+      const activeIndex = savedTabs.tabs.findIndex((t) => t.id === savedTabs.activeTabId);
+      this.tabManager.activateTab((restored[activeIndex] ?? restored[restored.length - 1]!).id);
     }
+    this.tabPersistence.startAutoSave(this.tabManager);
     this.trackerBlocker = new TrackerBlocker();
     this.adBlocker = new AdBlocker();
     this.toolbar = new Toolbar();
@@ -485,6 +551,20 @@ class BrowserWindowPage implements IBrowserWindowPage {
       if (areas.toolbar) {
         this.toolbarView = new ToolbarView(this.toolbar);
         this.toolbarView.attach(areas.toolbar);
+        // The view's buttons only report clicks; the model's events are what the navigation bridge and this window
+        // listen to. Without this relay Back, Forward, Reload, the shield, the star and ☰ did nothing.
+        const toolbar = this.toolbar;
+        this.toolbarView.setEventHandler((e) => {
+          switch (e.kind) {
+            case 'back': this.goBack(); break;
+            case 'forward': this.goForward(); break;
+            case 'reload': this.reload(); break;
+            case 'stop': this.stop(); break;
+            case 'shieldToggle': toolbar.toggleShield(); break;
+            case 'bookmarkAdd': toolbar.addBookmark(); break;
+            case 'menuClick': toolbar.showMenu(); break;
+          }
+        });
       }
       if (areas.tabBar) {
         this.tabStripView = new TabStripView(this.tabStrip);
@@ -547,13 +627,17 @@ class BrowserWindowPage implements IBrowserWindowPage {
     }
 
     this.tabManager.on('tabCreated', () => this.syncAll());
-    this.tabManager.on('tabRemoved', () => this.syncAll());
-    this.tabManager.on('tabActivated', () => { this.search?.onPageLeaving(); this.syncAll(); });
+    const compatTabs = (): void => { void this.compat?.onTabsChanged((this.tabManager?.tabs ?? []).map((t) => t.id)); };
+    this.tabManager.on('tabRemoved', () => { compatTabs(); this.syncAll(); });
+    this.tabManager.on('tabActivated', () => { this.search?.onPageLeaving(); compatTabs(); this.syncAll(); });
 
     // Use DI-provided NavigationController when available (wired to the engine,
     // history service and CSP guards); otherwise fall back to a local controller.
     // The pipeline is re-synced when DI setters deliver services after mount().
     this.syncNavigationPipeline();
+    // The restored active tab's page loads once the real pipeline exists (loadRestoredTabWhenReady).
+    this.restoredTabPending = !!(savedTabs && savedTabs.tabs.length > 0);
+    this.loadRestoredTabWhenReady();
 
     // Wire toolbar events through the bridge (shield + bookmark remain local).
     this.toolbar.on('shieldToggle', (e) => {
@@ -564,8 +648,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
       const ab = this.diAdBlocker ?? this.adBlocker;
       tb?.setEnabled(enabled);
       ab?.setEnabled(enabled);
+      this.compat?.setBlocking(enabled);
       this.statusBar?.setStatus(enabled ? 'Shield enabled' : 'Shield disabled');
     });
+    this.toolbar.on('menuClick', () => this.showMainMenu());
     this.toolbar.on('bookmarkAdd', () => {
       if (this.tabManager?.activeTab) {
         const tab = this.tabManager.activeTab;
@@ -593,7 +679,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     };
     document.addEventListener('keydown', this.tabKeyHandler);
 
-    if (!savedTabs) this.tabManager.createTab();
+    if (this.tabManager.count === 0) this.tabManager.createTab();
 
     if (areas.content) {
       this.contentArea = areas.content;
@@ -608,7 +694,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
       this.contentRenderer.setLinkHoverHandler((url) => {
         this.statusBar?.setHoverUrl(url ?? '');
       });
-      this.contentRenderer.renderNewTab();
+      // The real home page (logo, search box with suggestions, tiles), not the renderer's static picture of one.
+      this.renderNewTabPage();
 
       // Listen for navigation events from rendered content (e.g. search result links).
       this.contentNavigateHandler = (e: Event) => {
@@ -644,6 +731,21 @@ class BrowserWindowPage implements IBrowserWindowPage {
       // Android drives its own native long-press sheet (android-native-bridge.ts); attaching here too would open both.
       if (!this.config.hideChromeUI) this.pageContextMenu.attach();
       this.search?.enableSelection();
+
+      // Compatibility mode: only the Windows app has the Chromium view (never inside the Android shell).
+      const bridge = compatBridge();
+      if (bridge && !this.config.hideChromeUI) {
+        this.compat = new CompatController({
+          bridge,
+          area: () => this.contentArea,
+          activeTabId: () => this.tabManager?.activeTabId ?? null,
+          isIncognito: () => this.isIncognito(),
+          stopEngine: () => this.navigationBridge?.stop(),
+          engineBack: () => this.navigationBridge?.goBack(),
+          navigateEngine: (url) => { void this.navigate(url); },
+          onState: (tabId, state) => this.onCompatState(tabId, state),
+        });
+      }
 
       // Wheel, keys and a scrollbar for pages taller than the viewport (desktop only).
       this.pageScroll = new PageScrollController({
@@ -692,6 +794,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
         return true;
       },
       warmHost: (host) => dnsPrefetchHint(host),
+      // The backfill's fetch. In the Android app it shares the fetch bridge's 8 slots with the page being viewed, but
+      // takes at most one: one document at a time, with a pause between them.
+      fetchDocument: (url, signal) => {
+        if (!this.documentLoader) return Promise.reject(new Error('No document loader'));
+        return this.documentLoader.load(url, signal);
+      },
       scroll: () => this.paintEngine?.getScroll() ?? { y: 0, documentHeight: 0 },
       scrollTo: (y) => this.scrollPageTo(y),
     });
@@ -703,6 +811,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
     this.navigationFetcher?.dispose();
     this.pipelineController?.off('navigationCommitted', this.onNavigationCommitted);
     this.search?.dispose();
+    this.compat?.dispose();
+    this.compat = null;
     this.search = null;
     this.pageContextMenu?.dispose();
     this.pageContextMenu = null;
@@ -755,9 +865,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
     this._mounted = false;
   }
 
-  async navigate(url: string): Promise<void> {
+  async navigate(url: string, postData?: PostData): Promise<void> {
     if (this.navigationBridge) {
-      await this.navigationBridge.navigate(url);
+      await this.navigationBridge.navigate(url, postData);
       // Built-in pages were already drawn when the navigation committed (onNavigationCommitted).
       const currentUrl = this.navigationBridge.currentUrl;
       if (currentUrl && !this.drawnOnCommit(this.parseOrNull(currentUrl))) {
@@ -872,6 +982,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     // `nova://search?q=x` → `nova://search`: pages that take parameters read them from `url`.
     switch (page.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase()) {
       case 'about:blank':
+      case 'nova://devtools': // drawn by the engine (its DevTools snapshot), like a web page
         break;
 
       case 'about:newtab':
@@ -957,10 +1068,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
     this.contentArea.appendChild(container);
     this.activeContentPanel = container;
     this.activeNewTabPage = new NewTabPage();
+    this.activeNewTabPage.setSuggestionSource((text) => this.search?.suggest(text) ?? Promise.resolve([]));
     this.syncSearchEngineManagerFromSettings();
     this.activeNewTabPage.setSearchEngineManager(this.searchEngineManager);
 
     this.activeNewTabPage.mount(container);
+    this.refreshIndexNotice();
 
     this.activeNewTabPage.on('navigate', (event) => {
       if (event.url) this.navigate(event.url);
@@ -1023,8 +1136,11 @@ class BrowserWindowPage implements IBrowserWindowPage {
         case 'resume': await this.downloadManager.resume(event.downloadId); break;
         case 'cancel': await this.downloadManager.cancel(event.downloadId); break;
         case 'remove': await this.downloadManager.remove(event.downloadId); break;
-        case 'openFile': break;
-        case 'showInFolder': break;
+        case 'openFile': case 'showInFolder': {
+          const item = this.downloadManager.getItem(event.downloadId);
+          if (item) await (event.action === 'openFile' ? nativeDownloads()?.open(item.path) : nativeDownloads()?.show(item.path));
+          break;
+        }
       }
     });
   }
@@ -1421,19 +1537,39 @@ class BrowserWindowPage implements IBrowserWindowPage {
   }
 
   reload(): void {
+    if (this.compat?.active) { this.compat.go('reload'); return; }
     this.navigationBridge?.reload();
   }
 
   goBack(): void {
+    if (this.compat?.active) { void this.compat.back(); return; }
     this.navigationBridge?.goBack();
   }
 
   goForward(): void {
+    if (this.compat?.active) { this.compat.go('forward'); return; }
     this.navigationBridge?.goForward();
   }
 
   stop(): void {
+    if (this.compat?.active) { this.compat.go('stop'); return; }
     this.navigationBridge?.stop();
+  }
+
+  /** A compatibility page's state: the tab, the address bar, history and the shield count follow it. */
+  private onCompatState(tabId: string, s: CompatState): void {
+    const tab = this.tabManager?.getTab(tabId);
+    if (!tab) return;
+    if (s.url) tab.setUrl(s.url);
+    if (s.title) tab.setTitle(s.title);
+    tab.setLoading(s.loading);
+    if (tabId === this.tabManager?.activeTabId && s.url) this.addressBar?.setValue(s.url);
+    this.tabBlocked.set(tabId, { ads: s.blocked.ads, trackers: s.blocked.trackers });
+    if (!s.loading && s.url && s.url !== this.lastCompatVisit && !this.isIncognito()) {
+      this.lastCompatVisit = s.url;
+      void this.historyService?.addVisit(s.url, s.title || s.url);
+    }
+    this.syncAll();
   }
 
   private syncToolbar(): void {
@@ -1466,6 +1602,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
   }
 
   private emitChromeState(): void {
+    // The status bar's "N blocked" is the active tab's count (it stayed at 0: nothing ever set it).
+    const blocked = this.tabBlocked.get(this.tabManager?.activeTabId ?? '');
+    if (this.statusBar && this.statusBar.state.blockedCount !== (blocked ? blocked.ads + blocked.trackers : 0)) {
+      this.statusBar.setBlockedCount(blocked ? blocked.ads + blocked.trackers : 0);
+      this.statusBarView?.update(this.statusBar.state);
+    }
     if (this.chromeStateHandlers.size === 0) return;
     const snapshot = this.getChromeState();
     for (const handler of this.chromeStateHandlers) {
@@ -1483,6 +1625,18 @@ class BrowserWindowPage implements IBrowserWindowPage {
     this.chromeStateHandlers.delete(handler);
   }
 
+  recordBlocked(kind: 'ad' | 'tracker'): void {
+    const id = this.tabManager?.activeTabId;
+    if (!id) return;
+    // A compatibility page counts its own blocks (onCompatState); the engine's stopped load of it must not add to them.
+    if (this.compat?.active) return;
+    const counts = this.tabBlocked.get(id) ?? { ads: 0, trackers: 0 };
+    if (kind === 'ad') counts.ads++; else counts.trackers++;
+    this.tabBlocked.set(id, counts);
+    // A page can block dozens of requests in a burst: one state push for all of them.
+    this.blockedPushTimer ??= setTimeout(() => { this.blockedPushTimer = null; this.emitChromeState(); }, 250);
+  }
+
   getChromeState(): ChromeStateSnapshot {
     const activeTabId = this.tabManager?.activeTabId ?? null;
     const currentTabs = this.tabManager?.tabs ?? [];
@@ -1494,7 +1648,14 @@ class BrowserWindowPage implements IBrowserWindowPage {
       pinned: t.pinned,
       loading: t.loading,
       error: this.tabErrors.get(t.id) ?? null,
+      blocked: { ...(this.tabBlocked.get(t.id) ?? { ads: 0, trackers: 0 }) },
+      needsCompat: this.challengedTabs.has(t.id),
     }));
+    for (const id of [...this.challengedTabs]) if (!currentTabs.some((t) => t.id === id)) this.challengedTabs.delete(id); // closed tabs
+    if (this.tabBlocked.size > 0) {
+      const open = new Set(currentTabs.map((t) => t.id));
+      for (const id of [...this.tabBlocked.keys()]) if (!open.has(id)) this.tabBlocked.delete(id); // closed tabs
+    }
     // Drop error entries for tabs that no longer exist (keeps the map bounded).
     if (this.tabErrors.size > 0) {
       const ids = new Set(currentTabs.map((t) => t.id));
@@ -1701,6 +1862,41 @@ class BrowserWindowPage implements IBrowserWindowPage {
     this.createTab('about:newtab');
   }
 
+  /** The ☰ menu: the Android app's main menu, under the button. */
+  private showMainMenu(): void {
+    const btn = document.querySelector<HTMLElement>('.nova-menu-btn');
+    const at = btn?.getBoundingClientRect();
+    const url = this.getChromeState().addressValue;
+    const onPage = /^https?:/i.test(url);
+    const newTab = (incognito: boolean): void => {
+      if (this.isIncognito() !== incognito) this.setIncognitoExternal(incognito);
+      this.openNewTab();
+    };
+    const items: ContextMenuItem[] = [
+      { label: 'New tab', icon: '＋', action: () => newTab(false) },
+      { label: 'New incognito tab', icon: '🕶', action: () => newTab(true) },
+      { separator: true },
+      { label: 'Bookmarks', icon: '★', action: () => { void this.navigate('nova://bookmarks'); } },
+      { label: 'History', icon: '🕘', action: () => { void this.navigate('nova://history'); } },
+      { label: 'Downloads', icon: '⬇', action: () => { void this.navigate('nova://downloads'); } },
+      ...(onPage ? [
+        { separator: true },
+        { label: 'Find in page…', icon: '🔎', action: () => { this.search?.openFindBar(); } },
+        { label: 'Copy page address', icon: '⧉', action: () => this.search?.copyText(url) },
+        // As on Android: moves this site in or out of compatibility mode (a Chromium view), remembered per site.
+        ...(this.compat && !this.isIncognito() ? [{
+          label: this.compat.active ? 'Compatibility mode: on' : 'Compatibility mode: off',
+          icon: this.compat.active ? '☑' : '☐',
+          action: () => { void this.compat?.toggle(url); },
+        }] : []),
+      ] : []),
+      { separator: true },
+      { label: 'Settings', icon: '⚙', action: () => { void this.navigate('nova://settings'); } },
+    ];
+    this.contextMenu ??= new ContextMenu();
+    this.contextMenu.show(at ? at.right - 200 : window.innerWidth - 220, at ? at.bottom + 4 : 60, items);
+  }
+
   createTab(url?: string): string {
     const tab = this.tabManager?.createTab(url);
     this.syncAll();
@@ -1709,6 +1905,14 @@ class BrowserWindowPage implements IBrowserWindowPage {
 
   closeTab(tabId: string): boolean {
     const result = this.tabManager?.removeTab(tabId) ?? false;
+    // Closing the last tab opens a fresh home tab (as Chrome does). It used to leave zero tabs:
+    // the screen still showed a page that belonged to no tab, and new navigations loaded
+    // invisibly until the user found "New tab" in the menu.
+    if (result && this.tabManager && this.tabManager.count === 0) {
+      const fresh = this.tabManager.createTab();
+      this.tabManager.activateTab(fresh.id);
+      this.navigationBridge?.syncFromActiveTab();
+    }
     this.syncAll();
     return result;
   }
@@ -1750,12 +1954,214 @@ class BrowserWindowPage implements IBrowserWindowPage {
     return this.incognitoManager?.isActive() ?? false;
   }
 
+  // ── Taps on the rendered page ───────────────────────────────────────────────
+
+  clientToPage(x: number, y: number): { x: number; y: number } | null {
+    const canvas = this.contentArea?.querySelector('canvas:not(.nova-find-overlay)') as HTMLCanvasElement | null;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const frame = { width: canvas.width, height: canvas.height };
+    const view = computeViewTransform({ width: rect.width, height: rect.height }, frame, this.paintEngine?.getScroll().y ?? 0);
+    return pointToFrame({ x: x - rect.left, y: y - rect.top }, view, frame);
+  }
+
+  /**
+   * The page is one painted bitmap, so nothing happened on a tap: links could only be opened
+   * from the long-press menu. Now a tap hit-tests the layout, fires `click` through the page's
+   * scripts (preventDefault() is honoured, so JS-driven buttons work), then follows the
+   * nearest link. ponytail: javascript: links are ignored rather than run.
+   */
+  activateAt(clientX: number, clientY: number): 'link' | 'scripted' | 'field' | 'submit' | 'none' {
+    const layout: ILayoutEngine | null = this.browserEngine?.getPageLayoutEngine?.() ?? null;
+    const point = this.clientToPage(clientX, clientY);
+    if (!layout || !point) return 'none';
+    const hit = layout.getElementAtPoint(point.x, point.y, this.paintEngine?.getScroll().y ?? 0);
+    if (!hit) return 'none';
+    const notCanceled = this.browserEngine?.dispatchPageEvent(hit, 'click') ?? true;
+    if (!notCanceled) return 'scripted';
+    return this.activateElement(hit);
+  }
+
+  /**
+   * The default action of a click that was not cancelled: type into a field, tick a box, submit a
+   * form, or follow the nearest link. Shared by taps and by page scripts calling `el.click()`
+   * (which used to fire the event and then do nothing).
+   */
+  activateElement(hit: DomElement): 'link' | 'field' | 'submit' | 'none' {
+    // Form controls: type into fields, tick boxes, pick options, submit.
+    let control: DomElement | null = null;
+    for (let n: DomElement | null = hit, guard = 0; n && guard < 16; n = n.parent as DomElement | null, guard++) {
+      if (typeof n.tagName === 'string' && controlKind(n)) { control = n; break; }
+    }
+    if (control && !isDisabled(control)) {
+      const kind = controlKind(control);
+      if (isTextEditable(control) || kind === 'select') { this.openFieldEditor(control); return 'field'; }
+      if (kind === 'checkbox' || kind === 'radio') {
+        for (const changed of toggleControl(control)) this.browserEngine?.repaintElement?.(changed);
+        this.browserEngine?.dispatchPageEvent(control, 'input');
+        this.browserEngine?.dispatchPageEvent(control, 'change');
+        return 'field';
+      }
+      if (isSubmitButton(control)) { this.submitForm(formOf(control), control); return 'submit'; }
+    }
+
+    let link: DomElement | null = null;
+    for (let node: DomElement | null = hit, guard = 0; node && guard < 64; node = node.parent as DomElement | null, guard++) {
+      const tag = typeof node.tagName === 'string' ? node.tagName.toLowerCase() : '';
+      if (tag === 'a' && node.attributes.has('href')) { link = node; break; }
+    }
+    if (!link) return 'none';
+    const href = link.attributes.get('href')!.trim();
+    if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return 'none';
+    const url = this.resolveContextUrl(href);
+    if ((link.attributes.get('target') ?? '').toLowerCase() === '_blank') this.createTab(url);
+    else void this.navigate(url);
+    return 'link';
+  }
+
+  // ── Form fields: a real input over the painted one, form submission ─────────
+
+  private fieldEditor: { el: DomElement; field: HTMLElement; close: () => void } | null = null;
+
+  /**
+   * Lays a real <input>/<textarea>/<select> exactly over the painted control so the platform
+   * keyboard, cursor, selection, autocorrect and paste all work. Each change is written back to
+   * the page element (and repainted, with an `input` event for its scripts); Enter submits.
+   */
+  private openFieldEditor(el: DomElement): void {
+    this.fieldEditor?.close();
+    const canvas = this.contentArea?.querySelector('canvas:not(.nova-find-overlay)') as HTMLCanvasElement | null;
+    const box = el.layoutBox;
+    if (!canvas || !box) return;
+    const rect = canvas.getBoundingClientRect();
+    const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.paintEngine?.getScroll().y ?? 0);
+    const inner = mapRect({ x: box.x + box.borderLeft, y: box.y + box.borderTop, width: box.width - box.borderLeft - box.borderRight, height: box.height - box.borderTop - box.borderBottom }, view);
+    const style = el.computedStyle ?? new Map<string, string>();
+    const kind = controlKind(el);
+
+    let field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+    if (kind === 'textarea') {
+      field = document.createElement('textarea');
+    } else if (kind === 'select') {
+      const select = document.createElement('select');
+      const opts = el.children.filter((c): c is DomElement => c.nodeType === 'element' && (c as DomElement).tagName.toLowerCase() === 'option');
+      for (const o of opts) {
+        const option = document.createElement('option');
+        option.value = o.attributes.get('value') ?? o.children.map((c) => (c as { text?: string }).text ?? '').join('').trim();
+        option.textContent = o.children.map((c) => (c as { text?: string }).text ?? '').join('').trim();
+        select.appendChild(option);
+      }
+      field = select;
+    } else {
+      const input = document.createElement('input');
+      const type = (el.attributes.get('type') ?? 'text').toLowerCase();
+      input.type = kind === 'password' ? 'password' : ['email', 'url', 'tel', 'number', 'search'].includes(type) ? type : 'text';
+      if (kind === 'password') input.autocomplete = 'off';
+      const max = el.attributes.get('maxlength');
+      if (max) input.maxLength = parseInt(max, 10) || -1;
+      field = input;
+    }
+    field.value = controlValue(el);
+    if (!(field instanceof HTMLSelectElement)) field.placeholder = el.attributes.get('placeholder') ?? '';
+    const px = (prop: string): number => parseFloat(style.get(prop) ?? '0') || 0;
+    field.className = 'nova-field-editor';
+    field.style.cssText = [
+      'position:fixed', `left:${rect.left + inner.x}px`, `top:${rect.top + inner.y}px`,
+      `width:${inner.width}px`, `height:${inner.height}px`, 'box-sizing:border-box', 'margin:0', 'border:none',
+      'outline:2px solid #1a73e8', 'border-radius:2px', 'z-index:2147483000', 'resize:none',
+      `padding:${px('padding-top') * view.scale}px ${px('padding-right') * view.scale}px ${px('padding-bottom') * view.scale}px ${px('padding-left') * view.scale}px`,
+      `font-size:${(px('font-size') || 13.333) * view.scale}px`, `font-family:${style.get('font-family') ?? 'sans-serif'}`,
+      `color:${style.get('color') ?? '#000'}`, `background:${style.get('background-color') ?? '#fff'}`,
+    ].join(';');
+
+    const initial = controlValue(el);
+    const commit = (): void => {
+      if (field.value === controlValue(el)) return;
+      setControlValue(el, field.value);
+      this.browserEngine?.dispatchPageEvent(el, 'input');
+    };
+    const close = (): void => {
+      if (this.fieldEditor?.field !== field) return;
+      this.fieldEditor = null;
+      commit();
+      if (controlValue(el) !== initial) this.browserEngine?.dispatchPageEvent(el, 'change');
+      field.remove();
+    };
+    field.addEventListener('input', commit);
+    // A picked <select> option is final: close the overlay (it used to sit on top of the page,
+    // outlined, until something else took focus).
+    field.addEventListener('change', kind === 'select' ? close : commit);
+    field.addEventListener('blur', close);
+    field.addEventListener('keydown', (e) => {
+      const key = (e as KeyboardEvent).key;
+      if (key === 'Enter' && kind !== 'textarea') {
+        e.preventDefault();
+        commit();
+        const form = formOf(el);
+        close();
+        this.submitForm(form, null);
+      } else if (key === 'Escape') {
+        field.value = initial;
+        close();
+      }
+    });
+    document.body.appendChild(field);
+    this.fieldEditor = { el, field, close };
+    field.focus();
+    if (field instanceof HTMLSelectElement) {
+      try { (field as HTMLSelectElement & { showPicker?: () => void }).showPicker?.(); } catch { /* needs a user gesture on some engines */ }
+    }
+  }
+
+  /**
+   * Submits a form (HTML §4.10.21.3): `submit` event for page scripts (preventDefault() honoured),
+   * `required` checked, then GET navigates to action?query. ponytail: POST forms are not sent yet
+   * (logged); they need a request body on navigation.
+   */
+  /**
+   * Submit a form. `fireSubmitEvent` is false for script `form.submit()`, which by spec skips the
+   * submit event (and validation); taps and `requestSubmit()` fire it.
+   */
+  private submitForm(form: DomElement | null, submitter: DomElement | null, fireSubmitEvent = true): void {
+    if (!form) return;
+    if (fireSubmitEvent && !(this.browserEngine?.dispatchPageEvent(form, 'submit') ?? true)) return;
+    if (!fireSubmitEvent) { this.sendForm(form, submitter); return; }
+    const missing = firstMissingRequired(form);
+    if (missing) {
+      if (isTextEditable(missing)) this.openFieldEditor(missing);
+      return;
+    }
+    this.sendForm(form, submitter);
+  }
+
+  /** Build the request for a form (GET query or POST body) and navigate to it. */
+  private sendForm(form: DomElement, submitter: DomElement | null): void {
+    const method = (submitter?.attributes.get('formmethod') ?? form.attributes.get('method') ?? 'get').toLowerCase();
+    if (method === 'dialog') return; // closes a <dialog>; nothing to send
+    const action = submitter?.attributes.get('formaction') ?? form.attributes.get('action') ?? '';
+    let url: URL;
+    try {
+      url = new URL(action ? this.resolveContextUrl(action) : (this.navigationBridge?.currentUrl ?? ''));
+    } catch {
+      return;
+    }
+    const entries = formDataEntries(form, submitter);
+    if (method === 'post') {
+      // POST forms (logins, comments, checkouts) used to do nothing (RC-12).
+      const enctype = (submitter?.attributes.get('formenctype') ?? form.attributes.get('enctype') ?? '').toLowerCase();
+      void this.navigate(url.href, encodeFormBody(entries, enctype));
+      return;
+    }
+    url.search = new URLSearchParams(entries).toString(); // GET (and any unknown method, as browsers do)
+    void this.navigate(url.href);
+  }
+
   // ── Context-menu (long-press) element resolution ───────────────────────────
 
   resolveContextTarget(x: number, y: number): ContextTarget | null {
     const layout: ILayoutEngine | null = this.browserEngine?.getPageLayoutEngine?.() ?? null;
     if (!layout) return null;
-    const hit = layout.getElementAtPoint(x, y);
+    const hit = layout.getElementAtPoint(x, y, this.paintEngine?.getScroll().y ?? 0);
     if (!hit) return null;
 
     let link: DomElement | null = null;
@@ -1814,6 +2220,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     this.loadPersistedSearchEngines();
     this.syncSearchEngineManagerFromSettings();
     this.search?.onEnginesChanged(); // the saved list replaced the built-in one
+    this.refreshIndexNotice(); // the home page mounted before settings arrived
     const applyKeyboardNav = (): void => {
       const enabled = service.getBoolean('enableKeyboardShortcuts', true);
       this.tabStripView?.setKeyboardNavEnabled(enabled);
@@ -1825,15 +2232,39 @@ class BrowserWindowPage implements IBrowserWindowPage {
     });
   }
 
+  /**
+   * Indexing is on by default on desktop: the home page says so once, with a one-click "Turn off", until dismissed.
+   * Not in private windows (nothing is indexed there) or inside the Android shell (its home page is native).
+   */
+  private refreshIndexNotice(): void {
+    const page = this.activeNewTabPage;
+    const s = this.settingsService;
+    if (!page) return;
+    const show = !!s && !this.config.hideChromeUI && !this.isIncognito()
+      && s.getBoolean(SEARCH_SETTINGS.archive, ARCHIVE_ON_BY_DEFAULT) && !s.getBoolean(INDEX_NOTICE_SEEN, false);
+    if (!show || !s) { page.setNotice(null); return; }
+    const dismiss = (): void => { s.setValue(INDEX_NOTICE_SEEN, true); this.refreshIndexNotice(); };
+    page.setNotice({
+      text: 'Nova Search now indexes the pages you visit, your history and your bookmarks, so you can search them here. '
+        + 'The index stays on this device and never includes private windows or login pages.',
+      actions: [
+        { label: 'Got it', primary: true, onClick: dismiss },
+        { label: 'Turn off', onClick: () => { s.setValue(SEARCH_SETTINGS.archive, false); dismiss(); } },
+      ],
+    });
+  }
+
   setBrowserEngine(engine: IBrowserEngine): void {
     // Unsubscribe previous engine (a long-lived page may be re-wired). Optional
     // chaining keeps the call robust to hit-test-only fakes in tests.
     this.browserEngine?.off?.('pageLoadError', this.engineLoadErrorHandler);
+    this.browserEngine?.off?.('pageLoadFetched', this.engineFetchedHandler);
     this.browserEngine?.off?.('pageLoadStarted', this.engineLoadStartedHandler);
     this.browserEngine?.off?.('pageLoadReady', this.enginePageHandler);
     this.browserEngine?.off?.('pageRepainted', this.enginePageHandler);
     this.browserEngine = engine;
     engine.on?.('pageLoadError', this.engineLoadErrorHandler);
+    engine.on?.('pageLoadFetched', this.engineFetchedHandler);
     engine.on?.('pageLoadStarted', this.engineLoadStartedHandler);
     engine.on?.('pageLoadReady', this.enginePageHandler);
     engine.on?.('pageRepainted', this.enginePageHandler);
@@ -1870,6 +2301,21 @@ class BrowserWindowPage implements IBrowserWindowPage {
    * dispose the stale pipeline and rebuild it so navigation events actually
    * reach the engine.
    */
+  /** A tab restored at mount still has to load its page. */
+  private restoredTabPending = false;
+
+  /**
+   * Load the restored active tab's page once the pipeline is complete: the injected navigation
+   * controller plus the engine fetcher. At mount the pipeline runs on a local controller wired to
+   * nothing, so loading there showed the start page under the restored tab's address (seen on the
+   * phone after a restart).
+   */
+  private loadRestoredTabWhenReady(): void {
+    if (!this.restoredTabPending || !this.navController || !this.navigationBridge || !this.navigationFetcher) return;
+    this.restoredTabPending = false;
+    this.navigationBridge.syncFromActiveTab();
+  }
+
   private syncNavigationPipeline(): void {
     const controller = this.navController ?? (this.localController ??= new NavigationController(this.parser));
     const hasBridge = !!this.navigationBridge;
@@ -1886,6 +2332,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
         );
         this.navigationFetcher.start();
       }
+      this.loadRestoredTabWhenReady();
       return;
     }
 
@@ -1930,6 +2377,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
       );
       this.navigationFetcher.start();
     }
+    this.loadRestoredTabWhenReady();
   }
 
   setDownloadManager(manager: IDownloadManager): void {
@@ -1945,6 +2393,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
     service.on('bookmarkRemoved', notify);
     service.on('bookmarkUpdated', notify);
     service.on('bookmarkMoved', notify);
+    // Listeners (the Android bridge) may have read the library before this service existed and
+    // got an empty list: after every restart the native Bookmarks sheet said "No bookmarks yet"
+    // although they were all saved. Tell them to read it again.
+    this.emitLibraryChanged();
   }
 
   setHistoryService(service: IHistoryService): void {
@@ -1953,6 +2405,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     service.on('entryAdded', notify);
     service.on('entriesDeleted', notify);
     service.on('cleared', notify);
+    this.emitLibraryChanged(); // same as setBookmarkService: re-push the saved history
   }
 
   private emitLibraryChanged(): void {
@@ -2011,6 +2464,11 @@ class BrowserWindowPage implements IBrowserWindowPage {
     await this.historyService?.deleteAll();
   }
 
+  async addHistoryEntryExternal(url: string, title: string): Promise<void> {
+    if (!/^https?:\/\//i.test(url) || this.isIncognito()) return; // web pages only; incognito records nothing
+    await this.historyService?.addVisit(url, title || url);
+  }
+
   setTrackerBlocker(blocker: ITrackerBlocker): void {
     this.diTrackerBlocker = blocker;
   }
@@ -2030,6 +2488,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
 
   setResearchService(service: IResearchService): void {
     this.researchService = service;
+  }
+
+  setDocumentLoader(loader: IPageLoader): void {
+    this.documentLoader = loader;
   }
 
   setExtensions(loader: ExtensionLoader, permissions: Permissions): void {
@@ -2101,3 +2563,21 @@ class BrowserWindowPage implements IBrowserWindowPage {
 
 export { BrowserWindowPage, DEFAULT_PAGE_CONFIG };
 export type { IBrowserWindowPage, BrowserWindowPageConfig };
+
+/**
+ * A form's request body for its enctype: application/x-www-form-urlencoded (the default),
+ * multipart/form-data or text/plain. ponytail: file inputs are not sent (formDataEntries skips
+ * them); add file parts when uploads are wired to the native picker.
+ */
+export function encodeFormBody(entries: [string, string][], enctype: string): PostData {
+  if (enctype === 'multipart/form-data') {
+    const boundary = '----NovaFormBoundary' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const quote = (s: string) => s.replace(/"/g, '%22').replace(/\r?\n|\r/g, ' ');
+    const body = entries.map(([k, v]) => `--${boundary}\r\nContent-Disposition: form-data; name="${quote(k)}"\r\n\r\n${v}\r\n`).join('') + `--${boundary}--\r\n`;
+    return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+  }
+  if (enctype === 'text/plain') {
+    return { body: entries.map(([k, v]) => `${k}=${v}\r\n`).join(''), contentType: 'text/plain' };
+  }
+  return { body: new URLSearchParams(entries).toString(), contentType: 'application/x-www-form-urlencoded' };
+}

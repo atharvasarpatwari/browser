@@ -205,6 +205,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         onItemRemoved = { id -> downloads.removeAll { it.id == id } }
     )
 
+    init { downloader.restoreCompleted() } // finished downloads survive a restart
+
     /** Shared with NovaFetchBridge so attachment responses can hand off to the native downloader. */
     internal val nativeDownloader: NativeDownloader get() = downloader
 
@@ -337,6 +339,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
      * no-op, so the same instance is never destroyed twice.
      */
     fun releaseWebView() {
+        compatView?.let { cv ->
+            compatView = null
+            runCatching { (cv.parent as? android.view.ViewGroup)?.removeView(cv) }
+            runCatching { cv.destroy() }
+            compatGeneration.value++ // a renderer crash takes both WebViews; a fresh one reloads the page
+        }
         val view = webView ?: return
         webView = null
         engineReady = false // a new WebView must boot the engine again before links can open
@@ -355,12 +363,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     /** Pauses the engine WebView (JS timers, video) when the app leaves the foreground. */
     fun pause() {
         webView?.onPause()
+        compatView?.onPause()
+        runCatching { android.webkit.CookieManager.getInstance().flush() } // keep compatibility-mode sign-ins
         cookies.flush() // persist login cookies before the process can be killed
     }
 
     /** Resumes the engine WebView when the app returns to the foreground. */
     fun resume() {
         webView?.onResume()
+        compatView?.onResume()
     }
 
     /**
@@ -371,6 +382,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     @Suppress("DEPRECATION")
     fun trimMemory() {
         webView?.freeMemory()
+        compatView?.freeMemory()
     }
 
     val activeTab: Tab?
@@ -393,11 +405,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 active = t.getBoolean("active"),
                 pinned = t.getBoolean("pinned"),
                 loading = t.optBoolean("loading", false),
-                error = parsePageError(t)
+                error = parsePageError(t),
+                adsBlocked = t.optJSONObject("blocked")?.optInt("ads", 0) ?: 0,
+                trackersBlocked = t.optJSONObject("blocked")?.optInt("trackers", 0) ?: 0,
+                needsCompat = t.optBoolean("needsCompat", false),
             )
         }
         tabs.clear()
         tabs.addAll(parsed)
+        val openIds = parsed.map { it.id }.toSet()
+        compatBlocked.keys.filter { it !in openIds }.forEach { compatBlocked.remove(it) } // closed tabs
         activeTabId.value = if (obj.isNull("activeTabId")) null else obj.optString("activeTabId")
         addressBarText.value = obj.optString("addressValue", addressBarText.value)
         canGoBack.value = obj.optBoolean("canGoBack", false)
@@ -409,7 +426,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         engineReady = true
         pendingExternalUrl?.let { pendingExternalUrl = null; openInNewTab(it) }
+
+        val active = activeTab
+        // The typed address stays on screen with a progress bar until the engine reports the load.
+        if (navigatingTo.value != null) {
+            snapshotsSinceNavigate++
+            if (active == null || active.loading || active.error != null || active.url == navigatingTo.value || snapshotsSinceNavigate > 3) {
+                navigatingTo.value = null
+            }
+        }
+        // A compatibility page whose tab was closed goes with it.
+        compat.value?.let { c -> if (c.tabId != null && tabs.none { it.id == c.tabId }) closeCompat() }
+        // An engine page that reached a compatibility site (a link, a redirect, an outside link to
+        // Gmail) switches over. The engine only stops loading the page it can't run: stepping it
+        // back here moved the tab to another tab's page, because the engine keeps one back/forward
+        // history for the whole window (an outside Gmail link opened as "www.gmai").
+        if (active != null && !incognito.value && !compatActive && (needsCompat(active.url) || active.needsCompat) && (active.id to active.url) !in leftCompat) {
+            openCompat(active.url)
+            callEngine("window.novaNative && window.novaNative.stop();")
+        }
     }
+
+    /** Tab+address pairs whose compatibility page the user backed out of: not reopened automatically. */
+    private val leftCompat = mutableSetOf<Pair<String, String>>()
 
     /** Parses the full bookmark list pushed from listBookmarksExternal() (browser-window.ts). */
     fun applyBookmarksSnapshot(json: String) {
@@ -505,16 +544,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun find(query: String) {
         findState.value = FindState(query, findState.value?.total ?: 0, findState.value?.index ?: -1)
+        // A compatibility page is searched by the system WebView (its result arrives through the
+        // find listener CompatWebView installs, see onCompatFindResult).
+        if (compatActive) { compatView?.findAllAsync(query); return }
         callEngineForString("window.novaNative && window.novaNative.find(${jsString(query)})") { applyFindResult(it) }
     }
 
-    fun findNext() = callEngineForString("window.novaNative && window.novaNative.findNext()") { applyFindResult(it) }
+    fun findNext() {
+        if (compatActive) { compatView?.findNext(true); return }
+        callEngineForString("window.novaNative && window.novaNative.findNext()") { applyFindResult(it) }
+    }
 
-    fun findPrevious() = callEngineForString("window.novaNative && window.novaNative.findPrevious()") { applyFindResult(it) }
+    fun findPrevious() {
+        if (compatActive) { compatView?.findNext(false); return }
+        callEngineForString("window.novaNative && window.novaNative.findPrevious()") { applyFindResult(it) }
+    }
 
     fun closeFind() {
         findState.value = null
+        compatView?.clearMatches()
         callEngine("window.novaNative && window.novaNative.clearFind();")
+    }
+
+    /** WebView.FindListener result for a compatibility page. */
+    fun onCompatFindResult(activeMatchOrdinal: Int, numberOfMatches: Int) {
+        val current = findState.value ?: return
+        findState.value = current.copy(total = numberOfMatches, index = if (numberOfMatches == 0) -1 else activeMatchOrdinal)
     }
 
     private fun applyFindResult(json: String?) {
@@ -526,23 +581,63 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun navigate(url: String) {
         val resolved = resolveInput(url)
         if (resolved.isEmpty()) return
+        // Gmail and Google's other signed-in apps need a full JavaScript engine: they open in
+        // compatibility mode (the system WebView) in this tab. Incognito stays in Nova's engine,
+        // whose cookie jar keeps private sessions apart; the system WebView's cookies are shared.
+        if (!incognito.value && needsCompat(resolved)) {
+            openCompat(resolved)
+            return
+        }
+        if (compatActive) closeCompat()
         addressBarText.value = resolved
-        callEngine("window.novaNative && window.novaNative.navigate(${jsString(resolved)});")
+        // Shown at once (address and progress bar): the engine's own state push comes later, and
+        // until it did, pressing Go looked like nothing happened.
+        navigatingTo.value = resolved
+        snapshotsSinceNavigate = 0
+        // A host typed without a scheme: the engine tries https and falls back to http (HTTPS-first).
+        callEngine("window.novaNative && window.novaNative.navigate(${jsString(UrlInputResolver.engineAddress(url, resolved))});")
     }
 
+    /** The address being opened, shown in the bar with a progress bar until the engine reports it. */
+    var navigatingTo = mutableStateOf<String?>(null)
+        private set
+    private var snapshotsSinceNavigate = 0
+
+    /** Back is possible in the compatibility page, out of it (to the engine page below), or in the engine. */
+    val backEnabled: Boolean get() = compatActive || canGoBack.value
+
     fun goBack() {
+        if (compatActive) {
+            val view = compatView
+            if (compat.value?.canGoBack == true && view != null) { view.goBack(); return }
+            closeCompat()
+            // Backing out of compatibility mode onto an engine page that is that same site: Back goes
+            // past it in this tab's own history (per tab since 1.90), or to the new-tab page when the
+            // tab was opened straight onto Gmail.
+            val tab = activeTab
+            if (tab != null && (needsCompat(tab.url) || tab.needsCompat)) {
+                leftCompat.add(tab.id to tab.url)
+                if (canGoBack.value) callEngine("window.novaNative && window.novaNative.back();")
+                else callEngine("window.novaNative && window.novaNative.navigate(${jsString(homeUrl.value)});")
+            }
+            return
+        }
         callEngine("window.novaNative && window.novaNative.back();")
     }
 
     fun goForward() {
+        if (compatActive) { compatView?.goForward(); return }
         callEngine("window.novaNative && window.novaNative.forward();")
     }
 
     fun reload() {
+        if (compatActive) { compatView?.reload(); return }
         callEngine("window.novaNative && window.novaNative.reload();")
     }
 
     fun stop() {
+        if (compatActive) { compatView?.stopLoading(); return }
+        navigatingTo.value = null
         callEngine("window.novaNative && window.novaNative.stop();")
     }
 
@@ -582,13 +677,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Toggles a bookmark for the active tab through the engine's real BookmarkService. */
+    /** Toggles a bookmark for the page on screen (the compatibility page, else the engine tab). */
     fun toggleBookmark() {
-        val tab = activeTab ?: return
-        val existing = bookmarks.firstOrNull { it.url == tab.url }
+        val (title, url) = compat.value?.takeIf { compatActive }?.let { it.title.ifBlank { it.url } to it.url }
+            ?: activeTab?.let { it.title to it.url } ?: return
+        val existing = bookmarks.firstOrNull { it.url == url }
         if (existing != null) {
             callEngine("window.novaNative && window.novaNative.removeBookmark(${jsString(existing.id)});")
         } else {
-            callEngine("window.novaNative && window.novaNative.addBookmark(${jsString(tab.title)}, ${jsString(tab.url)});")
+            callEngine("window.novaNative && window.novaNative.addBookmark(${jsString(title)}, ${jsString(url)});")
         }
     }
 
@@ -632,10 +729,158 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     /** Settings → Clear browsing data. */
     fun clearBrowsingData(history: Boolean, cookies: Boolean, downloads: Boolean) {
-        if (history) clearHistory()
-        if (cookies) this.cookies.clearAll()
+        if (history) { clearHistory(); compatView?.clearHistory() }
+        if (cookies) {
+            this.cookies.clearAll()
+            // Compatibility-mode sign-ins (Gmail…) live in the system WebView's own stores.
+            runCatching {
+                android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                android.webkit.CookieManager.getInstance().flush()
+                android.webkit.WebStorage.getInstance().deleteAllData()
+            }
+            if (compat.value != null) closeCompat()
+        }
         if (downloads) clearCompletedDownloads()
     }
+
+    // ── Compatibility mode (system WebView for sites Nova's engine can't run; see CompatSites) ──
+
+    /** The page shown in compatibility mode, and the tab it belongs to. */
+    data class CompatPage(val tabId: String?, val url: String, val title: String, val progress: Int, val canGoBack: Boolean)
+
+    // ── Blocked ads and trackers per tab ──────────────────────────────────────
+
+    /** Requests compatibility mode blocked, per tab (the engine's own counts arrive in the snapshot). */
+    private val compatBlocked = androidx.compose.runtime.mutableStateMapOf<String, com.nova.browser.model.BlockedCounts>()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Counts a request the compatibility WebView blocked (called on the WebView's network thread). */
+    fun recordCompatBlocked(kind: AdHosts.Kind) {
+        mainHandler.post {
+            val tabId = compat.value?.tabId ?: return@post
+            val c = compatBlocked[tabId] ?: com.nova.browser.model.BlockedCounts(0, 0)
+            compatBlocked[tabId] = if (kind == AdHosts.Kind.AD) c.copy(ads = c.ads + 1) else c.copy(trackers = c.trackers + 1)
+        }
+    }
+
+    /** Ads and trackers blocked in [tabId] so far: Nova's engine and compatibility mode together. */
+    fun blockedFor(tabId: String?): com.nova.browser.model.BlockedCounts {
+        val tab = tabs.firstOrNull { it.id == tabId }
+        val c = tabId?.let { compatBlocked[it] }
+        return com.nova.browser.model.BlockedCounts(
+            ads = (tab?.adsBlocked ?: 0) + (c?.ads ?: 0),
+            trackers = (tab?.trackersBlocked ?: 0) + (c?.trackers ?: 0),
+        )
+    }
+
+    /** Non-null while a tab shows a compatibility-mode page. */
+    var compat = mutableStateOf<CompatPage?>(null)
+        private set
+
+    private var compatView: WebView? = null
+
+    /** True when the active tab shows its compatibility-mode page. */
+    val compatActive: Boolean get() = compat.value?.let { it.tabId == activeTabId.value } ?: false
+
+    fun needsCompat(url: String): Boolean = CompatSites.needsCompat(url, settings.compatOn, settings.compatOff)
+
+    fun staysInCompat(url: String, isRedirect: Boolean): Boolean =
+        CompatSites.staysInCompat(url, isRedirect, settings.compatOn, settings.compatOff)
+
+    /** Shows [url] in compatibility mode in the active tab (the view loads it once attached). */
+    fun openCompat(url: String) {
+        navigatingTo.value = null
+        compat.value = CompatPage(activeTabId.value, url, "", 0, false)
+        compatView?.loadUrl(url)
+    }
+
+    /** Leaves compatibility mode: the tab shows its Nova engine page again. */
+    fun closeCompat() {
+        compatView?.stopLoading()
+        compat.value = null // CompatWebView leaves the composition and its view is destroyed (onRelease)
+    }
+
+    fun detachCompatView(view: WebView) {
+        if (compatView === view) compatView = null
+    }
+
+    /** A link in a compatibility-mode page to an ordinary site: Nova's engine opens it in this tab. */
+    fun leaveCompatTo(url: String) {
+        closeCompat()
+        navigate(url)
+    }
+
+    fun attachCompatView(view: WebView) {
+        compatView = view
+        compat.value?.let { if (view.url != it.url) view.loadUrl(it.url) }
+    }
+
+    /** Page state pushed by CompatWebView's clients. */
+    fun onCompatState(url: String?, title: String?, progress: Int?, canGoBack: Boolean) {
+        val page = compat.value ?: return
+        compat.value = page.copy(
+            url = url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: page.url,
+            title = title ?: page.title,
+            progress = progress ?: page.progress,
+            canGoBack = canGoBack,
+        )
+    }
+
+    /** The last compatibility page recorded in history (a page firing onPageFinished twice is one visit). */
+    private var lastCompatVisit: String? = null
+
+    /** A compatibility page finished loading: it goes into Nova's history like any other page. */
+    fun onCompatPageFinished(url: String?, title: String?) {
+        if (url.isNullOrBlank() || !url.startsWith("http") || incognito.value || url == lastCompatVisit) return
+        lastCompatVisit = url
+        callEngine("window.novaNative && window.novaNative.addHistoryEntry && window.novaNative.addHistoryEntry(${jsString(url)}, ${jsString(title ?: url)});")
+    }
+
+    /** The compatibility WebView's renderer died: drop the page; the tab shows its engine page. */
+    fun onCompatRendererGone() {
+        val view = compatView
+        compatView = null
+        compat.value = null
+        runCatching { (view?.parent as? android.view.ViewGroup)?.removeView(view) }
+        runCatching { view?.destroy() }
+        compatGeneration.value++
+    }
+
+    /** Bumped when the compatibility WebView must be rebuilt. */
+    var compatGeneration = mutableStateOf(0)
+        private set
+
+    /** Downloads from a compatibility-mode page carry its sign-in cookies (the system WebView's jar). */
+    fun startCompatDownload(url: String, contentDisposition: String?, mimeType: String?, userAgent: String?) {
+        val headers = buildMap {
+            runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()?.let { put("Cookie", it) }
+            userAgent?.let { put("User-Agent", it) }
+        }
+        downloader.start(url, parseDispositionFilename(contentDisposition), mimeType, compat.value?.url, headers)
+    }
+
+    /** Menu toggle: moves the current site into or out of compatibility mode, and remembers it. */
+    fun toggleCompatForCurrentSite() {
+        if (compatActive) {
+            val url = compat.value?.url ?: return
+            CompatSites.hostOf(url)?.let { host ->
+                settings.compatOn = settings.compatOn - host
+                settings.compatOff = settings.compatOff + host
+            }
+            closeCompat()
+            navigate(url)
+        } else {
+            val url = activeTab?.url ?: return
+            val host = CompatSites.hostOf(url) ?: return
+            settings.compatOff = settings.compatOff - host
+            settings.compatOn = settings.compatOn + host
+            openCompat(url)
+        }
+    }
+
+    /** Address-bar suggestions for [text] (see AddressSuggestions). */
+    fun suggestionsFor(text: String): List<AddressSuggestion> =
+        AddressSuggestions.suggest(text, history.toList(), bookmarks.toList(), searchEngine.value.template)
 
     /** True for the engine's start pages, which the native New Tab page covers. */
     fun isNewTabUrl(url: String): Boolean = url.isBlank() || url == homeUrl.value || url.startsWith("about:")

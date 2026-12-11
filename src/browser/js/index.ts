@@ -1,20 +1,25 @@
 import type { DomDocument } from '../rendering/dom-tree';
-import type { IDomTree, DomElement } from '../rendering/dom-tree';
+import type { IDomTree, DomElement, DomNode } from '../rendering/dom-tree';
 import type { INavigationController } from '../navigation/navigation-controller';
 import { Lexer } from './lexer';
 import { Parser } from './parser';
-import { Interpreter } from './interpreter';
-import { createDocumentBinding, wrapElement } from './dom-bindings';
+import { Interpreter, stringMethods, functionMethod, jsToPlain, plainToJS } from './interpreter';
+import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, insertWrittenHtml, clearElementAnimations, takePendingCustomElement, installCustomElementReactions } from './dom-bindings';
+import { getPreferredColorScheme, getPrimaryPointer } from '../rendering/color-scheme';
+import { evaluateSupportsCondition } from '../rendering/css5/cascade';
+import { escapeIdent } from '../rendering/css-parser';
+import { parseColor, isParsableColor } from '../rendering/rasterizer';
 import type { IHtmlParser, HtmlDocument } from '../rendering/html-parser';
 import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from './history-bindings';
 import { EventLoop, bindTimers, bindQueueMicrotask } from './event-loop';
-import { createPromiseConstructor } from './promise';
-import { createObject, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta } from './values';
+import { createPromiseConstructor, createPromiseObj, fulfillPromise } from './promise';
+import { createObject, snapshotSharedPrototypes, constructJS, constructorPrototype, classParent, createArray, createNativeFunction, Environment, toNumber, toString, toBoolean, toPrimitive, callJSFunction, type JSFunction, type NativeFunction, isJSObjectWithMeta, functionPrototypeObject, JSError, getType, OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, ITERATOR_KEY, createIteratorArray, iterateJS, toPropertyKey, isSymbolKey, SYMBOL_BY_KEY } from './values';
 import type { JSValue, JSObject, JSObjectWithMeta } from './values';
 import { IntersectionObserver } from '../rendering/intersection-observer';
+import { createProxy, proxySlots, proxyTrap, propertyKeyValue, reflectGet, reflectSet, hasProperty, deleteProperty, ownPropertyKeys, getOwnProperty, enumerableOwnKeys } from './values';
 import {
   createHeadersClass, createResponseClass, createRequestClass,
-  createAbortControllerClass, createFetchFn,
+  createAbortControllerClass, createAbortSignalClass, createFetchFn,
 } from './fetch-api';
 import { createXMLHttpRequestClass } from './xhr';
 import { createWebSocketClass } from './websocket-api';
@@ -103,6 +108,7 @@ export interface RunJSResult {
 export function runJS(source: string, options: RunJSOptions): RunJSResult {
   const { document: doc, domTree, eventLoop = new EventLoop(), globalEnv, controller, platformFetch, resourceEnforcer, scriptEnforcer, pageOrigin, corsEngine, htmlParser, storageDir } = options;
 
+  let interpreter: Interpreter | undefined;
   try {
     // 1. Lex (lazy — parser pulls tokens on demand for template interpolation support)
     const lexer = new Lexer(source);
@@ -113,19 +119,101 @@ export function runJS(source: string, options: RunJSOptions): RunJSResult {
 
     // 3. Execute
     const env = globalEnv ?? createGlobalEnv(doc, domTree, eventLoop, controller, platformFetch, resourceEnforcer, scriptEnforcer, pageOrigin, htmlParser, storageDir, corsEngine);
-    const interpreter = new Interpreter(env, eventLoop);
+    interpreter = new Interpreter(env, eventLoop);
     const value = interpreter.run(program);
 
     return { value, eventLoop };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { value: undefined, error: { message }, eventLoop };
+    // A parse error carries its position in the message; a runtime one gets the statement that was running.
+    const at = interpreter?.lastLoc;
+    return { value: undefined, error: at ? { message, line: at.line, column: at.column } : { message }, eventLoop };
   }
 }
 
 /**
  * Create a global environment pre-configured with DOM bindings and timers.
  */
+/** `Intl` over the host's Intl: NumberFormat, DateTimeFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat. */
+function createIntl(): JSObject {
+  const intl = createObject(null);
+  const method = (o: JSObject, name: string, fn: (args: JSValue[]) => JSValue): void => {
+    o.properties.set(name, { value: createNativeFunction(name, (_t, a) => fn(a)), writable: true, enumerable: false, configurable: true });
+  };
+  const hostDate = (v: JSValue): Date | number => {
+    const d = (v as { nativeDate?: Date } | null)?.nativeDate;
+    return d instanceof Date ? d : (v === undefined ? new Date() : toNumber(v));
+  };
+  const ctor = <T>(name: string, make: (locales: unknown, options: unknown) => T, wire: (o: JSObject, h: T) => void): void => {
+    const fn = createNativeFunction(name, (_t, a) => {
+      const host = make(jsToPlain(a[0]), jsToPlain(a[1]));
+      const o = createObject(null);
+      wire(o, host);
+      method(o, 'resolvedOptions', () => plainToJS((host as unknown as { resolvedOptions(): Record<string, unknown> }).resolvedOptions()));
+      return o;
+    });
+    (fn as unknown as JSObject).properties?.set('supportedLocalesOf', {
+      value: createNativeFunction('supportedLocalesOf', (_t, a) => createArray((jsToPlain(a[0]) ? [jsToPlain(a[0])].flat() : []) as JSValue[])),
+      writable: true, enumerable: false, configurable: true,
+    });
+    intl.properties.set(name, { value: fn, writable: true, enumerable: false, configurable: true });
+  };
+  type L = string | string[] | undefined;
+  ctor('NumberFormat', (l, o) => new Intl.NumberFormat(l as L, o as Intl.NumberFormatOptions), (o, h) => {
+    method(o, 'format', (a) => h.format(toNumber(a[0])));
+    method(o, 'formatToParts', (a) => createArray(h.formatToParts(toNumber(a[0])).map((p) => plainToJS({ ...p }) as unknown as JSValue)));
+  });
+  ctor('DateTimeFormat', (l, o) => new Intl.DateTimeFormat(l as L, o as Intl.DateTimeFormatOptions), (o, h) => {
+    method(o, 'format', (a) => h.format(hostDate(a[0])));
+    method(o, 'formatToParts', (a) => createArray(h.formatToParts(hostDate(a[0])).map((p) => plainToJS({ ...p }) as unknown as JSValue)));
+  });
+  ctor('Collator', (l, o) => new Intl.Collator(l as L, o as Intl.CollatorOptions), (o, h) => {
+    method(o, 'compare', (a) => h.compare(toString(a[0]), toString(a[1])));
+  });
+  ctor('PluralRules', (l, o) => new Intl.PluralRules(l as L, o as Intl.PluralRulesOptions), (o, h) => {
+    method(o, 'select', (a) => h.select(toNumber(a[0])));
+  });
+  ctor('RelativeTimeFormat', (l, o) => new Intl.RelativeTimeFormat(l as L, o as Intl.RelativeTimeFormatOptions), (o, h) => {
+    method(o, 'format', (a) => h.format(toNumber(a[0]), toString(a[1]) as Intl.RelativeTimeFormatUnit));
+  });
+  ctor('ListFormat', (l, o) => new (Intl as unknown as { ListFormat: new (l: unknown, o: unknown) => { format(x: string[]): string; resolvedOptions(): Record<string, unknown> } }).ListFormat(l, o), (o, h) => {
+    method(o, 'format', (a) => h.format((jsToPlain(a[0]) as unknown[] ?? []).map(String)));
+  });
+  // Segmenter (CNN calls it while loading). segment() gives the segments as an array, which iterates like the spec's
+  // Segments object. ponytail: containing() is the only Segments method; add more if a page needs them.
+  type Seg = { segment: string; index: number; input: string; isWordLike?: boolean };
+  ctor('Segmenter', (l, o) => new (Intl as unknown as { Segmenter: new (l: unknown, o: unknown) => { segment(s: string): Iterable<Seg>; resolvedOptions(): Record<string, unknown> } }).Segmenter(l, o), (o, h) => {
+    method(o, 'segment', (a) => {
+      const segs = [...h.segment(toString(a[0]))];
+      const arr = createArray(segs.map((x) => plainToJS({ ...x }) as unknown as JSValue));
+      method(arr, 'containing', (b) => { const i = b[0] === undefined ? 0 : toNumber(b[0]); const x = segs.find((g) => i >= g.index && i < g.index + g.segment.length); return x ? plainToJS({ ...x }) as unknown as JSValue : undefined; });
+      return arr;
+    });
+  });
+  method(intl, 'getCanonicalLocales', (a) => createArray(Intl.getCanonicalLocales(jsToPlain(a[0]) as L) as JSValue[]));
+  return intl;
+}
+
+/**
+ * Receives every page `console.log/info/warn/error` call (the engine's DevTools Console panel).
+ * One engine per app, so one module-level sink; null when nothing is listening.
+ */
+export type PageConsoleLevel = 'log' | 'info' | 'warn' | 'error';
+let pageConsoleSink: ((level: PageConsoleLevel, args: unknown[]) => void) | null = null;
+export function setPageConsoleSink(sink: ((level: PageConsoleLevel, args: unknown[]) => void) | null): void {
+  pageConsoleSink = sink;
+}
+/**
+ * The sink outlives the page, so it gets text, never the page's objects: DevTools kept the live arguments of its last
+ * 2,000 entries, and with them every page that had logged an object (its whole DOM and scripts).
+ */
+function consoleText(args: unknown[]): unknown[] {
+  return args.map((a) => {
+    if (a === null || typeof a !== 'object') return a;
+    try { return toString(a as JSValue); } catch { return '[object]'; }
+  });
+}
+
 export function createGlobalEnv(
   doc: DomDocument,
   domTree: IDomTree,
@@ -138,56 +226,89 @@ export function createGlobalEnv(
   htmlParser?: IHtmlParser,
   storageDir?: string,
   corsEngine?: ICorsEngine,
+  /** The page's viewport, for innerWidth/innerHeight/devicePixelRatio/matchMedia. */
+  viewport: () => { width: number; height: number; dpr: number } = () => ({ width: 1024, height: 768, dpr: 1 }),
 ): Environment {
   const env = new Environment(null);
 
   // Console
   const consoleObj = createObject(null);
-  const logs: unknown[] = [];
   consoleObj.properties.set('log', {
     value: createNativeFunction('log', (_this, args) => {
-      logs.push(...args);
+      pageConsoleSink?.('log', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
   });
   consoleObj.properties.set('error', {
     value: createNativeFunction('error', (_this, args) => {
-      logs.push(...args);
+      pageConsoleSink?.('error', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
   });
   consoleObj.properties.set('warn', {
     value: createNativeFunction('warn', (_this, args) => {
-      logs.push(...args);
+      pageConsoleSink?.('warn', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
   });
   consoleObj.properties.set('info', {
     value: createNativeFunction('info', (_this, args) => {
-      logs.push(...args);
+      pageConsoleSink?.('info', consoleText(args));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
   });
   consoleObj.properties.set('clear', {
-    value: createNativeFunction('clear', () => { logs.length = 0; return undefined; }),
+    value: createNativeFunction('clear', () => undefined),
     writable: true, enumerable: true, configurable: true,
   });
   consoleObj.properties.set('assert', {
     value: createNativeFunction('assert', (_this, args) => {
       const condition = args[0];
       if (!condition) {
-        const msg = args.length > 1 ? toString(args[1]) : 'Assertion failed';
-        logs.push(msg);
+        pageConsoleSink?.('error', ['Assertion failed:', ...consoleText(args.slice(1))]);
       }
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
   });
+  // The rest of the console API; calling a missing one now throws, as in browsers, so they are no-ops
+  // (time/count keep their state so timeEnd/countReset don't misbehave).
+  for (const name of ['debug', 'trace', 'dir', 'dirxml', 'table', 'group', 'groupCollapsed', 'groupEnd', 'time', 'timeEnd', 'timeLog', 'timeStamp', 'count', 'countReset', 'profile', 'profileEnd']) {
+    consoleObj.properties.set(name, {
+      value: createNativeFunction(name, (_this, args) => { if (name === 'debug' || name === 'trace' || name === 'dir' || name === 'table') pageConsoleSink?.('log', consoleText(args)); return undefined; }),
+      writable: true, enumerable: true, configurable: true,
+    });
+  }
   env.setLocal('console', consoleObj);
+  // Constructable stylesheets (`new CSSStyleSheet()`, `replaceSync`, `document.adoptedStyleSheets`): web components
+  // build their styles this way, and GitHub's bundle stopped at "CSSStyleSheet is not a constructor".
+  // ponytail: the rules are kept but not applied to rendering; apply adoptedStyleSheets in the cascade if pages need it.
+  env.setLocal('CSSStyleSheet', createNativeFunction('CSSStyleSheet', () => {
+    const sheet = createObject(null);
+    let rules: string[] = [];
+    const set = (k: string, v: JSValue) => sheet.properties.set(k, { value: v, writable: true, enumerable: false, configurable: true });
+    const ruleList = () => createArray(rules.map((cssText) => { const r = createObject(null); r.properties.set('cssText', { value: cssText, writable: false, enumerable: true, configurable: true }); return r; }));
+    const split = (text: string) => (text.match(/[^{}]+\{[^{}]*\}/g) ?? []).map((r) => r.trim());
+    sheet.properties.set('cssRules', { value: undefined, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get cssRules', ruleList) });
+    set('replaceSync', createNativeFunction('replaceSync', (_s, a) => { rules = split(toString(a[0] ?? '')); return undefined; }));
+    set('replace', createNativeFunction('replace', (_s, a) => { rules = split(toString(a[0] ?? '')); const p = createPromiseObj(eventLoop); fulfillPromise(p, sheet); return p; }));
+    set('insertRule', createNativeFunction('insertRule', (_s, a) => { const i = Math.min(Math.max(0, toNumber(a[1] ?? 0) || 0), rules.length); rules.splice(i, 0, toString(a[0] ?? '')); return i; }));
+    set('deleteRule', createNativeFunction('deleteRule', (_s, a) => { rules.splice(toNumber(a[0] ?? 0) || 0, 1); return undefined; }));
+    return sheet;
+  }));
+  // reportError(e): report an error without throwing (GitHub's bundle calls it from its catch blocks). It was missing,
+  // so reporting one error threw "reportError is not a function" and stopped the bundle.
+  env.setLocal('reportError', createNativeFunction('reportError', (_t, args) => {
+    const err = args[0];
+    const message = err && typeof err === 'object' ? toString((err as JSObject).properties.get('message')?.value ?? err) : toString(err);
+    pageConsoleSink?.('error', ['Uncaught', message]);
+    console.error(`[ScriptEngine] reportError: ${message}`);
+    return undefined;
+  }));
 
   // Math
   const mathObj = createObject(null);
@@ -209,6 +330,8 @@ export function createGlobalEnv(
     asin: Math.asin, acos: Math.acos, atan: Math.atan, atan2: Math.atan2,
     sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
     hypot: Math.hypot, fround: Math.fround,
+    imul: Math.imul, clz32: Math.clz32, expm1: Math.expm1, log1p: Math.log1p,
+    asinh: Math.asinh, acosh: Math.acosh, atanh: Math.atanh,
   };
   for (const [name, fn] of Object.entries(mathFns)) {
     mathObj.properties.set(name, {
@@ -248,54 +371,97 @@ export function createGlobalEnv(
     }
     return undefined;
   };
-  const jsonStrify = (val: JSValue): string | undefined => {
-    if (val === undefined || typeof val === 'function') return undefined;
-    if (val === null) return 'null';
-    if (typeof val === 'boolean') return val ? 'true' : 'false';
-    if (typeof val === 'number') {
-      if (Object.is(val, -0)) return '0';
-      if (isNaN(val) || !isFinite(val)) return 'null';
-      return String(val);
+  // JSON.stringify(value, replacer, space): JS values are turned into plain ones (toJSON, the replacer
+  // function or key list, enumerable own keys, functions and symbols dropped) and handed to the host's
+  // JSON.stringify for escaping and indentation. Functions used to crash it ("obj.properties is not
+  // iterable"), `space` was ignored and Dates came out as {}.
+  const isCallable = (v: JSValue): v is JSFunction => !!v && typeof v === 'object' && 'closure' in v;
+  const lookup = (o: JSObject, k: string): JSValue => {
+    for (let p: JSObject | null = o, d = 0; p && d < 64; p = p.prototype, d++) {
+      const desc = p.properties?.get(k);
+      if (desc) return desc.getter ? callJSFunction(desc.getter, o, []) : desc.value;
     }
-    if (typeof val === 'string') return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`;
-    if (typeof val === 'object') {
-      const obj = val as JSObject;
-      if (obj.type === 'array') {
-        const len = Number(obj.properties.get('length')?.value ?? 0);
-        const elems: string[] = [];
-        for (let i = 0; i < len; i++) {
-          const v = obj.properties.get(String(i))?.value;
-          elems.push(jsonStrify(v) ?? 'null');
-        }
-        return `[${elems.join(',')}]`;
-      }
-      const pairs: string[] = [];
-      for (const [k, desc] of obj.properties) {
-        const v = desc.value;
-        if (v === undefined || typeof v === 'function') continue;
-        pairs.push(`"${k}":${jsonStrify(v) ?? 'null'}`);
-      }
-      return `{${pairs.join(',')}}`;
-    }
-    return toString(val);
+    return undefined;
   };
+  const toPlainJSON = (value: JSValue, replacer: JSValue, allow: Set<string> | null): unknown => {
+    const stack = new Set<JSObject>();
+    const conv = (holder: JSObject, key: string, val: JSValue): unknown => {
+      if (val && typeof val === 'object' && !isCallable(val)) {
+        const toJSON = lookup(val as JSObject, 'toJSON');
+        if (isCallable(toJSON)) val = callJSFunction(toJSON, val, [key]);
+      }
+      if (isCallable(replacer)) val = callJSFunction(replacer, holder, [key, val]);
+      if (val === null || typeof val !== 'object') return val;
+      if (isCallable(val) || (val as JSObjectWithMeta).__type_override === 'symbol') return undefined;
+      const obj = val as JSObject;
+      if (stack.has(obj)) throw new TypeError('Converting circular structure to JSON');
+      stack.add(obj);
+      try {
+        if (obj.type === 'array') {
+          const len = Number(obj.properties.get('length')?.value ?? 0);
+          return Array.from({ length: len }, (_, i) => conv(obj, String(i), obj.properties.get(String(i))?.value));
+        }
+        const out: Record<string, unknown> = {};
+        for (const [k, desc] of obj.properties ?? []) {
+          if (desc.enumerable === false || isSymbolKey(k) || (allow && !allow.has(k))) continue;
+          out[k] = conv(obj, k, desc.getter ? callJSFunction(desc.getter, obj, []) : desc.value);
+        }
+        return out;
+      } finally {
+        stack.delete(obj);
+      }
+    };
+    const root = createObject(null);
+    root.properties.set('', { value, writable: true, enumerable: true, configurable: true });
+    return conv(root, '', value);
+  };
+  const jsonStrify = (val: JSValue, replacer?: JSValue, space?: JSValue): string | undefined => {
+    const allow = replacer && typeof replacer === 'object' && (replacer as JSObject).type === 'array'
+      ? new Set(getArrayElementsOf(replacer as JSObject).map((k) => toString(k))) : null;
+    const gap = typeof space === 'number' ? Math.min(10, Math.max(0, Math.trunc(space))) : typeof space === 'string' ? space.slice(0, 10) : undefined;
+    return JSON.stringify(toPlainJSON(val, replacer, allow), null, gap);
+  };
+  const getArrayElementsOf = (a: JSObject): JSValue[] =>
+    Array.from({ length: Number(a.properties.get('length')?.value ?? 0) }, (_, i) => a.properties.get(String(i))?.value);
   const jsonObj = createObject(null);
   jsonObj.properties.set('parse', {
     value: createNativeFunction('parse', (_this, args) => {
-      const str = toString(args[0]);
+      let parsed: unknown;
       try {
-        return toJSValue(JSON.parse(str));
-      } catch {
-        return undefined;
+        parsed = JSON.parse(toString(args[0]));
+      } catch (e) {
+        // A catchable SyntaxError: bad JSON returned undefined, so pages carried on with nothing.
+        const ctor = env.has('SyntaxError') ? env.get('SyntaxError') : undefined;
+        const message = e instanceof Error ? e.message : String(e);
+        throw new JSError(ctor && typeof ctor === 'object' ? callJSFunction(ctor as JSFunction, undefined, [message]) : `SyntaxError: ${message}`);
       }
+      const value = toJSValue(parsed);
+      const reviver = args[1];
+      if (getType(reviver) !== 'function') return value;
+      // The reviver sees every key bottom-up, with its holder as `this`; undefined deletes the key.
+      // It was ignored (JSON.parse(text, reviveDates) kept date strings).
+      const walk = (holder: JSObject, key: string): JSValue => {
+        const v = holder.properties.get(key)?.value;
+        if (v && typeof v === 'object') {
+          const o = v as JSObject;
+          for (const [k, d] of [...o.properties]) {
+            if (!d.enumerable) continue;
+            const nv = walk(o, k);
+            if (nv === undefined) o.properties.delete(k);
+            else o.properties.set(k, { value: nv, writable: true, enumerable: true, configurable: true });
+          }
+        }
+        return callJSFunction(reviver as JSFunction, holder, [key, v]);
+      };
+      const root = createObject(null);
+      root.properties.set('', { value, writable: true, enumerable: true, configurable: true });
+      return walk(root, '');
     }),
     writable: true, enumerable: true, configurable: true,
   });
   jsonObj.properties.set('stringify', {
     value: createNativeFunction('stringify', (_this, args) => {
-      const val = args[0];
-      const result = jsonStrify(val);
-      return result === undefined ? undefined : result;
+      return jsonStrify(args[0], args[1], args[2]);
     }),
     writable: true, enumerable: true, configurable: true,
   });
@@ -306,6 +472,43 @@ export function createGlobalEnv(
   env.setLocal('Number', createNativeFunction('Number', (_this, args) => args.length > 0 ? toNumber(args[0]) : 0));
   env.setLocal('Boolean', createNativeFunction('Boolean', (_this, args) => args.length > 0 ? toBoolean(args[0]) : false));
   env.setLocal('Array', createNativeFunction('Array', (_this, args) => createArray(args)));
+
+  // String and Number statics (String.fromCharCode, Number.isInteger…) were missing.
+  const statics = (ctor: JSValue, entries: Record<string, JSValue>) => {
+    const o = ctor as unknown as JSObject;
+    if (!o.properties) o.properties = new Map();
+    for (const [k, v] of Object.entries(entries)) o.properties.set(k, { value: v, writable: typeof v === 'object', enumerable: false, configurable: typeof v === 'object' });
+  };
+  const nativeFn = (name: string, fn: NativeFunction) => createNativeFunction(name, fn);
+  statics(env.get('String'), {
+    fromCharCode: nativeFn('fromCharCode', (_t, a) => String.fromCharCode(...a.map(toNumber))),
+    fromCodePoint: nativeFn('fromCodePoint', (_t, a) => String.fromCodePoint(...a.map(toNumber))),
+    raw: nativeFn('raw', (_t, a) => {
+      const raw = (a[0] as JSObject | undefined)?.properties?.get('raw')?.value as JSObject | undefined;
+      const parts = raw ? [...iterateJS(raw)].map(toString) : [];
+      return parts.map((p, i) => p + (i < parts.length - 1 && i + 1 < a.length ? toString(a[i + 1]) : '')).join('');
+    }),
+  });
+  statics(env.get('Number'), {
+    isInteger: nativeFn('isInteger', (_t, a) => Number.isInteger(a[0])),
+    isSafeInteger: nativeFn('isSafeInteger', (_t, a) => Number.isSafeInteger(a[0])),
+    isFinite: nativeFn('isFinite', (_t, a) => Number.isFinite(a[0])),
+    isNaN: nativeFn('isNaN', (_t, a) => Number.isNaN(a[0])),
+    parseFloat: nativeFn('parseFloat', (_t, a) => parseFloat(toString(a[0]))),
+    parseInt: nativeFn('parseInt', (_t, a) => parseInt(toString(a[0]), a[1] === undefined ? undefined : toNumber(a[1]))),
+    MAX_SAFE_INTEGER: Number.MAX_SAFE_INTEGER, MIN_SAFE_INTEGER: Number.MIN_SAFE_INTEGER,
+    MAX_VALUE: Number.MAX_VALUE, MIN_VALUE: Number.MIN_VALUE, EPSILON: Number.EPSILON,
+    POSITIVE_INFINITY: Infinity, NEGATIVE_INFINITY: -Infinity, NaN: NaN,
+  });
+  // BigInt(value): primitives through the host conversion (RangeError for 1.5, SyntaxError for "x", TypeError for
+  // Symbol). It was missing, so Google's xjs failed with "BigInt is not a function".
+  env.setLocal('BigInt', createNativeFunction('BigInt', (_t, a) => BigInt(toPrimitive(a[0], 'number') as string | number | bigint | boolean)));
+  statics(env.get('BigInt'), {
+    asIntN: nativeFn('asIntN', (_t, a) => BigInt.asIntN(toNumber(a[0]), a[1] as bigint)),
+    asUintN: nativeFn('asUintN', (_t, a) => BigInt.asUintN(toNumber(a[0]), a[1] as bigint)),
+  });
+  env.setLocal('escape', nativeFn('escape', (_t, a) => escape(toString(a[0]))));
+  env.setLocal('unescape', nativeFn('unescape', (_t, a) => unescape(toString(a[0]))));
 
   // Object constructor + static methods
   const objectCtor = createNativeFunction('Object', (_this, args) => {
@@ -323,9 +526,10 @@ export function createGlobalEnv(
       const obj = args[0];
       if (typeof obj !== 'object' || obj === null) return createArray([]);
       const jsObj = obj as JSObject;
+      if (proxySlots(jsObj)) return createArray(enumerableOwnKeys(jsObj));
       const keys: JSValue[] = [];
       for (const [k, desc] of jsObj.properties) {
-        if (desc.enumerable) keys.push(k);
+        if (desc.enumerable && !isSymbolKey(k)) keys.push(k);
       }
       return createArray(keys);
     }),
@@ -338,7 +542,7 @@ export function createGlobalEnv(
       const jsObj = obj as JSObject;
       const vals: JSValue[] = [];
       for (const [k, desc] of jsObj.properties) {
-        if (desc.enumerable) vals.push(desc.value);
+        if (desc.enumerable && !isSymbolKey(k)) vals.push(desc.value);
       }
       return createArray(vals);
     }),
@@ -351,7 +555,7 @@ export function createGlobalEnv(
       const jsObj = obj as JSObject;
       const entries: JSValue[] = [];
       for (const [k, desc] of jsObj.properties) {
-        if (desc.enumerable) entries.push(createArray([k, desc.value]));
+        if (desc.enumerable && !isSymbolKey(k)) entries.push(createArray([k, desc.value]));
       }
       return createArray(entries);
     }),
@@ -427,18 +631,43 @@ export function createGlobalEnv(
   objectCtorObj.properties.set('defineProperty', {
     value: createNativeFunction('defineProperty', (_this, args) => {
       const obj = args[0];
-      const prop = toString(args[1]);
+      const prop = toPropertyKey(args[1]);
       const desc = args[2];
       if (typeof obj !== 'object' || obj === null) return obj;
+      // A Proxy's defineProperty trap decides (a falsish answer throws); without one its target gets the property.
+      const px = proxySlots(obj) && proxyTrap(obj as JSObject, 'defineProperty');
+      if (px) {
+        if (!px.trap) callJSFunction(objectCtorObj.properties.get('defineProperty')!.value as JSFunction, undefined, [px.target, args[1], desc]);
+        else if (!toBoolean(callJSFunction(px.trap, px.handler!, [px.target, propertyKeyValue(prop), desc]))) throw new TypeError(`'defineProperty' on proxy: trap returned falsish for property '${prop}'`);
+        return obj;
+      }
       const jsObj = obj as JSObject;
+      // Functions carry no property map until they need one (as in assignment). Webpack's
+      // `require.n` defines a getter on a function, which threw and killed the whole bundle.
+      if (!jsObj.properties) (jsObj as { properties: Map<string, unknown> }).properties = new Map();
       if (typeof desc === 'object' && desc !== null) {
         const d = desc as JSObject;
-        const val = d.properties.get('value');
+        const field = (k: string) => d.properties.get(k);
+        // Accessor descriptors: `get`/`set` were dropped, so a defined getter read undefined.
+        const isFn = (v: unknown): v is JSFunction => typeof v === 'object' && v !== null && (v as { type?: string }).type === 'closure';
+        const getter = field('get')?.value;
+        const setter = field('set')?.value;
+        const isAccessor = field('get') !== undefined || field('set') !== undefined;
+        const isData = field('value') !== undefined || field('writable') !== undefined;
+        // An existing property keeps every attribute the descriptor leaves out (ECMA-262 §10.1.6.3). It was
+        // rebuilt from the descriptor alone, so `defineProperty(F, 'prototype', { writable: false })` (Babel's
+        // _createClass, core-js) set F.prototype to undefined: class methods vanished, and core-js's Map
+        // wrapper lost Map.prototype (Yahoo's and BBC's "Incorrect invocation").
+        const old = jsObj.properties.get(prop);
+        const keepData = old && !isAccessor && !(old.getter || old.setter);
+        const keepAccessor = old && !isData && (old.getter || old.setter);
         jsObj.properties.set(prop, {
-          value: val ? val.value : undefined,
-          writable: !!(d.properties.get('writable')?.value),
-          enumerable: !!(d.properties.get('enumerable')?.value),
-          configurable: !!(d.properties.get('configurable')?.value),
+          value: field('value') ? field('value')!.value : keepData ? old.value : undefined,
+          writable: field('writable') ? !!field('writable')!.value : keepData ? old.writable : false,
+          enumerable: field('enumerable') ? !!field('enumerable')!.value : old ? old.enumerable : false,
+          configurable: field('configurable') ? !!field('configurable')!.value : old ? old.configurable : false,
+          ...(isFn(getter) ? { getter } : keepAccessor && old.getter ? { getter: old.getter } : {}),
+          ...(isFn(setter) ? { setter } : keepAccessor && old.setter ? { setter: old.setter } : {}),
         });
       }
       return jsObj;
@@ -448,12 +677,19 @@ export function createGlobalEnv(
   objectCtorObj.properties.set('getOwnPropertyDescriptor', {
     value: createNativeFunction('getOwnPropertyDescriptor', (_this, args) => {
       const obj = args[0];
-      const prop = toString(args[1]);
+      const prop = toPropertyKey(args[1]);
       if (typeof obj !== 'object' || obj === null) return undefined;
       const jsObj = obj as JSObject;
-      const desc = jsObj.properties.get(prop);
+      const desc = getOwnProperty(jsObj, prop); // a Proxy answers through its getOwnPropertyDescriptor trap
       if (!desc) return undefined;
       const result = createObject(null);
+      if (desc.getter || desc.setter) {
+        result.properties.set('get', { value: desc.getter, writable: true, enumerable: true, configurable: true });
+        result.properties.set('set', { value: desc.setter, writable: true, enumerable: true, configurable: true });
+        result.properties.set('enumerable', { value: desc.enumerable, writable: true, enumerable: true, configurable: true });
+        result.properties.set('configurable', { value: desc.configurable, writable: true, enumerable: true, configurable: true });
+        return result;
+      }
       result.properties.set('value', { value: desc.value, writable: true, enumerable: true, configurable: true });
       result.properties.set('writable', { value: desc.writable, writable: true, enumerable: true, configurable: true });
       result.properties.set('enumerable', { value: desc.enumerable, writable: true, enumerable: true, configurable: true });
@@ -462,18 +698,155 @@ export function createGlobalEnv(
     }),
     writable: true, enumerable: false, configurable: true,
   });
+  // Object statics libraries feature-test for; they were missing, so `Object.getPrototypeOf(x)` was
+  // `undefined(x)`, i.e. silently undefined.
+  {
+    const method = (name: string, fn: NativeFunction) =>
+      objectCtorObj.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
+    const asObj = (v: JSValue): JSObject | null => (v && typeof v === 'object' ? v as JSObject : null);
+    method('getPrototypeOf', (_t, a) => {
+      // A Proxy's getPrototypeOf trap answers; without one, its target's prototype.
+      const px = proxySlots(a[0]) && proxyTrap(a[0] as JSObject, 'getPrototypeOf');
+      if (px) return px.trap ? callJSFunction(px.trap, px.handler!, [px.target]) : callJSFunction(objectCtorObj.properties.get('getPrototypeOf')!.value as JSFunction, undefined, [px.target]);
+      const o = asObj(a[0]);
+      if (!o || o === OBJECT_PROTOTYPE) return null;
+      return classParent(o) ?? o.prototype ?? OBJECT_PROTOTYPE;
+    });
+    method('setPrototypeOf', (_t, a) => {
+      const o = asObj(a[0]);
+      if (o) o.prototype = asObj(a[1]) === OBJECT_PROTOTYPE ? null : asObj(a[1]);
+      return a[0];
+    });
+    method('getOwnPropertyNames', (_t, a) => {
+      const o = asObj(a[0]);
+      return createArray(o ? ownPropertyKeys(o).filter((k) => !isSymbolKey(k)) : []);
+    });
+    // Symbol-keyed own properties, as their symbols (it was always []).
+    method('getOwnPropertySymbols', (_t, a) => createArray([...(asObj(a[0])?.properties?.keys() ?? [])].filter(isSymbolKey).map((k) => SYMBOL_BY_KEY.get(k)).filter((v): v is JSObject => !!v)));
+    method('hasOwn', (_t, a) => !!asObj(a[0])?.properties?.has(toPropertyKey(a[1])));
+    method('is', (_t, a) => Object.is(a[0], a[1]));
+    method('isExtensible', (_t, a) => !!asObj(a[0]) && !(a[0] as JSObject & { __frozen?: boolean }).__frozen);
+    method('isFrozen', (_t, a) => !asObj(a[0]) || !!(a[0] as JSObject & { __frozen?: boolean }).__frozen);
+    method('isSealed', (_t, a) => !asObj(a[0]) || !!(a[0] as JSObject & { __frozen?: boolean }).__frozen);
+    method('preventExtensions', (_t, a) => a[0]);
+    method('fromEntries', (_t, a) => {
+      const out = createObject(null);
+      const list = asObj(a[0]);
+      const len = Number(list?.properties?.get('length')?.value ?? 0);
+      for (let i = 0; i < len; i++) {
+        const pair = asObj(list!.properties.get(String(i))?.value);
+        if (!pair) continue;
+        out.properties.set(toString(pair.properties.get('0')?.value), { value: pair.properties.get('1')?.value, writable: true, enumerable: true, configurable: true });
+      }
+      return out;
+    });
+    method('getOwnPropertyDescriptors', (_t, a) => {
+      const out = createObject(null);
+      const gopd = objectCtorObj.properties.get('getOwnPropertyDescriptor')?.value as JSFunction | undefined;
+      const o = asObj(a[0]);
+      if (gopd && o?.properties) for (const k of o.properties.keys()) out.properties.set(k, { value: callJSFunction(gopd, undefined, [o, k]), writable: true, enumerable: true, configurable: true });
+      return out;
+    });
+    const defineProperty = objectCtorObj.properties.get('defineProperty')?.value as JSFunction | undefined;
+    method('defineProperties', (_t, a) => {
+      const props = asObj(a[1]);
+      if (defineProperty && props) {
+        for (const [k, d] of props.properties) if (d.enumerable) callJSFunction(defineProperty, undefined, [a[0], k, d.value]);
+      }
+      return a[0];
+    });
+  }
+  objectCtorObj.properties.set('prototype', { value: OBJECT_PROTOTYPE, writable: false, enumerable: false, configurable: false });
+  OBJECT_PROTOTYPE.properties.set('constructor', { value: objectCtorObj, writable: true, enumerable: false, configurable: true });
   env.setLocal('Object', objectCtorObj);
 
-  // Error constructors
-  for (const name of ['Error', 'TypeError', 'ReferenceError', 'RangeError', 'SyntaxError']) {
-    env.setLocal(name, createNativeFunction(name, (_this, args) => {
-      const msg = args.length > 0 ? toString(args[0]) : '';
-      const err = createObject(null);
-      err.properties.set('message', { value: msg, writable: true, enumerable: true, configurable: true });
-      err.properties.set('name', { value: name, writable: true, enumerable: true, configurable: true });
-      err.properties.set('stack', { value: '', writable: true, enumerable: true, configurable: true });
+  // Reflect, built on the Object statics. Reflect.construct builds through the interpreter: custom-element shims replace
+  // HTMLElement with `function(){ return Reflect.construct(HTMLElement, [], this.constructor) }` (GitHub), and Babel
+  // subclasses use it. It was left out, so those failed with "Reflect.construct is not a function".
+  {
+    const objFn = (name: string) => objectCtorObj.properties.get(name)?.value as JSFunction;
+    const reflect = createObject(null);
+    const rmethod = (name: string, fn: NativeFunction) =>
+      reflect.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
+    const target = (v: JSValue): JSObject => {
+      if (!v || typeof v !== 'object') throw new TypeError('Reflect method called on non-object');
+      return v as JSObject;
+    };
+    // ownKeys/has/get/set/deleteProperty are what Proxy traps forward to, so a target that is itself a Proxy answers
+    // through its traps. ownKeys gives symbol keys as their symbols.
+    rmethod('ownKeys', (_t, a) => createArray(ownPropertyKeys(target(a[0])).map(propertyKeyValue)));
+    rmethod('apply', (_t, a) => callJSFunction(a[0] as JSFunction, a[1], a[2] ? [...iterateJS(a[2])] : []));
+    rmethod('construct', (_t, a) => {
+      const made = constructJS(a[0], a[1] ? [...iterateJS(a[1])] : []);
+      const newTarget = a.length > 2 ? a[2] : a[0];
+      if (newTarget !== a[0] && made && typeof made === 'object') {
+        const proto = constructorPrototype(newTarget);
+        if (proto) (made as JSObject).prototype = proto;
+      }
+      return made;
+    });
+    rmethod('has', (_t, a) => hasProperty(target(a[0]), toPropertyKey(a[1])));
+    rmethod('get', (_t, a) => reflectGet(target(a[0]), toPropertyKey(a[1]), a.length > 2 ? a[2] : a[0]));
+    rmethod('set', (_t, a) => reflectSet(target(a[0]), toPropertyKey(a[1]), a[2], a.length > 3 ? a[3] : a[0]));
+    rmethod('deleteProperty', (_t, a) => deleteProperty(target(a[0]), toPropertyKey(a[1])));
+    rmethod('defineProperty', (_t, a) => { try { callJSFunction(objFn('defineProperty'), undefined, a); return true; } catch { return false; } });
+    for (const name of ['getPrototypeOf', 'setPrototypeOf', 'getOwnPropertyDescriptor', 'isExtensible', 'preventExtensions']) {
+      const fn = objFn(name);
+      if (fn) rmethod(name, (_t, a) => { target(a[0]); const r = callJSFunction(fn, undefined, a); return name === 'setPrototypeOf' || name === 'preventExtensions' ? true : r; });
+    }
+    env.setLocal('Reflect', reflect);
+  }
+
+  // Proxy (ECMA-262 §28.2). `typeof Proxy` was "undefined": Piano's SDK (BBC) refused to run, and Vue 3, MobX and Immer
+  // need it. ponytail: `Proxy(t, h)` without `new` is accepted; the trap invariants (§10.5) are not checked.
+  {
+    const proxyCtor = createNativeFunction('Proxy', (_t, a) => createProxy(a[0], a[1]));
+    statics(proxyCtor, {
+      revocable: nativeFn('revocable', (_t, a) => {
+        const proxy = createProxy(a[0], a[1]);
+        const out = createObject(null);
+        out.properties.set('proxy', { value: proxy, writable: true, enumerable: true, configurable: true });
+        out.properties.set('revoke', { value: nativeFn('revoke', () => { const s = proxySlots(proxy)!; s.target = s.handler = null; }), writable: true, enumerable: true, configurable: true });
+        return out;
+      }),
+    });
+    env.setLocal('Proxy', proxyCtor);
+  }
+
+  // Error constructors. Errors are now linked to Error.prototype (TypeError.prototype → Error.prototype),
+  // so `e instanceof Error` holds and String(e) / e.toString() give "Name: message"; they used to be
+  // bare objects.
+  const hidden = (value: JSValue) => ({ value, writable: true, enumerable: false, configurable: true });
+  let errorProto: JSObject | null = null;
+  for (const name of ['Error', 'TypeError', 'ReferenceError', 'RangeError', 'SyntaxError', 'EvalError', 'URIError']) {
+    const ctor: JSFunction = createNativeFunction(name, (_this, args) => {
+      const msg = args.length > 0 && args[0] !== undefined ? toString(args[0]) : '';
+      const err = createObject(functionPrototypeObject(ctor));
+      err.properties.set('message', hidden(msg));
+      err.properties.set('stack', hidden(`${name}: ${msg}`));
+      const opts = args[1];
+      if (opts && typeof opts === 'object') {
+        const cause = (opts as JSObject).properties?.get('cause');
+        if (cause) err.properties.set('cause', hidden(cause.value));
+      }
       return err;
-    }));
+    });
+    const proto = functionPrototypeObject(ctor);
+    proto.properties.set('name', hidden(name));
+    proto.properties.set('message', hidden(''));
+    if (name === 'Error') {
+      errorProto = proto;
+      proto.properties.set('toString', hidden(createNativeFunction('toString', (t) => {
+        const o = t as JSObject;
+        const read = (k: string): JSValue => { for (let p: JSObject | null = o, d = 0; p && d < 32; p = p.prototype, d++) { const v = p.properties?.get(k); if (v) return v.value; } return undefined; };
+        const n = read('name'); const m = read('message');
+        const ns = n === undefined ? 'Error' : toString(n); const ms = m === undefined ? '' : toString(m);
+        return ns && ms ? `${ns}: ${ms}` : ns || ms;
+      })));
+    } else if (errorProto) {
+      proto.prototype = errorProto;
+    }
+    env.setLocal(name, ctor);
   }
 
   // Promise
@@ -512,6 +885,12 @@ export function createGlobalEnv(
     }),
     writable: true, enumerable: false, configurable: true,
   });
+  // `sym.description` (ES2019) was undefined.
+  symbolProto.properties.set('description', {
+    value: undefined,
+    getter: createNativeFunction('description', (t) => (t as JSObjectWithMeta | null)?.symbolDescription),
+    writable: false, enumerable: false, configurable: true,
+  });
   symbolProto.properties.set('valueOf', {
     value: createNativeFunction('valueOf', (_this) => _this),
     writable: true, enumerable: false, configurable: true,
@@ -524,6 +903,8 @@ export function createGlobalEnv(
     sym.__type_override = 'symbol';
     sym.symbolId = id;
     sym.symbolDescription = desc;
+    (sym as { symbolKey?: string }).symbolKey = `Symbol(${desc})#${id}`;
+    SYMBOL_BY_KEY.set(`Symbol(${desc})#${id}`, sym);
     return sym;
   });
   const symbolCtorObj = createObject(null);
@@ -541,6 +922,7 @@ export function createGlobalEnv(
       sym.__type_override = 'symbol';
       sym.symbolId = id;
       sym.symbolDescription = key;
+      SYMBOL_BY_KEY.set(`Symbol(${key})`, sym);
       symbolObjectCache.set(key, sym);
       return sym;
     }),
@@ -558,6 +940,11 @@ export function createGlobalEnv(
     }),
     writable: true, enumerable: false, configurable: true,
   });
+  // `Symbol.prototype` was undefined, so core-js's check `Object(Symbol()) instanceof Symbol` failed: it judged
+  // Symbol broken and replaced it, and with it Map, Set, Promise… (Yahoo's and BBC's "Incorrect invocation").
+  // ponytail: symbols are objects here, so `Symbol() instanceof Symbol` is true too (false for a real primitive).
+  symbolCtorObj.properties.set('prototype', { value: symbolProto, writable: false, enumerable: false, configurable: false });
+  symbolProto.properties.set('constructor', { value: symbolCtorObj, writable: true, enumerable: false, configurable: true });
   env.setLocal('Symbol', symbolCtorObj);
 
   // Symbol well-known symbols
@@ -569,6 +956,7 @@ export function createGlobalEnv(
     sym.__type_override = 'symbol';
     sym.symbolId = id;
     sym.symbolDescription = name;
+    SYMBOL_BY_KEY.set(`Symbol(${name})`, sym);
     symbolCtorObj.properties.set(name, { value: sym, writable: false, enumerable: false, configurable: false });
   }
 
@@ -607,7 +995,7 @@ export function createGlobalEnv(
   dateCtorObj.type = 'function';
   dateCtorObj.callable = true;
   dateCtorObj.nativeFn = dateCtor.nativeFn;
-  const dateMethods = ['toString', 'toISOString', 'toDateString', 'toTimeString', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'valueOf', 'getTime', 'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds', 'getUTCFullYear', 'getUTCMonth', 'getUTCDate', 'getUTCDay', 'getUTCHours', 'getUTCMinutes', 'getUTCSeconds', 'getUTCMilliseconds', 'getTimezoneOffset', 'setTime', 'setFullYear', 'setMonth', 'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds', 'setUTCFullYear', 'setUTCMonth', 'setUTCDate', 'setUTCHours', 'setUTCMinutes', 'setUTCSeconds', 'setUTCMilliseconds', 'toJSON'];
+  const dateMethods = ['toString', 'toISOString', 'toUTCString', 'toGMTString', 'toDateString', 'toTimeString', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'valueOf', 'getTime', 'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds', 'getUTCFullYear', 'getUTCMonth', 'getUTCDate', 'getUTCDay', 'getUTCHours', 'getUTCMinutes', 'getUTCSeconds', 'getUTCMilliseconds', 'getTimezoneOffset', 'setTime', 'setFullYear', 'setMonth', 'setDate', 'setHours', 'setMinutes', 'setSeconds', 'setMilliseconds', 'setUTCFullYear', 'setUTCMonth', 'setUTCDate', 'setUTCHours', 'setUTCMinutes', 'setUTCSeconds', 'setUTCMilliseconds', 'toJSON'];
   for (const method of dateMethods) {
     dateProto.properties.set(method, {
       value: createNativeFunction(method, (_this, args) => {
@@ -616,6 +1004,8 @@ export function createGlobalEnv(
         switch (method) {
           case 'toString': return d.toString();
           case 'toISOString': return d.toISOString();
+          // toGMTString is toUTCString (ECMA-262 Annex B); Bing's cookie code calls it, and both were missing.
+          case 'toUTCString': case 'toGMTString': return d.toUTCString();
           case 'toDateString': return d.toDateString();
           case 'toTimeString': return d.toTimeString();
           case 'toLocaleString': return d.toLocaleString();
@@ -680,8 +1070,10 @@ export function createGlobalEnv(
   // RegExp constructor
   const regExpProto = createObject(null);
   const regExpCtor = createNativeFunction('RegExp', (_this, args) => {
-    const pattern = toString(args[0]);
-    const flags = args.length > 1 ? toString(args[1]) : '';
+    // undefined flags mean none (or the source regexp's), and a regexp pattern contributes its source (§22.2.4.1).
+    const src = (args[0] as JSObjectWithMeta | null)?.nativeRegExp;
+    const pattern = src ? src.source : args[0] === undefined ? '(?:)' : toString(args[0]);
+    const flags = args[1] !== undefined ? toString(args[1]) : src ? src.flags : '';
     const re = new RegExp(pattern, flags);
     const reObj = createObject(regExpProto) as JSObjectWithMeta;
     reObj.__type_override = 'regexp';
@@ -713,10 +1105,25 @@ export function createGlobalEnv(
       writable: true, enumerable: false, configurable: true,
     });
   }
-  regExpProto.properties.set('source', { value: '', writable: false, enumerable: false, configurable: false });
-  regExpProto.properties.set('flags', { value: '', writable: false, enumerable: false, configurable: false });
+  // source/flags/global/sticky… read the native RegExp. They were fixed values ('' and missing), so
+  // code branching on `re.flags.includes('g')` or `re.sticky` took the wrong path.
+  for (const prop of ['source', 'flags', 'global', 'ignoreCase', 'multiline', 'sticky', 'unicode', 'dotAll', 'hasIndices'] as const) {
+    regExpProto.properties.set(prop, {
+      value: undefined,
+      getter: createNativeFunction(prop, (t) => {
+        const re = isJSObjectWithMeta(t) ? t.nativeRegExp : undefined;
+        return re ? (re as unknown as Record<string, JSValue>)[prop] : undefined;
+      }),
+      writable: false, enumerable: false, configurable: true,
+    });
+  }
   regExpCtorObj.properties.set('prototype', { value: regExpProto, writable: false, enumerable: false, configurable: false });
   env.setLocal('RegExp', regExpCtorObj);
+  env.regExpIntrinsic = regExpCtorObj;
+
+  // Intl (it did not exist: `new Intl.NumberFormat(...)` threw, and pages that format prices,
+  // dates or plurals stopped there). Each constructor wraps the platform's own formatter.
+  env.setLocal('Intl', createIntl());
 
   // Map constructor
   const mapProto = createObject(null);
@@ -845,11 +1252,10 @@ export function createGlobalEnv(
     mapObj.__mapObj = new Map<JSObject, JSValue>();
     mapObj.__mapPrim = new Map<string, JSValue>();
     const iterable = args[0];
-    if (typeof iterable === 'object' && iterable !== null && isJSObjectWithMeta(iterable) && iterable.type === 'array') {
-      const len = Number(iterable.properties.get('length')?.value ?? 0);
-      for (let i = 0; i < len; i++) {
-        const entry = iterable.properties.get(String(i))?.value;
-        if (typeof entry === 'object' && entry !== null && isJSObjectWithMeta(entry) && entry.type === 'array') {
+    // Any iterable of [key, value] entries (another Map, entries(), a generator): only arrays counted.
+    if (iterable !== undefined && iterable !== null) {
+      for (const entry of iterateJS(iterable)) {
+        if (typeof entry === 'object' && entry !== null && isJSObjectWithMeta(entry)) {
           const key = entry.properties.get('0')?.value;
           const val = entry.properties.get('1')?.value;
           const k = mapResolveKey([key]);
@@ -868,6 +1274,22 @@ export function createGlobalEnv(
   env.setLocal('Map', mapCtorObj);
 
   // Set constructor
+  // Map iterators: keys()/values()/entries() return arrays that are also iterators, and
+  // map[Symbol.iterator] is entries (for-of, spread and Array.from over a Map gave nothing).
+  const iterableMethods = (proto: JSObject, iteratorName: string) => {
+    for (const name of ['keys', 'values', 'entries']) {
+      const fn = proto.properties.get(name)?.value as JSFunction | undefined;
+      if (!fn?.nativeFn) continue;
+      const orig = fn.nativeFn;
+      fn.nativeFn = (t, a) => {
+        const r = orig(t, a);
+        return r && typeof r === 'object' && (r as JSObject).type === 'array' ? createIteratorArray([...iterateJS(r)]) : r;
+      };
+    }
+    proto.properties.set(ITERATOR_KEY, { value: proto.properties.get(iteratorName)!.value, writable: true, enumerable: false, configurable: true });
+  };
+  iterableMethods(mapProto, 'entries');
+
   const setProto = createObject(null);
   function setGetStore(s: JSObject) {
     const ss = s as JSObjectWithMeta;
@@ -1022,13 +1444,12 @@ export function createGlobalEnv(
   function setFromArgs(_this: JSObject, args: JSValue[]): void {
     const iterable = args[0];
     const s = setGetStore(_this);
-    if (typeof iterable === 'object' && iterable !== null && (iterable as JSObject).type === 'array') {
-      const len = Number((iterable as JSObject).properties.get('length')?.value ?? 0);
-      for (let i = 0; i < len; i++) {
-        const val = (iterable as JSObject).properties.get(String(i))?.value;
-        const k = setResolveKey([val]);
-        if (k.isObj) s.obj.add(k.objKey!); else s.prim.add(k.primKey!);
-      }
+    // Any iterable: a string, another Set, a Map's keys(), a generator. Only arrays used to count,
+    // so `new Set("hello")` and `new Set(otherSet)` were empty.
+    if (iterable === undefined || iterable === null) return;
+    for (const val of iterateJS(iterable)) {
+      const k = setResolveKey([val]);
+      if (k.isObj) s.obj.add(k.objKey!); else s.prim.add(k.primKey!);
     }
   }
   function setCreateFromValues(proto: JSObject, vals: JSValue[]): JSObject {
@@ -1138,6 +1559,7 @@ export function createGlobalEnv(
   setCtorObj.callable = true;
   setCtorObj.nativeFn = setCtor.nativeFn;
   setCtorObj.properties.set('prototype', { value: setProto, writable: false, enumerable: false, configurable: false });
+  iterableMethods(setProto, 'values');
   env.setLocal('Set', setCtorObj);
 
   // WeakMap constructor
@@ -1253,7 +1675,16 @@ export function createGlobalEnv(
     const arrCtorObj = createObject(null);
     arrCtorObj.type = 'function';
     arrCtorObj.callable = true;
-    arrCtorObj.nativeFn = (_this: unknown, args: unknown[]) => createArray(args as JSValue[]);
+    // Array(n) with one number is an empty array of length n, not [n]; Google pads generated
+    // scripts with `Array(k).join("\n")`, which came out as the number k and broke the script.
+    arrCtorObj.nativeFn = (_this: unknown, args: unknown[]) => {
+      if (args.length !== 1 || typeof args[0] !== 'number') return createArray(args as JSValue[]);
+      const n = args[0];
+      if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new RangeError('Invalid array length');
+      const arr = createArray([]);
+      arr.properties.set('length', { value: n, writable: true, enumerable: false, configurable: false });
+      return arr;
+    };
     arrCtorObj.properties.set('isArray', {
       value: createNativeFunction('isArray', (_this, args) => {
         return typeof args[0] === 'object' && args[0] !== null && (args[0] as JSObject).type === 'array';
@@ -1268,7 +1699,17 @@ export function createGlobalEnv(
       value: createNativeFunction('from', (_this, args) => {
         const source = args[0];
         const mapFn = args[1] as JSFunction | undefined;
-        if (typeof source !== 'object' || source === null) return createArray([]);
+        if (source === null || source === undefined) throw new TypeError('Array.from requires an array-like or iterable');
+        // Strings, Sets, Maps, generators and other iterables (it returned [] for all of them).
+        if (typeof source !== 'object' || (source as JSObject).type !== 'array') {
+          // The map function runs as it iterates, so a throw in it closes the iterator.
+          const map = typeof mapFn === 'object' && mapFn !== null && mapFn.type === 'closure' ? mapFn : null;
+          const vals: JSValue[] = [];
+          if (typeof source === 'object' || typeof source === 'string') {
+            for (const v of iterateJS(source)) vals.push(map ? callJSFunction(map, undefined, [v, vals.length]) : v);
+          }
+          return createArray(vals);
+        }
         const srcObj = source as JSObject;
         if (srcObj.type === 'array') {
           const len = Number(srcObj.properties.get('length')?.value ?? 0);
@@ -1288,6 +1729,14 @@ export function createGlobalEnv(
     });
     return arrCtorObj;
   })());
+
+  /** An array-like's elements as a host array. */
+  const elementsOf = (v: JSValue): JSValue[] => {
+    if (typeof v !== 'object' || v === null) return [];
+    const o = v as JSObject;
+    const len = Number(o.properties.get('length')?.value ?? 0);
+    return Array.from({ length: len }, (_x, i) => o.properties.get(String(i))?.value as JSValue);
+  };
 
   // Array.prototype methods
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1357,7 +1806,8 @@ export function createGlobalEnv(
       const len = Number(obj.properties.get('length')?.value ?? 0);
       const start = Math.max(0, toNumber(fromIndex ?? 0));
       for (let i = start; i < len; i++) {
-        if (obj.properties.get(String(i))?.value === searchElement) return true;
+        const v = obj.properties.get(String(i))?.value;
+        if (v === searchElement || (v !== v && searchElement !== searchElement)) return true; // SameValueZero: NaN
       }
       return false;
     },
@@ -1595,6 +2045,58 @@ export function createGlobalEnv(
       }
       return _this;
     },
+    // ES2019–2023 methods sites use; each was "not a function".
+    at: (_this, index) => {
+      const xs = elementsOf(_this);
+      const i = Math.trunc(toNumber(index ?? 0));
+      return xs[i < 0 ? xs.length + i : i];
+    },
+    findLast: (_this, callback) => {
+      const xs = elementsOf(_this);
+      for (let i = xs.length - 1; i >= 0; i--) if (callJSFunction(callback as JSFunction, undefined, [xs[i], i, _this])) return xs[i];
+      return undefined;
+    },
+    findLastIndex: (_this, callback) => {
+      const xs = elementsOf(_this);
+      for (let i = xs.length - 1; i >= 0; i--) if (callJSFunction(callback as JSFunction, undefined, [xs[i], i, _this])) return i;
+      return -1;
+    },
+    lastIndexOf: (_this, search) => {
+      const xs = elementsOf(_this);
+      for (let i = xs.length - 1; i >= 0; i--) if (xs[i] === search) return i;
+      return -1;
+    },
+    flatMap: (_this, callback) => {
+      const out: JSValue[] = [];
+      elementsOf(_this).forEach((v, i) => {
+        const r = callJSFunction(callback as JSFunction, undefined, [v, i, _this]);
+        if (typeof r === 'object' && r !== null && (r as JSObject).type === 'array') out.push(...elementsOf(r));
+        else out.push(r);
+      });
+      return createArray(out);
+    },
+    reduceRight: (_this, callback, ...init) => {
+      const xs = elementsOf(_this);
+      let i = xs.length - 1;
+      let acc: JSValue;
+      if (init.length > 0) acc = init[0];
+      else { if (i < 0) throw new TypeError('Reduce of empty array with no initial value'); acc = xs[i--]; }
+      for (; i >= 0; i--) acc = callJSFunction(callback as JSFunction, undefined, [acc, xs[i], i, _this]);
+      return acc;
+    },
+    toReversed: (_this) => createArray(elementsOf(_this).reverse()),
+    toSorted: (_this, compareFn) => {
+      const copy = createArray(elementsOf(_this));
+      return arrProtoMethods.sort!(copy, compareFn);
+    },
+    with: (_this, index, value) => {
+      const xs = elementsOf(_this);
+      const i = Math.trunc(toNumber(index));
+      const at = i < 0 ? xs.length + i : i;
+      if (at < 0 || at >= xs.length) throw new RangeError('Invalid index');
+      xs[at] = value;
+      return createArray(xs);
+    },
     toString: (_this: any) => {
       if (typeof _this !== 'object' || _this === null) return '';
       const obj = _this as JSObject;
@@ -1610,15 +2112,30 @@ export function createGlobalEnv(
       return '';
     },
   };
-  const arrayProto = createObject(null);
+  // Array.prototype is the shared ARRAY_PROTOTYPE every array links to; it was a detached object the
+  // Array constructor never exposed (`Array.prototype` was undefined). These fill the gaps (shift…).
+  const arrayProto = ARRAY_PROTOTYPE;
   for (const [name, fn] of Object.entries(arrProtoMethods)) {
+    if (arrayProto.properties.has(name)) continue;
     arrayProto.properties.set(name, {
-      value: createNativeFunction(name, fn as NativeFunction),
+      value: createNativeFunction(name, (t, a) => fn(t, ...a)),
       writable: true, enumerable: false, configurable: true,
     });
   }
-  arrayProto.properties.set('length', { value: 0, writable: true, enumerable: false, configurable: true });
-  arrayProto.properties.set(Symbol.for('iterator') as unknown as string, {
+  const arrayCtor = env.get('Array') as JSObject;
+  arrayCtor.properties.set('prototype', { value: arrayProto, writable: false, enumerable: false, configurable: false });
+  arrayProto.properties.set('constructor', { value: arrayCtor, writable: true, enumerable: false, configurable: true });
+
+  // String.prototype: the string methods as functions of `this`, for `String.prototype.trim.call(x)`.
+  const stringProto = functionPrototypeObject(env.get('String') as JSFunction);
+  for (const name of Object.keys(stringMethods(''))) {
+    stringProto.properties.set(name, {
+      value: createNativeFunction(name, (t, a) => stringMethods(toString(t))[name](t, a)),
+      writable: true, enumerable: false, configurable: true,
+    });
+  }
+  env.stringPrototype = stringProto;
+  arrayProto.properties.set(ITERATOR_KEY, {
     value: createNativeFunction('[Symbol.iterator]', (_this) => {
       if (typeof _this !== 'object' || _this === null) return undefined;
       const obj = _this as JSObject;
@@ -1672,6 +2189,18 @@ export function createGlobalEnv(
   funcCtorObj.properties.set('name', { value: 'Function', writable: false, enumerable: false, configurable: true });
   const funcProtoObj = createObject(null);
   funcProtoObj.properties.set('constructor', { value: funcCtorObj, writable: true, enumerable: false, configurable: true });
+  // Function.prototype.call/apply/bind with `this` as the target, for `Function.prototype.call.bind(fn)`
+  // and similar; they were missing.
+  for (const name of ['call', 'apply', 'bind', 'toString']) {
+    funcProtoObj.properties.set(name, {
+      value: createNativeFunction(name, (t, a) => {
+        const m = t && typeof t === 'object' && ('closure' in t || (t as JSObject).callable) ? functionMethod(t as JSFunction, name) : null;
+        if (!m) throw new TypeError(`Function.prototype.${name} called on a non-function`);
+        return m.nativeFn!(undefined, a);
+      }),
+      writable: true, enumerable: false, configurable: true,
+    });
+  }
   funcCtorObj.properties.set('prototype', { value: funcProtoObj, writable: false, enumerable: false, configurable: false });
   env.setLocal('Function', funcCtorObj);
 
@@ -1721,6 +2250,8 @@ export function createGlobalEnv(
   const navObj = createObject(null);
   navObj.properties.set('userAgent', { value: 'NovaBrowser/1.0', writable: false, enumerable: true, configurable: false });
   navObj.properties.set('language', { value: 'en-US', writable: false, enumerable: true, configurable: false });
+  // navigator.languages: pages pick a translation with navigator.languages.some(…); it was undefined, so that threw.
+  navObj.properties.set('languages', { value: createArray(['en-US', 'en']), writable: false, enumerable: true, configurable: false });
   navObj.properties.set('platform', { value: 'Nova', writable: false, enumerable: true, configurable: false });
   // navigator.vibrate()
   navObj.properties.set('vibrate', {
@@ -1730,17 +2261,37 @@ export function createGlobalEnv(
     }),
     writable: true, enumerable: true, configurable: true,
   });
+  // sendBeacon: nothing is queued (no background sender), which the API reports as false.
+  navObj.properties.set('sendBeacon', { value: createNativeFunction('sendBeacon', () => false), writable: true, enumerable: true, configurable: true });
   env.setLocal('navigator', navObj);
 
   // DOM binding
   const docBinding = createDocumentBinding(doc, domTree, () => controller?.getCurrentEntry()?.parsedUrl?.href ?? pageOrigin ?? '');
   env.setLocal('document', docBinding);
+  // document.fonts: Nova lays out with its own fonts, so this FontFaceSet is always loaded. It was missing, and Google's
+  // start-up script stopped at document.fonts.load(…) ("reading 'load'").
+  {
+    const fonts = createObject(null);
+    const settled = (v: JSValue): JSObject => { const p = createPromiseObj(eventLoop); fulfillPromise(p, v); return p; };
+    const prop = (k: string, v: JSValue) => fonts.properties.set(k, { value: v, writable: true, enumerable: true, configurable: true });
+    prop('status', 'loaded');
+    prop('size', 0);
+    prop('ready', settled(fonts));
+    const methods: Record<string, NativeFunction> = {
+      load: () => settled(createArray([])), check: () => true, has: () => false, add: () => fonts, delete: () => false,
+      clear: () => undefined, forEach: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined,
+    };
+    for (const [name, fn] of Object.entries(methods)) prop(name, createNativeFunction(name, fn));
+    docBinding.properties.set('fonts', { value: fonts, writable: false, enumerable: true, configurable: true });
+  }
 
   // document.write() / document.open() — requires an HtmlParser
   if (htmlParser) {
+    let opened = false; // document.open() was called: write() builds a new document
     docBinding.properties.set('write', {
       value: createNativeFunction('write', (_this, args) => {
-        const str = toString(args[0]);
+        const str = args.map((a) => toString(a)).join('');
+        if (!opened) { insertWrittenHtml(str, domTree, doc); return undefined; }
         htmlParser.write(str);
         const updatedDoc = htmlParser.getCurrentDocument() as HtmlDocument;
         const newDoc = domTree.buildFromHtml(updatedDoc);
@@ -1758,6 +2309,7 @@ export function createGlobalEnv(
     });
     docBinding.properties.set('open', {
       value: createNativeFunction('open', () => {
+        opened = true;
         htmlParser.open();
         const newDoc = domTree.buildFromHtml(htmlParser.getCurrentDocument() as HtmlDocument);
         docBinding.properties.set('body', { value: null, writable: true, enumerable: true, configurable: true });
@@ -1771,6 +2323,344 @@ export function createGlobalEnv(
   // window — the global scope object (like browser window)
   const windowObj = createObject(null);
   env.setLocal('window', windowObj);
+  // window is the global object: its properties are globals and vice versa, and top-level `this`,
+  // globalThis and self all name it (they were an empty object / undefined).
+  env.linkGlobalObject(windowObj);
+  for (const alias of ['this', 'globalThis', 'self', 'top', 'parent', 'frames']) env.setLocal(alias, windowObj);
+  // document.defaultView: the window (libraries reach the window through \`node.ownerDocument.defaultView\`).
+  docBinding.properties.set('defaultView', { value: windowObj, writable: false, enumerable: true, configurable: true });
+  docBinding.properties.set('adoptedStyleSheets', { value: createArray([]), writable: true, enumerable: true, configurable: true });
+
+  // Viewport and the window methods pages call on load. They were missing: innerWidth was undefined
+  // (responsive code got NaN) and calls like scrollTo()/matchMedia() now throw when absent.
+  {
+    const getter = (name: string, fn: () => JSValue) =>
+      windowObj.properties.set(name, { value: undefined, writable: true, enumerable: true, configurable: true, getter: createNativeFunction(`get ${name}`, fn) });
+    const wmethod = (name: string, fn: NativeFunction) =>
+      windowObj.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: true, configurable: true });
+    setRootViewport(viewport); // documentElement.clientWidth / clientHeight
+    getter('innerWidth', () => viewport().width);
+    getter('innerHeight', () => viewport().height);
+    getter('outerWidth', () => viewport().width);
+    getter('outerHeight', () => viewport().height);
+    getter('devicePixelRatio', () => viewport().dpr);
+    for (const name of ['scrollX', 'scrollY', 'pageXOffset', 'pageYOffset', 'screenX', 'screenY', 'screenLeft', 'screenTop']) getter(name, () => 0);
+    const screenObj = createObject(null);
+    for (const [k, fn] of [['width', () => viewport().width], ['height', () => viewport().height], ['availWidth', () => viewport().width], ['availHeight', () => viewport().height], ['colorDepth', () => 24], ['pixelDepth', () => 24]] as const) {
+      screenObj.properties.set(k, { value: undefined, writable: false, enumerable: true, configurable: true, getter: createNativeFunction(`get ${k}`, fn) });
+    }
+    if (!windowObj.properties.has('screen')) windowObj.properties.set('screen', { value: screenObj, writable: true, enumerable: true, configurable: true });
+
+    for (const name of ['scrollTo', 'scrollBy', 'scroll', 'focus', 'blur', 'print', 'stop', 'moveTo', 'resizeTo']) wmethod(name, () => undefined);
+    // No dialogs in an embedded engine: alert is a no-op, confirm says no, prompt cancels.
+    wmethod('alert', () => undefined);
+    wmethod('confirm', () => false);
+    wmethod('prompt', () => null);
+    wmethod('open', () => null);
+
+    wmethod('getComputedStyle', (_t, a) => {
+      const node = (a[0] as { __domNode?: { computedStyle?: Map<string, string> } } | undefined)?.__domNode;
+      const raw = node?.computedStyle ?? new Map<string, string>();
+      // Colours serialise the way browsers report them, `rgb(0, 128, 0)` / `rgba(0, 0, 0, 0)`: the
+      // authored text came back as-is (`green`, `#008000`, `rgb(0,128,0)`), so scripts comparing
+      // against the standard form never matched.
+      const computed = new Map<string, string>();
+      for (const [k, v] of raw) {
+        if (/color$/.test(k) && isParsableColor(v)) {
+          const c = parseColor(v);
+          const r = Math.round(c.r), g = Math.round(c.g), b = Math.round(c.b);
+          computed.set(k, c.a >= 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${+c.a.toFixed(3)})`);
+        } else computed.set(k, v);
+      }
+      const out = createObject(null);
+      for (const [k, v] of computed) {
+        const d = { value: v, writable: false, enumerable: true, configurable: true };
+        out.properties.set(k, d);
+        out.properties.set(k.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase()), d);
+      }
+      out.properties.set('getPropertyValue', { value: createNativeFunction('getPropertyValue', (_tt, aa) => computed.get(toString(aa[0])) ?? ''), writable: true, enumerable: false, configurable: true });
+      return out;
+    });
+
+    // Event handler properties, null until set: pages feature-detect with `in` (`'onhashchange' in window`, jQuery 1.9's
+    // `'onsubmit' in window`), and all of them were missing. Touch handlers stay out: `'ontouchstart' in window` is the
+    // touch-device test, which is not answered here. focusin/focusout are not on Chrome's window, but Nova fires them
+    // natively and strips on* attributes (security), so jQuery 1.9-1.12's fallback, `div.attributes.onfocusin.expando`, would
+    // read undefined.
+    for (const t of ('abort afterprint animationend animationiteration animationstart beforeprint beforeunload blur cancel canplay canplaythrough change click close contextmenu dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focus focusin focusout hashchange input invalid keydown keypress keyup languagechange load loadeddata loadedmetadata loadstart message messageerror mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup offline online pagehide pageshow pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup popstate progress ratechange rejectionhandled reset resize scroll seeked seeking select stalled storage submit suspend timeupdate toggle transitionend unhandledrejection unload volumechange waiting wheel').split(' ')) {
+      if (!windowObj.properties.has('on' + t)) windowObj.properties.set('on' + t, { value: null, writable: true, enumerable: true, configurable: true });
+    }
+
+    // CSS.supports (the stylesheet's @supports rules) and CSS.escape. There was no CSS global, so Google's xjs died
+    // feature-testing scroll timelines ("reading 'supports'" of undefined).
+    const cssNs = createObject(null);
+    cssNs.properties.set('supports', { value: createNativeFunction('supports', (_t, a) => evaluateSupportsCondition(a.length > 1 ? `(${toString(a[0])}: ${toString(a[1])})` : toString(a[0]))), writable: true, enumerable: true, configurable: true });
+    cssNs.properties.set('escape', { value: createNativeFunction('escape', (_t, a) => escapeIdent(toString(a[0]))), writable: true, enumerable: true, configurable: true });
+    windowObj.properties.set('CSS', { value: cssNs, writable: true, enumerable: false, configurable: true });
+
+    // matchMedia: width/height/orientation/resolution features against the viewport; user
+    // preferences (dark scheme, reduced motion, hover) are answered for a plain touch phone.
+    const evalMedia = (q: string): boolean => {
+      const { width, height, dpr } = viewport();
+      return q.split(',').some((alt) => {
+        let s = alt.trim().toLowerCase();
+        let negate = false;
+        if (s.startsWith('not ')) { negate = true; s = s.slice(4); }
+        s = s.replace(/^only\s+/, '');
+        const ok = s.split(/\s+and\s+/).every((part) => {
+          if (part === 'all' || part === 'screen') return true;
+          if (part === 'print' || part === 'speech') return false;
+          const m = /^\(\s*([a-z-]+)\s*(?::\s*([^)]+?))?\s*\)$/.exec(part);
+          if (!m) return false;
+          const [, feature, raw = ''] = m;
+          const px = (v: string) => (v.endsWith('em') || v.endsWith('rem') ? parseFloat(v) * 16 : parseFloat(v));
+          switch (feature) {
+            case 'min-width': return width >= px(raw);
+            case 'max-width': return width <= px(raw);
+            case 'min-height': return height >= px(raw);
+            case 'max-height': return height <= px(raw);
+            case 'orientation': return raw === (height >= width ? 'portrait' : 'landscape');
+            case 'min-resolution': return dpr * 96 >= (raw.endsWith('dppx') ? parseFloat(raw) * 96 : parseFloat(raw));
+            case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= parseFloat(raw);
+            case 'prefers-color-scheme': return raw === getPreferredColorScheme();
+            case 'prefers-reduced-motion': case 'prefers-contrast': case 'forced-colors': return raw === 'no-preference' || raw === 'none';
+            // The platform's pointer, as CSS sees it (it was always touch here and always a mouse in CSS).
+            case 'hover': case 'any-hover': return raw === (getPrimaryPointer() === 'fine' ? 'hover' : 'none');
+            case 'pointer': case 'any-pointer': return raw === getPrimaryPointer();
+            default: return false;
+          }
+        });
+        return negate ? !ok : ok;
+      });
+    };
+    wmethod('matchMedia', (_t, a) => {
+      const media = toString(a[0]);
+      const mql = createObject(null);
+      mql.properties.set('media', { value: media, writable: false, enumerable: true, configurable: true });
+      mql.properties.set('matches', { value: undefined, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get matches', () => evalMedia(media)) });
+      mql.properties.set('onchange', { value: null, writable: true, enumerable: true, configurable: true });
+      // ponytail: listeners never fire (the viewport does not change while a page is shown).
+      for (const name of ['addListener', 'removeListener', 'addEventListener', 'removeEventListener']) {
+        mql.properties.set(name, { value: createNativeFunction(name, () => undefined), writable: true, enumerable: false, configurable: true });
+      }
+      mql.properties.set('dispatchEvent', { value: createNativeFunction('dispatchEvent', () => true), writable: true, enumerable: false, configurable: true });
+      return mql;
+    });
+
+    // postMessage to this window: a 'message' event after the current task (the setImmediate idiom).
+    wmethod('postMessage', (_t, a) => {
+      const data = a[0];
+      const setTimeoutFn = env.get('setTimeout') as JSFunction | undefined;
+      const deliver = createNativeFunction('deliver', () => {
+        const evt = createEventObject('message', windowObj);
+        evt.properties.set('data', { value: data, writable: false, enumerable: true, configurable: true });
+        evt.properties.set('origin', { value: pageOrigin ?? '', writable: false, enumerable: true, configurable: true });
+        evt.properties.set('source', { value: windowObj, writable: false, enumerable: true, configurable: true });
+        const dispatch = windowObj.properties.get('dispatchEvent')?.value as JSFunction | undefined;
+        if (dispatch) callJSFunction(dispatch, windowObj, [evt]);
+        const onmessage = windowObj.properties.get('onmessage')?.value;
+        if (onmessage && typeof onmessage === 'object' && 'closure' in onmessage) callJSFunction(onmessage as JSFunction, windowObj, [evt]);
+        return undefined;
+      });
+      if (setTimeoutFn) callJSFunction(setTimeoutFn, undefined, [deliver, 0]);
+      return undefined;
+    });
+
+    // requestIdleCallback on a timer, with an idle deadline.
+    wmethod('requestIdleCallback', (_t, a) => {
+      const cb = a[0] as JSFunction;
+      const setTimeoutFn = env.get('setTimeout') as JSFunction | undefined;
+      const deadline = createObject(null);
+      deadline.properties.set('didTimeout', { value: false, writable: false, enumerable: true, configurable: true });
+      deadline.properties.set('timeRemaining', { value: createNativeFunction('timeRemaining', () => 50), writable: false, enumerable: true, configurable: true });
+      const run = createNativeFunction('idle', () => callJSFunction(cb, undefined, [deadline]));
+      return setTimeoutFn ? callJSFunction(setTimeoutFn, undefined, [run, 1]) : 0;
+    });
+    // DOM interfaces: constructors for instanceof and prototype polyfills (not constructible).
+    for (const name of DOM_INTERFACE_NAMES) {
+      const proto = interfacePrototype(name);
+      // Not constructible, except as the base of a custom element being built: super() then gets the element.
+      const ctor = createNativeFunction(name, () => {
+        const pending = takePendingCustomElement();
+        if (pending) return pending;
+        throw new TypeError('Illegal constructor');
+      });
+      (ctor as unknown as JSObject).properties = new Map([['prototype', { value: proto, writable: false, enumerable: false, configurable: false }]]);
+      proto.properties.set('constructor', { value: ctor, writable: true, enumerable: false, configurable: true });
+      env.setLocal(name, ctor);
+    }
+    {
+      const nodeTypes: Record<string, number> = { ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 };
+      const nodeCtor = env.get('Node') as unknown as JSObject;
+      for (const [k, v] of Object.entries(nodeTypes)) {
+        nodeCtor.properties.set(k, { value: v, writable: false, enumerable: true, configurable: false });
+        interfacePrototype('Node').properties.set(k, { value: v, writable: false, enumerable: true, configurable: false });
+      }
+    }
+
+    // Event / CustomEvent constructors (new Event("x") was `undefined is not a constructor`).
+    const eventInit = (init: JSValue) => {
+      const o = init && typeof init === 'object' ? init as JSObject : null;
+      const flag = (k: string) => toBoolean(o?.properties?.get(k)?.value);
+      return { bubbles: flag('bubbles'), cancelable: flag('cancelable'), composed: flag('composed'), detail: o?.properties?.get('detail')?.value ?? null };
+    };
+    env.setLocal('Event', createNativeFunction('Event', (_t, a) => createEventObject(toString(a[0]), null, eventInit(a[1]))));
+    env.setLocal('FormData', createNativeFunction('FormData', (_t, a) => createFormData(a[0])));
+    env.setLocal('CustomEvent', createNativeFunction('CustomEvent', (_t, a) => {
+      const init = eventInit(a[1]);
+      const evt = createEventObject(toString(a[0]), null, init);
+      evt.properties.set('detail', { value: init.detail, writable: false, enumerable: true, configurable: true });
+      return evt;
+    }));
+
+    // URL / URLSearchParams over the host implementations.
+    const accessor = (o: JSObject, name: string, get: () => JSValue, set?: (v: JSValue) => void) =>
+      o.properties.set(name, {
+        value: undefined, writable: !!set, enumerable: true, configurable: true,
+        getter: createNativeFunction(`get ${name}`, get),
+        setter: set ? createNativeFunction(`set ${name}`, (_tt, aa) => { set(aa[0]); return undefined; }) : undefined,
+      });
+    const hidden = (o: JSObject, name: string, fn: NativeFunction) =>
+      o.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
+    const wrapSearchParams = (sp: URLSearchParams): JSObject => {
+      const o = createObject(null);
+      hidden(o, 'get', (_t, a) => sp.get(toString(a[0])));
+      hidden(o, 'getAll', (_t, a) => createArray(sp.getAll(toString(a[0]))));
+      hidden(o, 'has', (_t, a) => sp.has(toString(a[0])));
+      hidden(o, 'set', (_t, a) => { sp.set(toString(a[0]), toString(a[1])); return undefined; });
+      hidden(o, 'append', (_t, a) => { sp.append(toString(a[0]), toString(a[1])); return undefined; });
+      hidden(o, 'delete', (_t, a) => { sp.delete(toString(a[0])); return undefined; });
+      hidden(o, 'sort', () => { sp.sort(); return undefined; });
+      hidden(o, 'toString', () => sp.toString());
+      // Live, by index (§6.2 'for each'): a delete inside the callback skips the next entry. core-js tests this and
+      // swapped in its own URL when it failed. ponytail: re-spreads per step, O(n²) on huge query strings.
+      hidden(o, 'forEach', (_t, a) => { for (let i = 0, e; (e = [...sp][i]); i++) callJSFunction(a[0] as JSFunction, a[1], [e[1], e[0], o]); return undefined; });
+      hidden(o, 'keys', () => createIteratorArray([...sp.keys()]));
+      hidden(o, 'values', () => createIteratorArray([...sp.values()]));
+      hidden(o, 'entries', () => createIteratorArray([...sp].map(([k, v]) => createArray([k, v]))));
+      hidden(o, ITERATOR_KEY, () => createIteratorArray([...sp].map(([k, v]) => createArray([k, v]))));
+      accessor(o, 'size', () => [...sp].length);
+      (o as unknown as { __searchParams: URLSearchParams }).__searchParams = sp;
+      return o;
+    };
+    env.setLocal('URLSearchParams', createNativeFunction('URLSearchParams', (_t, a) => {
+      const init = a[0];
+      let sp: URLSearchParams;
+      if (init === undefined || init === null) sp = new URLSearchParams();
+      else if (typeof init === 'string') sp = new URLSearchParams(init);
+      else if (typeof init === 'object' && (init as unknown as { __searchParams?: URLSearchParams }).__searchParams) sp = new URLSearchParams((init as unknown as { __searchParams: URLSearchParams }).__searchParams);
+      else if (typeof init === 'object' && (init as JSObject).type === 'array') sp = new URLSearchParams([...iterateJS(init)].map((pair) => [...iterateJS(pair)].map(toString) as [string, string]));
+      else if (typeof init === 'object') sp = new URLSearchParams([...(init as JSObject).properties].filter(([, d]) => d.enumerable !== false).map(([k, d]) => [k, toString(d.value)] as [string, string]));
+      else sp = new URLSearchParams(toString(init));
+      return wrapSearchParams(sp);
+    }));
+    const urlCtor = createNativeFunction('URL', (_t, a) => {
+      let u: URL;
+      try { u = a[1] === undefined ? new URL(toString(a[0])) : new URL(toString(a[0]), toString(a[1])); }
+      catch { throw new TypeError(`Failed to construct 'URL': Invalid URL`); }
+      const o = createObject(null);
+      for (const f of ['href', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'] as const) {
+        accessor(o, f, () => u[f], (v) => { u[f] = toString(v); });
+      }
+      accessor(o, 'origin', () => u.origin);
+      const sp = wrapSearchParams(u.searchParams);
+      accessor(o, 'searchParams', () => sp);
+      hidden(o, 'toString', () => u.href);
+      hidden(o, 'toJSON', () => u.href);
+      return o;
+    });
+    (urlCtor as unknown as JSObject).properties = new Map();
+    (urlCtor as unknown as JSObject).properties.set('canParse', { value: createNativeFunction('canParse', (_t, a) => { try { void new URL(toString(a[0]), a[1] === undefined ? undefined : toString(a[1])); return true; } catch { return false; } }), writable: true, enumerable: false, configurable: true });
+    env.setLocal('URL', urlCtor);
+
+    // new Image(w, h) is an <img>.
+    env.setLocal('Image', createNativeFunction('Image', (_t, a) => {
+      const docB = env.get('document') as JSObject;
+      const img = callJSFunction(docB.properties.get('createElement')!.value as JSFunction, docB, ['img']) as JSObject;
+      const setAttr = img.properties.get('setAttribute')!.value as JSFunction;
+      if (a[0] !== undefined) callJSFunction(setAttr, img, ['width', toString(a[0])]);
+      if (a[1] !== undefined) callJSFunction(setAttr, img, ['height', toString(a[1])]);
+      return img;
+    }));
+
+    // MutationObserver: records from the DOM tree's change hook, delivered once per microtask.
+    // It was a stub that never reported, so frameworks and lazy-loaders waiting for DOM changes stalled.
+    type ObsTarget = { node: DomNode; childList: boolean; attributes: boolean; characterData: boolean; subtree: boolean; filter: string[] | null; oldAttr: boolean; oldData: boolean };
+    type Obs = { self: JSObject; cb: JSFunction; targets: ObsTarget[]; queue: JSObject[] };
+    const observers = new Set<Obs>();
+    let deliveryQueued = false;
+    const isInclusiveAncestor = (a: DomNode, n: DomNode | null): boolean => {
+      for (let p: DomNode | null = n, d = 0; p && d < 512; p = p.parent as DomNode | null, d++) if (p === a) return true;
+      return false;
+    };
+    const deliver = () => {
+      deliveryQueued = false;
+      for (const o of [...observers]) {
+        if (!o.queue.length) continue;
+        const records = createArray(o.queue.splice(0));
+        try { callJSFunction(o.cb, o.self, [records, o.self]); } catch (err) { console.error('[MutationObserver] callback failed:', err instanceof Error ? err.message : err); }
+      }
+    };
+    const offMutations = domTree.onMutation?.((change) => {
+      for (const o of observers) {
+        const t = o.targets.find((tt) => (tt.subtree ? isInclusiveAncestor(tt.node, change.target) : tt.node === change.target)
+          && (change.type === 'childList' ? tt.childList
+            : change.type === 'attributes' ? tt.attributes && (!tt.filter || tt.filter.includes(change.attributeName ?? ''))
+            : tt.characterData));
+        if (!t) continue;
+        const rec = createObject(null);
+        const set = (k: string, v: JSValue) => rec.properties.set(k, { value: v, writable: false, enumerable: true, configurable: true });
+        set('type', change.type);
+        set('target', wrapNode(change.target, domTree));
+        set('addedNodes', createArray(change.added ? [wrapNode(change.added, domTree)] : []));
+        set('removedNodes', createArray(change.removed ? [wrapNode(change.removed, domTree)] : []));
+        set('previousSibling', null);
+        set('nextSibling', null);
+        set('attributeName', change.attributeName ?? null);
+        set('attributeNamespace', null);
+        set('oldValue', (change.type === 'attributes' ? t.oldAttr : change.type === 'characterData' ? t.oldData : false) ? change.oldValue ?? null : null);
+        o.queue.push(rec);
+        if (!deliveryQueued) { deliveryQueued = true; eventLoop.enqueueMicrotask(deliver); }
+      }
+    });
+    env.onDispose(() => { offMutations?.(); observers.clear(); });
+    env.setLocal('MutationObserver', createNativeFunction('MutationObserver', (_t, a) => {
+      const o = createObject(null);
+      const state: Obs = { self: o, cb: a[0] as JSFunction, targets: [], queue: [] };
+      if (!state.cb || typeof state.cb !== 'object' || !('closure' in state.cb)) throw new TypeError("Failed to construct 'MutationObserver': parameter 1 is not of type 'MutationCallback'.");
+      hidden(o, 'observe', (_tt, args) => {
+        const target = args[0] as (JSObject & { __domNode?: DomNode }) | undefined;
+        const node = target?.__domNode ?? (target === env.get('document') ? doc as unknown as DomNode : undefined);
+        if (!node) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of type 'Node'.");
+        const opt = (k: string) => (args[1] as JSObject | undefined)?.properties?.get(k)?.value;
+        const filter = opt('attributeFilter') ? [...iterateJS(opt('attributeFilter'))].map(toString) : null;
+        const entry: ObsTarget = {
+          node,
+          childList: toBoolean(opt('childList')),
+          attributes: toBoolean(opt('attributes')) || !!filter || toBoolean(opt('attributeOldValue')),
+          characterData: toBoolean(opt('characterData')) || toBoolean(opt('characterDataOldValue')),
+          subtree: toBoolean(opt('subtree')),
+          filter,
+          oldAttr: toBoolean(opt('attributeOldValue')),
+          oldData: toBoolean(opt('characterDataOldValue')),
+        };
+        if (!entry.childList && !entry.attributes && !entry.characterData) {
+          throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
+        }
+        state.targets = state.targets.filter((tt) => tt.node !== node).concat(entry);
+        observers.add(state);
+        return undefined;
+      });
+      hidden(o, 'disconnect', () => { observers.delete(state); state.targets = []; state.queue = []; return undefined; });
+      hidden(o, 'takeRecords', () => createArray(state.queue.splice(0)));
+      return o;
+    }));
+
+    wmethod('cancelIdleCallback', (_t, a) => {
+      const clearTimeoutFn = env.get('clearTimeout') as JSFunction | undefined;
+      return clearTimeoutFn ? callJSFunction(clearTimeoutFn, undefined, [a[0]]) : undefined;
+    });
+  }
   windowObj.properties.set('isSecureContext', {
     value: isSecureContext, writable: false, enumerable: true, configurable: false,
   });
@@ -1793,9 +2683,11 @@ export function createGlobalEnv(
     // Also expose as globals (matches browser behavior).
     env.setLocal('history', historyObj);
     env.setLocal('location', locationObj);
+    // document.location is window.location (it was missing: GitHub's marketing script read document.location.search).
+    docBinding.properties.set('location', { value: locationObj, writable: true, enumerable: true, configurable: true });
 
     // Wire popstate / hashchange events from NavigationController → window.
-    wireHistoryEvents(controller, windowObj);
+    env.onDispose(wireHistoryEvents(controller, windowObj));
   }
 
   // Bind timers
@@ -1805,7 +2697,9 @@ export function createGlobalEnv(
   env.setLocal('Headers', createHeadersClass(eventLoop));
   env.setLocal('Response', createResponseClass(eventLoop));
   env.setLocal('Request', createRequestClass(eventLoop));
-  env.setLocal('AbortController', createAbortControllerClass(eventLoop));
+  const abortControllerClass = createAbortControllerClass(eventLoop);
+  env.setLocal('AbortController', abortControllerClass);
+  env.setLocal('AbortSignal', createAbortSignalClass(eventLoop, abortControllerClass));
   env.setLocal('fetch', createFetchFn(eventLoop, platformFetch, resourceEnforcer, pageOrigin, corsEngine));
 
   // XMLHttpRequest
@@ -1843,6 +2737,9 @@ export function createGlobalEnv(
 
     const ioObj = createObject(null);
     const observed = new Set<string>();
+    // The page's own element objects by id: entries had no `target`, so the usual
+    // `entry.target.classList.add(…)` (lazy loading, scroll-in animations) threw.
+    const targets = new Map<string, JSObject>();
 
     const nativeIO = new IntersectionObserver(
       (entries) => {
@@ -1852,6 +2749,7 @@ export function createGlobalEnv(
             eObj.properties.set('isIntersecting', { value: entry.isIntersecting, writable: false, enumerable: true, configurable: false });
             eObj.properties.set('intersectionRatio', { value: entry.intersectionRatio, writable: false, enumerable: true, configurable: false });
             eObj.properties.set('time', { value: entry.time, writable: false, enumerable: true, configurable: false });
+            eObj.properties.set('target', { value: targets.get(entry.target.domId) ?? null, writable: false, enumerable: true, configurable: false });
             return eObj;
           }));
           callJSFunction(callback as JSFunction, ioObj, [entryArr, ioObj]);
@@ -1865,6 +2763,7 @@ export function createGlobalEnv(
         const wrapped = a[0] as JSObject;
         if (wrapped && typeof wrapped === 'object' && '__domNode' in wrapped) {
           const el = (wrapped as unknown as { __domNode: DomElement }).__domNode as DomElement;
+          targets.set(el.domId, wrapped);
           nativeIO.observe(el);
           observed.add(el.domId);
         }
@@ -1878,12 +2777,13 @@ export function createGlobalEnv(
           const el = (wrapped as unknown as { __domNode: DomElement }).__domNode as DomElement;
           nativeIO.unobserve(el);
           observed.delete(el.domId);
+          targets.delete(el.domId);
         }
       }),
       writable: true, enumerable: true, configurable: true,
     });
     ioObj.properties.set('disconnect', {
-      value: createNativeFunction('disconnect', () => { nativeIO.disconnect(); observed.clear(); }),
+      value: createNativeFunction('disconnect', () => { nativeIO.disconnect(); observed.clear(); targets.clear(); }),
       writable: true, enumerable: true, configurable: true,
     });
     ioObj.properties.set('takeRecords', {
@@ -1899,6 +2799,31 @@ export function createGlobalEnv(
   for (const [name, ctorObj] of Object.entries(typedArrayCtors)) {
     env.setLocal(name, ctorObj);
   }
+
+  // TextEncoder / TextDecoder (UTF-8): missing, so `new TextEncoder()` threw "not a constructor" in
+  // hashing, streaming and byte-length code.
+  const u8Ctor = typedArrayCtors['Uint8Array'] as JSObject & { nativeFn?: NativeFunction };
+  const toBytes = (v: JSValue): Uint8Array => {
+    const view = (v as JSObjectWithMeta | null)?.__nativeView as ArrayLike<number> | undefined;
+    if (view) return Uint8Array.from(view);
+    if (v && typeof v === 'object' && (v as JSObject).type === 'array') return Uint8Array.from([...iterateJS(v)].map(toNumber));
+    return new Uint8Array(0);
+  };
+  const classCtor = (name: string, build: (self: JSObject) => void): JSObject => {
+    const ctor = createNativeFunction(name, () => { const self = createObject(null); build(self); return self; }) as unknown as JSObject;
+    return ctor;
+  };
+  env.setLocal('TextEncoder', classCtor('TextEncoder', (self) => {
+    self.properties.set('encoding', { value: 'utf-8', writable: false, enumerable: true, configurable: true });
+    self.properties.set('encode', { value: createNativeFunction('encode', (_t, a) => {
+      const bytes = new TextEncoder().encode(a[0] === undefined ? '' : toString(a[0]));
+      return u8Ctor.nativeFn ? u8Ctor.nativeFn(undefined, [createArray(Array.from(bytes))]) : createArray(Array.from(bytes));
+    }), writable: true, enumerable: false, configurable: true });
+  }));
+  env.setLocal('TextDecoder', classCtor('TextDecoder', (self) => {
+    self.properties.set('encoding', { value: 'utf-8', writable: false, enumerable: true, configurable: true });
+    self.properties.set('decode', { value: createNativeFunction('decode', (_t, a) => new TextDecoder().decode(toBytes(a[0]))), writable: true, enumerable: false, configurable: true });
+  }));
 
   // Storage APIs (localStorage, sessionStorage, indexedDB)
   bindStorageAPIs(env, { origin: pageOrigin ?? 'https://localhost', diskPath: storageDir });
@@ -1941,7 +2866,11 @@ export function createGlobalEnv(
   });
 
   // Bind all Web APIs (crypto, BroadcastChannel, streams, WASM, WebGPU, WebXR, etc.)
-  bindWebAPIs(env, docBinding);
+  bindWebAPIs(env, docBinding, eventLoop);
 
+  // The shared built-in prototypes as set up; what this page's scripts add to them goes when the page does.
+  env.onDispose(snapshotSharedPrototypes());
+  env.onDispose(clearElementAnimations);
+  env.onDispose(installCustomElementReactions(domTree));
   return env;
 }

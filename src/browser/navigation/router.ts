@@ -504,6 +504,7 @@ class Router implements IRouter {
       ['nova://history',    'history',    'History'],
       ['nova://bookmarks',  'bookmarks',  'Bookmarks'],
       ['nova://extensions', 'extensions', 'Extensions'],
+      ['nova://devtools',   'devtools',   'Developer tools'],
       ['nova://offline', 'offline', 'Offline'],
       ['nova://research',   'research',   'AI Research'],
       ['nova://dashboard',  'dashboard',  'Dashboard'],

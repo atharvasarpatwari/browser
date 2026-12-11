@@ -5,7 +5,7 @@ import type { IResponseParser } from './response-parser';
 import { ResponseParser } from './response-parser';
 import type { DiscoveredResource, DiscoveredResourceKind } from '../rendering/html-parser';
 import type { ITrackerBlocker } from '../security/tracker-blocker';
-import type { ICacheManager } from './cache-manager';
+import type { CacheEntry, ICacheManager } from './cache-manager';
 import type { ICorsEngine, CorsRequest } from '../security/cors';
 import { CorsMode, CorsCredentials, CorsBlockedError, CorsViolationError } from '../security/cors';
 import { parseOrigin, isSameOrigin, isSameSite } from '../security/origin-service';
@@ -42,6 +42,10 @@ interface ResourceLoadOptions {
   readonly signal?: AbortSignal;
   /** Skip the cached copy and fetch from the network (a user reload); the fresh response is still cached. */
   readonly bypassCache?: boolean;
+  /** A form POST (never read from or stored in the cache). Default GET. */
+  readonly method?: 'GET' | 'POST';
+  readonly body?: string;
+  readonly contentType?: string;
 }
 
 interface IResourceLoader extends IDisposable {
@@ -54,6 +58,23 @@ interface IResourceLoader extends IDisposable {
   setMaxConcurrent(max: number): void;
   on(type: RequestEventType, handler: (event: RequestEvent) => void): void;
   off(type: RequestEventType, handler: (event: RequestEvent) => void): void;
+}
+
+
+function fromCacheEntry(entry: CacheEntry, kind: DiscoveredResourceKind, durationMs: number): ResourceLoadResult {
+  return {
+    url: entry.url,
+    kind,
+    statusCode: entry.statusCode,
+    contentType: entry.contentType,
+    body: entry.body,
+    bodyBinary: entry.bodyBinary ?? null,
+    headers: entry.headers,
+    loadedAt: Date.now(),
+    durationMs,
+    fromCache: true,
+    error: null,
+  };
 }
 
 class ResourceLoader implements IResourceLoader {
@@ -94,23 +115,12 @@ class ResourceLoader implements IResourceLoader {
 
   async loadResource(url: string, _kind: DiscoveredResourceKind, options?: ResourceLoadOptions): Promise<ResourceLoadResult> {
     // ── Cache check ─────────────────────────────────────────────────────────
-    if (this.cache && !options?.bypassCache) {
+    let stale: CacheEntry | null = null;
+    const isPost = options?.method === 'POST';
+    if (this.cache && !options?.bypassCache && !isPost) {
       const cached = await this.cache.get(url);
-      if (cached) {
-        return {
-          url,
-          kind: _kind,
-          statusCode: cached.statusCode,
-          contentType: cached.contentType,
-          body: cached.body,
-          bodyBinary: null,
-          headers: cached.headers,
-          loadedAt: Date.now(),
-          durationMs: 0,
-          fromCache: true,
-          error: null,
-        };
-      }
+      if (cached) return fromCacheEntry(cached, _kind, 0);
+      stale = (await this.cache.getStale?.(url)) ?? null;
     }
 
     const priorityWeight = options?.priority ? this.priorityWeight(options.priority) : 2;
@@ -154,7 +164,12 @@ class ResourceLoader implements IResourceLoader {
     else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
     try {
-      const headers = new Map<string, string>([['accept', '*/*']]);
+      // A document asks for HTML like a browser does; some servers send an error or a different
+      // variant to a bare `*/*` page request.
+      const headers = new Map<string, string>([['accept', _kind === 'document'
+        ? 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+        : '*/*']]);
+      if (isPost) headers.set('content-type', options?.contentType ?? 'application/x-www-form-urlencoded');
       const signal = timeoutController.signal;
 
       // ── CORS pre-request check ──────────────────────────────────────────
@@ -215,9 +230,15 @@ class ResourceLoader implements IResourceLoader {
         }
       }
 
-      const specBase: Omit<HttpRequestSpec, 'url'> = {
-        method: 'GET',
-        headers,
+      // Conditional request for an expired entry: a 304 lets us reuse the cached body.
+      const requestHeaders = new Map(headers);
+      if (stale?.etag) requestHeaders.set('if-none-match', stale.etag);
+      if (stale?.lastModified) requestHeaders.set('if-modified-since', stale.lastModified);
+
+      let specBase: Omit<HttpRequestSpec, 'url'> = {
+        method: isPost ? 'POST' : 'GET',
+        headers: requestHeaders,
+        ...(isPost ? { body: options?.body ?? '' } : {}),
         timeoutMs,
       };
 
@@ -251,6 +272,13 @@ class ResourceLoader implements IResourceLoader {
           }
 
           currentUrl = new URL(location, currentUrl).toString();
+          // After a form POST, 303 (and 301/302, as browsers do) continue as a GET without the body;
+          // 307/308 repeat the POST.
+          if (specBase.method === 'POST' && (res.statusCode === 303 || res.statusCode === 301 || res.statusCode === 302)) {
+            const getHeaders = new Map(specBase.headers);
+            getHeaders.delete('content-type');
+            specBase = { method: 'GET', headers: getHeaders, timeoutMs: specBase.timeoutMs };
+          }
         }
       } catch (err) {
         if (signal.aborted) {
@@ -259,8 +287,28 @@ class ResourceLoader implements IResourceLoader {
         throw err;
       }
 
-      const parsed = this.responseParser.parse(res);
       const durationMs = Date.now() - start;
+      const cacheControl = (res.headers.get('cache-control') ?? '').toLowerCase();
+      const maxAgeMatch = /(?:^|[,\s])max-age=(\d+)/.exec(cacheControl);
+      const ttlMs = maxAgeMatch ? parseInt(maxAgeMatch[1]!) * 1000 : undefined;
+      // no-cache / max-age=0: store only with a validator, already expired, so every use revalidates.
+      const mustRevalidate = /no-cache/.test(cacheControl) || ttlMs === 0;
+      const expiresAt = mustRevalidate ? 0 : ttlMs ? Date.now() + ttlMs : null;
+
+      if (res.statusCode === 304 && stale && this.cache) {
+        const headers304 = new Map([...stale.headers, ...res.headers]);
+        const { key: _k, createdAt: _c, lastAccessedAt: _l, sizeBytes: _s, ...kept } = stale;
+        await this.cache.set(url, {
+          ...kept,
+          headers: headers304,
+          etag: res.headers.get('etag') ?? stale.etag,
+          lastModified: res.headers.get('last-modified') ?? stale.lastModified,
+          expiresAt,
+        });
+        return fromCacheEntry({ ...stale, headers: headers304 }, _kind, durationMs);
+      }
+
+      const parsed = this.responseParser.parse(res);
 
       // ── CORS post-response check ────────────────────────────────────────
       if (this.cors && this.pageOrigin && !corsPreflightDone) {
@@ -340,24 +388,25 @@ class ResourceLoader implements IResourceLoader {
       this.bandwidth.record(res.body.length, durationMs);
 
       // ── Populate cache ────────────────────────────────────────────────────
-      if (this.cache && res.statusCode >= 200 && res.statusCode < 400) {
-        const etag = res.headers.get('etag') ?? null;
-        const lastModified = res.headers.get('last-modified') ?? null;
-        const cacheControl = res.headers.get('cache-control') ?? '';
+      // no-store is never kept; no-cache / max-age=0 (most HTML pages) only with a validator,
+      // since without one the 5-minute default TTL would serve a stale page.
+      const etag = res.headers.get('etag') ?? null;
+      const lastModified = res.headers.get('last-modified') ?? null;
+      const storable = !/no-store/.test(cacheControl) && (!mustRevalidate || etag !== null || lastModified !== null);
+      if (this.cache && storable && !isPost && res.statusCode >= 200 && res.statusCode < 400) {
         const immutable = cacheControl.includes('immutable');
-        const maxAgeMatch = /max-age=(\d+)/.exec(cacheControl);
-        const ttlMs = maxAgeMatch ? parseInt(maxAgeMatch[1]!) * 1000 : undefined;
 
         await this.cache.set(url, {
           url,
           body: res.body,
+          bodyBinary: res.bodyBinary,
           contentType: parsed.mimeType.full || 'application/octet-stream',
           statusCode: res.statusCode,
           headers: res.headers,
           etag,
           lastModified,
           immutable,
-          expiresAt: ttlMs ? Date.now() + ttlMs : null,
+          expiresAt,
         });
       }
 

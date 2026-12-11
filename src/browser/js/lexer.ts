@@ -10,6 +10,15 @@ export class Lexer {
   private line = 1;
   private column = 1;
   private lastTokenType: TokenType = TokenType.EOF;
+  /** One entry per open `(`: whether it opened an if/while/for/with condition. */
+  private parens: boolean[] = [];
+  /** The last `)` closed such a condition: `if (x) /re/.test(s)` starts a regex there (Microsoft's storeassistant). */
+  private closedCondition = false;
+  private track(type: TokenType): void {
+    if (type === TokenType.LParen) { const t = this.lastTokenType; this.parens.push(t === TokenType.If || t === TokenType.While || t === TokenType.For || t === TokenType.With); }
+    else if (type === TokenType.RParen) this.closedCondition = this.parens.pop() ?? false;
+    this.lastTokenType = type;
+  }
 
   constructor(source: string) {
     this.source = source;
@@ -25,7 +34,7 @@ export class Lexer {
       if (tok.type === TokenType.TemplateHead) {
         this.templateDepth++;
         tokens.push(tok);
-        this.lastTokenType = tok.type;
+        this.track(tok.type);
         continue;
       }
 
@@ -35,7 +44,7 @@ export class Lexer {
         if (seg.type === TokenType.TemplateTail) {
           this.templateDepth--;
         }
-        this.lastTokenType = seg.type;
+        this.track(seg.type);
         continue;
       }
 
@@ -43,7 +52,7 @@ export class Lexer {
         continue;
       }
       tokens.push(tok);
-      this.lastTokenType = tok.type;
+      this.track(tok.type);
       if (tok.type === TokenType.EOF) break;
     }
     if (tokens.length === 0 || tokens[tokens.length - 1]!.type !== TokenType.EOF) {
@@ -52,7 +61,22 @@ export class Lexer {
     return tokens;
   }
 
+  /**
+   * The next significant token. Skips comments and records the token type that the
+   * regex-vs-division decision reads. The parser streams tokens through here, and that
+   * bookkeeping used to live only in tokenize(): mid-file `x = /re/` lexed as division
+   * (jQuery: "Expected RBracket, got Illegal") and `a / b` could lex as a regex.
+   */
   nextToken(): Token {
+    for (;;) {
+      const tok = this.readToken();
+      if (tok.type === TokenType.Whitespace || tok.type === TokenType.Comment) continue;
+      this.track(tok.type);
+      return tok;
+    }
+  }
+
+  private readToken(): Token {
     this.skipWhitespace();
     if (this.pos >= this.source.length) {
       return this.makeToken(TokenType.EOF, '', this.line, this.column);
@@ -78,6 +102,13 @@ export class Lexer {
     }
 
     // Identifiers and keywords
+    // Private names (`#count`) lex as identifiers spelled with the '#': stored as ordinary
+    // properties, which is enough for `this.#x` reads and writes (the '#' used to vanish).
+    if (ch === '#' && this.isIdentifierStart(this.source[this.pos + 1] ?? '')) {
+      this.advance();
+      const tok = this.readIdentifier(startLine, startCol);
+      return this.makeToken(TokenType.Identifier, '#' + tok.value, startLine, startCol);
+    }
     if (this.isIdentifierStart(ch)) {
       return this.readIdentifier(startLine, startCol);
     }
@@ -90,14 +121,16 @@ export class Lexer {
       if (this.peek(1) === '*') {
         return this.readBlockComment(startLine, startCol);
       }
+      // Context-aware: after expression-ending tokens, `/` is division.
+      // After operators/keywords/punctuation, `/` starts a regex literal. Checked before `/=`:
+      // a regex may begin with `=` (`s.replace(/=/g, "")`), which used to lex as the `/=`
+      // operator and broke the whole script (Google's search page).
+      if (this.isRegexContext()) {
+        return this.readRegex(startLine, startCol);
+      }
       if (this.peek(1) === '=') {
         this.advance(2);
         return this.makeToken(TokenType.SlashAssign, '/=', startLine, startCol);
-      }
-      // Context-aware: after expression-ending tokens, `/` is division.
-      // After operators/keywords/punctuation, `/` starts a regex literal.
-      if (this.isRegexContext()) {
-        return this.readRegex(startLine, startCol);
       }
       this.advance();
       return this.makeToken(TokenType.Slash, '/', startLine, startCol);
@@ -105,7 +138,9 @@ export class Lexer {
 
     // ?. and ?? must be checked before the two-char switch because ? falls through to single-char
     if (ch === '?') {
-      if (this.peek(1) === '.') {
+      // `x?.5:1` is a conditional and the number .5: `?.` before a digit is not optional chaining
+      // (Yahoo's `"prod"===env?.1:1` failed with "Expected RParen, got Colon").
+      if (this.peek(1) === '.' && !/[0-9]/.test(this.peek(2) ?? '')) {
         this.advance(2);
         return this.makeToken(TokenType.QuestionDot, '?.', startLine, startCol);
       }
@@ -127,6 +162,9 @@ export class Lexer {
       return this.makeToken(TokenType.GreaterGreaterGreater, '>>>', startLine, startCol);
     }
 
+    // Logical assignment (ES2021): `||=` lexed as `||` then `=`, so `x ||= 5` was a syntax error.
+    if (threeChar === '||=') { this.advance(3); return this.makeToken(TokenType.PipePipeAssign, '||=', startLine, startCol); }
+    if (threeChar === '&&=') { this.advance(3); return this.makeToken(TokenType.AmpersandAmpersandAssign, '&&=', startLine, startCol); }
     if (threeChar === '===') { this.advance(3); return this.makeToken(TokenType.EqualEqualEqual, '===', startLine, startCol); }
     if (threeChar === '!==') { this.advance(3); return this.makeToken(TokenType.BangEqualEqual, '!==', startLine, startCol); }
 
@@ -207,36 +245,44 @@ export class Lexer {
 
   private readNumber(line: number, col: number): Token {
     const start = this.pos;
+    // Digits, allowing ES2021 separators between them (1_000): the lexer stopped at '_', so 1_000 was 1.
+    const digits = (ok: (ch: string) => boolean): void => {
+      while (this.pos < this.source.length) {
+        const ch = this.source[this.pos]!;
+        if (ok(ch) || (ch === '_' && ok(this.source[this.pos + 1] ?? ''))) this.advance();
+        else break;
+      }
+    };
 
     if (this.source[this.pos] === '0' && (this.source[this.pos + 1] === 'x' || this.source[this.pos + 1] === 'X')) {
       this.advance(2);
-      while (this.pos < this.source.length && this.isHexDigit(this.source[this.pos]!)) this.advance();
+      digits((c) => this.isHexDigit(c));
     } else if (this.source[this.pos] === '0' && (this.source[this.pos + 1] === 'b' || this.source[this.pos + 1] === 'B')) {
       this.advance(2);
-      while (this.pos < this.source.length && (this.source[this.pos] === '0' || this.source[this.pos] === '1')) this.advance();
+      digits((c) => c === '0' || c === '1');
     } else if (this.source[this.pos] === '0' && (this.source[this.pos + 1] === 'o' || this.source[this.pos + 1] === 'O')) {
       this.advance(2);
-      while (this.pos < this.source.length && this.isOctalDigit(this.source[this.pos]!)) this.advance();
+      digits((c) => this.isOctalDigit(c));
     } else {
-      while (this.pos < this.source.length && this.isDigit(this.source[this.pos]!)) this.advance();
+      digits((c) => this.isDigit(c));
       if (this.pos < this.source.length && this.source[this.pos] === '.') {
         this.advance();
-        while (this.pos < this.source.length && this.isDigit(this.source[this.pos]!)) this.advance();
+        digits((c) => this.isDigit(c));
       }
       if (this.pos < this.source.length && (this.source[this.pos] === 'e' || this.source[this.pos] === 'E')) {
         this.advance();
         if (this.pos < this.source.length && (this.source[this.pos] === '+' || this.source[this.pos] === '-')) this.advance();
-        while (this.pos < this.source.length && this.isDigit(this.source[this.pos]!)) this.advance();
+        digits((c) => this.isDigit(c));
       }
     }
 
     // BigInt suffix
     if (this.pos < this.source.length && this.source[this.pos] === 'n') {
       this.advance();
-      return this.makeToken(TokenType.BigInt, this.source.slice(start, this.pos), line, col);
+      return this.makeToken(TokenType.BigInt, this.source.slice(start, this.pos).replace(/_/g, ''), line, col);
     }
 
-    return this.makeToken(TokenType.Number, this.source.slice(start, this.pos), line, col);
+    return this.makeToken(TokenType.Number, this.source.slice(start, this.pos).replace(/_/g, ''), line, col);
   }
 
   private readString(line: number, col: number): Token {
@@ -325,7 +371,14 @@ export class Lexer {
     return this.makeToken(TokenType.TemplateEnd, this.source.slice(start, this.pos), line, col);
   }
 
+  /** The rest of a template literal after a `${...}` part; records its type like nextToken(). */
   readTemplatePart(line: number, col: number): Token {
+    const tok = this.readTemplatePartRaw(line, col);
+    this.track(tok.type);
+    return tok;
+  }
+
+  private readTemplatePartRaw(line: number, col: number): Token {
     const start = this.pos;
     while (this.pos < this.source.length) {
       const ch = this.source[this.pos]!;
@@ -453,11 +506,16 @@ export class Lexer {
       case TokenType.QuestionDot:
       case TokenType.QuestionQuestion:
       case TokenType.QuestionQuestionAssign:
+      case TokenType.PipePipeAssign:
+      case TokenType.AmpersandAmpersandAssign:
       case TokenType.Colon:
       case TokenType.Comma:
       case TokenType.LParen:
       case TokenType.LBrace:
       case TokenType.LBracket:
+      // After `${` in a template: CNN's `${/subscribe/i.test(…) ? …}` lexed the regex as division ("Expected RParen").
+      case TokenType.TemplateHead:
+      case TokenType.TemplateMiddle:
       case TokenType.Semicolon:
       case TokenType.Return:
       case TokenType.If:
@@ -487,6 +545,8 @@ export class Lexer {
       case TokenType.Async:
       case TokenType.Generator:
         return true;
+      case TokenType.RParen:
+        return this.closedCondition;
       default:
         return false;
     }
@@ -575,7 +635,8 @@ export class Lexer {
   }
 
   private isIdentifierStart(ch: string): boolean {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$';
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$'
+      || (ch > '\x7f' && /\p{ID_Start}/u.test(ch)); // non-ASCII names (π, ü, 名前)
   }
 
   private isIdentifierPart(ch: string): boolean {

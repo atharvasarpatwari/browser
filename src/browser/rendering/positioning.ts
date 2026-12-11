@@ -58,6 +58,10 @@ export function isPositioned(style: ReadonlyMap<string, string>): boolean {
  * Parse a CSS length value to LengthOrAuto.
  * Handles: 'auto', '10px', '50%', plain numbers.
  */
+/** The root element's font size, for `rem` insets; the layout engine sets it with each layout. */
+let rootFontSize = 16;
+export function setPositioningRootFontSize(px: number): void { rootFontSize = px; }
+
 export function parseLength(
   raw: string | undefined,
   fontSize: number,
@@ -76,11 +80,12 @@ export function parseLength(
     const n = parseFloat(raw);
     return { kind: 'percent', value: isFinite(n) ? n : 0 };
   }
-  if (raw.endsWith('em')) {
-    const n = parseFloat(raw);
-    return { kind: 'px', value: isFinite(n) ? n * fontSize : 0 };
-  }
+  // rem before em ('1rem' ends with 'em'), and against the root font: both read the element's.
   if (raw.endsWith('rem')) {
+    const n = parseFloat(raw);
+    return { kind: 'px', value: isFinite(n) ? n * rootFontSize : 0 };
+  }
+  if (raw.endsWith('em')) {
     const n = parseFloat(raw);
     return { kind: 'px', value: isFinite(n) ? n * fontSize : 0 };
   }
@@ -136,6 +141,19 @@ export function resolveFontSize(style: ReadonlyMap<string, string>): number {
  * Returns the ancestor element, or `null` for the initial containing block
  * (viewport).
  */
+/**
+ * A transform, filter, perspective, `will-change` of those, or paint/layout containment makes a box
+ * the containing block of its fixed (and absolute) descendants (CSS Transforms 1 §2). Fixed boxes
+ * always used the viewport, so a fixed overlay inside a transformed modal or slide-in panel landed
+ * at the page corner instead of inside it.
+ */
+export function createsFixedContainingBlock(style: ReadonlyMap<string, string>): boolean {
+  const set = (p: string) => { const v = style.get(p)?.trim(); return !!v && v !== 'none'; };
+  if (set('transform') || set('perspective') || set('filter') || set('backdrop-filter')) return true;
+  if (/transform|perspective|filter/.test(style.get('will-change') ?? '')) return true;
+  return /paint|layout|strict|content/.test(style.get('contain') ?? '');
+}
+
 export function findContainingBlock(
   node: DomElement,
   scheme: PositionScheme,
@@ -143,10 +161,9 @@ export function findContainingBlock(
   if (scheme === 'fixed' || scheme === 'absolute') {
     let current: DomElement | null = node.parent as DomElement ?? null;
     while (current) {
-      const pos = getPositionScheme(current.computedStyle ?? new Map());
-      if (pos !== 'static') {
-        return current;
-      }
+      const style = current.computedStyle ?? new Map();
+      if (createsFixedContainingBlock(style)) return current;
+      if (scheme === 'absolute' && getPositionScheme(style) !== 'static') return current;
       current = current.parent as DomElement ?? null;
     }
     return null; // initial containing block (viewport)
@@ -245,12 +262,13 @@ export function resolveOutOfFlow(
   // ── Containing block dimensions (padding box) ──────────────────────
   let cbX: number, cbY: number, cbWidth: number, cbHeight: number;
   if (containingBlockBox) {
-    cbX = containingBlockBox.x + containingBlockBox.borderLeft + containingBlockBox.paddingLeft;
-    cbY = containingBlockBox.y + containingBlockBox.borderTop + containingBlockBox.paddingTop;
-    cbWidth = containingBlockBox.width - containingBlockBox.borderLeft - containingBlockBox.borderRight
-      - containingBlockBox.paddingLeft - containingBlockBox.paddingRight;
-    cbHeight = containingBlockBox.height - containingBlockBox.borderTop - containingBlockBox.borderBottom
-      - containingBlockBox.paddingTop - containingBlockBox.paddingBottom;
+    // The padding box: inside the border, padding included (CSS 2.2 §10.1.4). The padding was
+    // subtracted too (the content box), so `left: 0; right: 0; bottom: 0` decorations sat inside
+    // the padding: httpforever's hero wave landed mid-hero, over the URL pill.
+    cbX = containingBlockBox.x + containingBlockBox.borderLeft;
+    cbY = containingBlockBox.y + containingBlockBox.borderTop;
+    cbWidth = containingBlockBox.width - containingBlockBox.borderLeft - containingBlockBox.borderRight;
+    cbHeight = containingBlockBox.height - containingBlockBox.borderTop - containingBlockBox.borderBottom;
   } else {
     cbX = 0; cbY = 0;
     cbWidth = viewportWidth;
@@ -270,34 +288,26 @@ export function resolveOutOfFlow(
   if (left.isAuto && right.isAuto && !hasWidth) {
     // Both auto: stays at flow-computed width (already set)
   } else if (!left.isAuto && !right.isAuto && !hasWidth) {
-    // Stretch between left and right
-    const available = cbWidth - left.value - right.value
-      - box.marginLeft - box.marginRight
-      - box.borderLeft - box.borderRight
-      - box.paddingLeft - box.paddingRight;
-    box.width = Math.max(0, available);
+    // Stretch between left and right (box.width is the border box)
+    box.width = Math.max(0, cbWidth - left.value - right.value - box.marginLeft - box.marginRight);
   } else if (!left.isAuto) {
     // left is set; width may be set or auto
     // position is determined by left, width stays as-is
   } else if (!right.isAuto) {
     // right is set, left is auto — shift x
-    box.x = cbX + cbWidth - right.value - box.width - box.marginRight - box.borderRight - box.paddingRight;
+    box.x = cbX + cbWidth - right.value - box.width - box.marginRight;
   }
 
   // ── Resolve height ─────────────────────────────────────────────────
   if (top.isAuto && bottom.isAuto && !hasHeight) {
     // Both auto: stays at flow-computed height (already set)
   } else if (!top.isAuto && !bottom.isAuto && !hasHeight) {
-    const available = cbHeight - top.value - bottom.value
-      - box.marginTop - box.marginBottom
-      - box.borderTop - box.borderBottom
-      - box.paddingTop - box.paddingBottom;
-    box.height = Math.max(0, available);
+    box.height = Math.max(0, cbHeight - top.value - bottom.value - box.marginTop - box.marginBottom);
   } else if (!top.isAuto) {
     // top is set
   } else if (!bottom.isAuto) {
     // bottom is set, top is auto — shift y
-    box.y = cbY + cbHeight - bottom.value - box.height - box.marginBottom - box.borderBottom - box.paddingBottom;
+    box.y = cbY + cbHeight - bottom.value - box.height - box.marginBottom;
   }
 
   // ── Final position ─────────────────────────────────────────────────
@@ -306,6 +316,15 @@ export function resolveOutOfFlow(
   }
   if (!top.isAuto) {
     box.y = cbY + top.value + box.marginTop;
+  }
+
+  // With both insets and the width set, auto margins share what is left (CSS 2.2 §10.3.7):
+  // `left: 0; right: 0; width: 300px; margin: auto` centres a dialog. They were 0: it sat left.
+  const mlAuto = style.get('margin-left') === 'auto';
+  const mrAuto = style.get('margin-right') === 'auto';
+  if (!left.isAuto && !right.isAuto && hasWidth && (mlAuto || mrAuto)) {
+    const free = cbWidth - left.value - right.value - box.width - (mlAuto ? 0 : box.marginLeft) - (mrAuto ? 0 : box.marginRight);
+    box.x = cbX + left.value + (mlAuto && mrAuto ? Math.max(0, free / 2) : mlAuto ? free : box.marginLeft);
   }
 
   // ── Auto margins for centering when width/height are not specified ─
@@ -318,8 +337,6 @@ export function resolveOutOfFlow(
       const remaining = cbWidth - marginSpace;
       const halfMargin = Math.max(0, remaining / 2);
       box.x = cbX + halfMargin + box.marginLeft;
-    } else if (autoLeft) {
-      box.x = cbX + cbWidth - box.width - box.marginRight - box.borderRight - box.paddingRight;
     }
   }
 
@@ -332,8 +349,6 @@ export function resolveOutOfFlow(
       const remaining = cbHeight - marginSpace;
       const halfMargin = Math.max(0, remaining / 2);
       box.y = cbY + halfMargin + box.marginTop;
-    } else if (autoTop) {
-      box.y = cbY + cbHeight - box.height - box.marginBottom - box.borderBottom - box.paddingBottom;
     }
   }
 }

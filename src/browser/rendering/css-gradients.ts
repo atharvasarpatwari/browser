@@ -6,6 +6,8 @@ export type GradientType = 'linear' | 'radial' | 'conic' | 'repeating-linear' | 
 export interface ColorStop {
   color: RGBA;
   offset: number;
+  /** A position given in px: an offset only once the gradient line's length is known. */
+  px?: number;
 }
 
 export interface GradientInfo {
@@ -16,6 +18,12 @@ export interface GradientInfo {
   position: { cx: number; cy: number };
   stops: ColorStop[];
   repetitions: boolean;
+  /** The stops as written (auto = -1, px kept), re-normalized per gradient length when any is px. */
+  rawStops?: ColorStop[];
+  /** Explicit radial size (`120% 140%`, `40px`), as fractions of the box (rx of width, ry of height). */
+  radii?: { rx: number; ry: number; px?: { rx: number; ry: number } };
+  /** `to <corner>`: the direction, as x (1 right, -1 left) and y (1 bottom, -1 top); the angle depends on the box. */
+  corner?: { x: 1 | -1; y: 1 | -1 };
 }
 
 export function isGradientValue(val: string): boolean {
@@ -45,50 +53,54 @@ function parseAngle(angleStr: string): number {
   return 180;
 }
 
-function parseStops(args: string): ColorStop[] {
+function parseRawStops(args: string): ColorStop[] {
   const stops: ColorStop[] = [];
-  const parts = splitGradientStops(args);
-  for (const part of parts) {
+  for (const part of splitGradientStops(args)) {
     const trimmed = part.trim();
     if (!trimmed) continue;
-    const match = trimmed.match(/^([^0-9%]+?)\s+(\d+(?:\.\d+)?%?)$/);
+    // A colour, then one or two positions (`#2f8f4e 45%`, `rgba(0,0,0,.5) 10%`, `#fff 0 40%`).
+    const match = trimmed.match(/^(.*?)\s+(-?\d*\.?\d+(?:%|px)?)(?:\s+(-?\d*\.?\d+(?:%|px)?))?$/);
     if (match) {
-      const color = parseColor(match[1].trim());
-      const offsetStr = match[2];
-      if (offsetStr.endsWith('%')) {
-        stops.push({ color, offset: (parseFloat(offsetStr) || 0) / 100 });
-      } else {
-        stops.push({ color, offset: parseFloat(offsetStr) || 0 });
-      }
+      const color = parseColor(match[1]!.trim());
+      const stopAt = (t: string): ColorStop => (t.endsWith('px')
+        ? { color, offset: -1, px: parseFloat(t) || 0 }
+        : { color, offset: t.endsWith('%') ? (parseFloat(t) || 0) / 100 : parseFloat(t) || 0 });
+      stops.push(stopAt(match[2]!));
+      if (match[3]) stops.push(stopAt(match[3]));
     } else {
       stops.push({ color: parseColor(trimmed), offset: -1 });
     }
   }
-  if (stops.length === 0) {
-    stops.push({ color: { r: 0, g: 0, b: 0, a: 1 }, offset: 0 });
-    stops.push({ color: { r: 0, g: 0, b: 0, a: 1 }, offset: 1 });
-  }
-  if (stops.length === 1) {
-    const c = stops[0];
-    stops.push({ color: c.color, offset: 1 });
-  }
-  let hasAny = false;
-  for (const s of stops) { if (s.offset >= 0) { hasAny = true; break; } }
-  if (!hasAny) {
-    for (let i = 0; i < stops.length; i++) {
-      stops[i].offset = stops.length > 1 ? i / (stops.length - 1) : 0;
-    }
-  }
-  stops.sort((a, b) => a.offset - b.offset);
-  if (stops[0].offset < 0) stops[0].offset = 0;
-  for (let i = 1; i < stops.length; i++) {
-    if (stops[i].offset < 0) {
-      const prev = stops[i - 1].offset;
-      const next = stops[i + 1]?.offset ?? 1;
-      stops[i].offset = prev + (next - prev) / 2;
-    }
+  if (stops.length === 0) stops.push({ color: { r: 0, g: 0, b: 0, a: 1 }, offset: -1 }, { color: { r: 0, g: 0, b: 0, a: 1 }, offset: -1 });
+  if (stops.length === 1) stops.push({ color: stops[0]!.color, offset: -1 });
+  return stops;
+}
+
+/**
+ * Stop positions per CSS Images §3.5.1: px against the gradient length, a missing first/last at
+ * 0%/100%, each position at least the one before, and runs of automatic stops spread evenly. Stops
+ * were sorted by offset instead, so an automatic stop (-1) jumped to the front
+ * (`red 10%, blue, green 90%` started blue) and px stops were treated as automatic.
+ */
+function normalizeStops(raw: readonly ColorStop[], length?: number): ColorStop[] {
+  const stops = raw.map((st) => ({ color: st.color, offset: st.px !== undefined && length ? st.px / length : st.px !== undefined ? -1 : st.offset }));
+  if (stops[0]!.offset < 0) stops[0]!.offset = 0;
+  if (stops[stops.length - 1]!.offset < 0) stops[stops.length - 1]!.offset = 1;
+  let max = -Infinity;
+  for (const st of stops) if (st.offset >= 0) { st.offset = Math.max(st.offset, max); max = st.offset; }
+  for (let i = 1; i < stops.length - 1; i++) {
+    if (stops[i]!.offset >= 0) continue;
+    let j = i;
+    while (stops[j]!.offset < 0) j++;
+    const from = stops[i - 1]!.offset, to = stops[j]!.offset;
+    for (let k = i; k < j; k++) stops[k]!.offset = from + (to - from) * (k - i + 1) / (j - i + 1);
+    i = j;
   }
   return stops;
+}
+
+function parseStops(args: string): ColorStop[] {
+  return normalizeStops(parseRawStops(args));
 }
 
 function splitGradientStops(args: string): string[] {
@@ -119,58 +131,133 @@ export function parseGradient(value: string): GradientInfo | null {
   let shape: 'circle' | 'ellipse' = 'ellipse';
   let size = 'farthest-corner';
   let cx = 0.5, cy = 0.5;
+  let radii: GradientInfo['radii'];
+  let corner: GradientInfo['corner'];
 
   let remainder = inner;
   if (gtype === 'linear' || gtype === 'repeating-linear') {
     const angleMatch = inner.match(/^\s*(to\s+(?:top|right|bottom|left)(?:\s+(?:top|right|bottom|left))?|-?\d+(?:\.\d+)?(?:deg|rad|grad|turn))\s*,\s*/);
     if (angleMatch) {
       angle = parseAngle(angleMatch[1]);
+      const words = angleMatch[1].toLowerCase();
+      if (/^to\s+\w+\s+\w+$/.test(words)) corner ={ x: words.includes('right') ? 1 : -1, y: words.includes('bottom') ? 1 : -1 };
       remainder = inner.substring(angleMatch[0].length);
     }
   } else {
-    const radialMatch = remainder.match(/^\s*(circle|ellipse)(?:\s+|,)/);
+    // The prelude (shape, size, `at` position) is the first argument when it isn't a colour stop;
+    // it used to be parsed as a stop, which painted the whole gradient black.
+    const parts = splitGradientStops(inner);
+    const first = (parts[0] ?? '').trim();
+    const isPrelude = /\bat\b|^(circle|ellipse|closest-|farthest-)|^-?\d/.test(first);
+    const prelude = isPrelude ? first : '';
+    if (isPrelude) remainder = parts.slice(1).join(',');
+    const radialMatch = prelude.match(/\b(circle|ellipse)\b/);
     if (radialMatch) shape = radialMatch[1] as 'circle' | 'ellipse';
-    const posMatch = remainder.match(/at\s+(\d+(?:\.\d+)?%?)\s+(\d+(?:\.\d+)?%?)/);
+    const keyword = (v: string, axis: 'x' | 'y') => ({ left: 0, top: 0, center: 0.5, right: 1, bottom: 1 } as Record<string, number>)[v] ?? (axis === 'x' ? 0.5 : 0.5);
+    const posMatch = prelude.match(/\bat\s+(\S+)(?:\s+(\S+))?/);
     if (posMatch) {
-      cx = posMatch[1].endsWith('%') ? (parseFloat(posMatch[1]) / 100) : (parseFloat(posMatch[1]) || 0.5);
-      cy = posMatch[2].endsWith('%') ? (parseFloat(posMatch[2]) / 100) : (parseFloat(posMatch[2]) || 0.5);
+      const p = (v: string | undefined, axis: 'x' | 'y') => (!v ? 0.5 : v.endsWith('%') ? parseFloat(v) / 100 : /^[a-z]/.test(v) ? keyword(v, axis) : 0.5);
+      cx = p(posMatch[1], 'x');
+      cy = p(posMatch[2], 'y');
     }
-    const kwMatch = remainder.match(/(closest-side|farthest-side|closest-corner|farthest-corner)/);
+    const kwMatch = prelude.match(/(closest-side|farthest-side|closest-corner|farthest-corner)/);
     if (kwMatch) size = kwMatch[1];
+    // Explicit size before `at`: one value (circle radius) or two (ellipse radii), % or px.
+    const sizePart = prelude.split(/\bat\b/)[0]!.replace(/\b(circle|ellipse)\b/, '').trim();
+    const nums = sizePart ? sizePart.split(/\s+/).filter((t) => /^-?\d/.test(t)) : [];
+    if (nums.length) {
+      const frac = (t: string) => (t.endsWith('%') ? parseFloat(t) / 100 : NaN);
+      const pxv = (t: string) => (t.endsWith('%') ? NaN : parseFloat(t));
+      const a = nums[0]!, b = nums[1] ?? nums[0]!;
+      radii = { rx: frac(a), ry: frac(b), px: { rx: pxv(a), ry: pxv(b) } };
+    }
   }
 
-  const stops = parseStops(remainder);
+  const rawStops = parseRawStops(remainder);
+  const stops = normalizeStops(rawStops);
 
-  return { type: gtype, angle, shape, size, position: { cx, cy }, stops, repetitions: repeating };
+  return {
+    type: gtype, angle, shape, size, position: { cx, cy }, stops, repetitions: repeating,
+    ...(rawStops.some((st) => st.px !== undefined) ? { rawStops } : {}),
+    ...(radii ? { radii } : {}),
+    ...(corner ? { corner } : {}),
+  };
 }
 
 export function evaluateGradient(grad: GradientInfo, x: number, y: number, w: number, h: number): RGBA {
   if (!w || !h) return { r: 0, g: 0, b: 0, a: 0 };
 
   let t: number;
-  const { stops, angle, position, shape, size } = grad;
+  const { angle, position, shape, size } = grad;
+  let { stops } = grad;
 
   if (grad.type === 'linear' || grad.type === 'repeating-linear') {
-    const rad = angle * Math.PI / 180;
+    // The gradient line through the centre, long enough to reach the corners (CSS Images §3.1.1).
+    // t was scaled to run from -0.5 to 1.5 across the box, so every linear gradient changed colour
+    // in its middle half only.
+    // `to top right` and the other corners: the line is perpendicular to the one through the two neighbouring corners
+    // (CSS Images 3 §3.1.1), so its angle depends on the box. A fixed 45° was right for squares only: Bing's wide
+    // `to bottom left` corner shades stayed dark along their bottom edge and drew a line across the picture.
+    const rad = grad.corner ? Math.atan2(grad.corner.x * h, -grad.corner.y * w) : angle * Math.PI / 180;
     const nx = Math.sin(rad);
     const ny = -Math.cos(rad);
-    t = ((x / w - 0.5) * nx + (y / h - 0.5) * ny) * 2 + 0.5;
+    const length = Math.abs(w * nx) + Math.abs(h * ny) || 1;
+    t = ((x - w / 2) * nx + (y - h / 2) * ny) / length + 0.5;
+    if (grad.rawStops) stops = stopsForLength(grad, length);
+  } else if (grad.radii) {
+    // Explicit radii: distance in units of the ellipse's own radii.
+    const rx = Number.isFinite(grad.radii.rx) ? grad.radii.rx * w : grad.radii.px!.rx;
+    const ry = Number.isFinite(grad.radii.ry) ? grad.radii.ry * h : grad.radii.px!.ry;
+    const dx = (x - position.cx * w) / Math.max(1e-6, rx);
+    const dy = (y - position.cy * h) / Math.max(1e-6, ry);
+    t = Math.sqrt(dx * dx + dy * dy);
   } else {
-    const dx = x / w - position.cx;
-    const dy = y / h - position.cy;
-    t = Math.sqrt(dx * dx + dy * dy) * Math.SQRT2;
+    // The ending shape from `shape` and the size keyword (CSS Images §3.2.2), in px. Both were parsed
+    // and then ignored: every radial gradient was a farthest-corner ellipse, so `circle` stretched
+    // into an oval on a wide box and closest-side / farthest-side spots were the wrong size.
+    const cx = position.cx * w, cy = position.cy * h;
+    const sideX = [cx, w - cx], sideY = [cy, h - cy];
+    const pick = (a: number[], far: boolean) => (far ? Math.max(...a) : Math.min(...a));
+    const far = size === 'farthest-side' || size === 'farthest-corner';
+    const corner = size === 'closest-corner' || size === 'farthest-corner';
+    const dx = x - cx, dy = y - cy;
+    if (shape === 'circle') {
+      const r = corner
+        ? pick([Math.hypot(sideX[0]!, sideY[0]!), Math.hypot(sideX[1]!, sideY[0]!), Math.hypot(sideX[0]!, sideY[1]!), Math.hypot(sideX[1]!, sideY[1]!)], far)
+        : pick([...sideX, ...sideY], far);
+      t = Math.hypot(dx, dy) / Math.max(1e-6, r);
+    } else {
+      // An ellipse sized to the sides; the corner sizes keep that aspect ratio and pass through the corner.
+      const k = corner ? Math.SQRT2 : 1;
+      const rx = pick(sideX, far) * k, ry = pick(sideY, far) * k;
+      t = Math.hypot(dx / Math.max(1e-6, rx), dy / Math.max(1e-6, ry));
+    }
   }
 
+  // Repeating gradients repeat the span of their stops, not 0..1 (`… #00f 10px 20px` repeats every 20px).
   if (grad.repetitions) {
-    t = t - Math.floor(t);
+    const first = stops[0]!.offset, period = stops[stops.length - 1]!.offset - first;
+    t = period > 0 ? first + ((((t - first) % period) + period) % period) : t - Math.floor(t);
   }
 
   return interpolateStops(stops, t);
 }
 
+const stopsCache = new WeakMap<GradientInfo, { length: number; stops: ColorStop[] }>();
+
+function stopsForLength(grad: GradientInfo, length: number): ColorStop[] {
+  const hit = stopsCache.get(grad);
+  if (hit && hit.length === length) return hit.stops;
+  const stops = normalizeStops(grad.rawStops!, length);
+  stopsCache.set(grad, { length, stops });
+  return stops;
+}
+
 function interpolateStops(stops: ColorStop[], t: number): RGBA {
-  if (t <= 0 || stops.length === 1) return stopColor(stops[0]);
-  if (t >= 1) return stopColor(stops[stops.length - 1]);
+  // Before the first stop / after the last one, their colours continue (not just outside 0..1:
+  // `transparent 50%, #00f 50%` has no stop at 100%).
+  if (stops.length === 1 || t <= stops[0]!.offset) return stopColor(stops[0]!);
+  if (t >= stops[stops.length - 1]!.offset) return stopColor(stops[stops.length - 1]!);
 
   for (let i = 0; i < stops.length - 1; i++) {
     const a = stops[i];

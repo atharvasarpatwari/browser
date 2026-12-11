@@ -45,6 +45,8 @@ declare global {
       removeHistoryEntry: (id: string) => void;
       clearHistory: () => void;
       refreshHistory: () => void;
+      /** Record a visit shown outside the engine (compatibility mode) in Nova's history. */
+      addHistoryEntry: (url: string, title: string) => void;
       /** Ask the native host to start a download. `optionsJson` is optional: `{filename?, mimeType?, referrer?}`. */
       download: (url: string, optionsJson?: string) => void;
       /** Open a URL in a fresh engine tab (used by context-menu / target=_blank flows). */
@@ -89,6 +91,7 @@ export function installAndroidNativeBridge(page: IBrowserWindowPage): void {
     removeHistoryEntry: (id: string) => { void page.removeHistoryEntryExternal(id); },
     clearHistory: () => { void page.clearHistoryExternal(); },
     refreshHistory: () => { void pushHistory(); },
+    addHistoryEntry: (url: string, title: string) => { void page.addHistoryEntryExternal(url, title).then(() => pushHistory()); },
     download: (url: string, optionsJson?: string) => {
       let options: Record<string, unknown> = {};
       if (optionsJson) {
@@ -207,7 +210,9 @@ function wireContextMenuDetection(page: IBrowserWindowPage): void {
     if (!page) return;
     let target: ReturnType<IBrowserWindowPage['resolveContextTarget']>;
     try {
-      target = page.resolveContextTarget(x, y);
+      // resolveContextTarget takes page coordinates; client points missed after scrolling.
+      const p = page.clientToPage(x, y);
+      target = p ? page.resolveContextTarget(p.x, p.y) : null;
     } catch (err) {
       console.error('[AndroidNativeBridge] resolveContextTarget failed:', err);
       target = null;
@@ -243,6 +248,8 @@ function wireContextMenuDetection(page: IBrowserWindowPage): void {
     pressX = e.clientX;
     pressY = e.clientY;
     dwellOpenedMenu = false;
+    // A new press: a long-press that ended without a click must not swallow this tap's click.
+    suppressNextClick = false;
     cancelPress();
     pressTimer = window.setTimeout(() => {
       dwellOpenedMenu = true;
@@ -260,10 +267,20 @@ function wireContextMenuDetection(page: IBrowserWindowPage): void {
   const onPointerEnd = (): void => cancelPress();
 
   const onClick = (e: Event): void => {
-    if (!suppressNextClick) return;
-    suppressNextClick = false;
-    e.preventDefault();
-    e.stopImmediatePropagation();
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    // A plain tap on the page bitmap: hit-test it, let page scripts see the click, follow links.
+    const mouse = e as MouseEvent;
+    if (!(mouse.target instanceof HTMLCanvasElement)) return;
+    try {
+      activeContextPage?.activateAt(mouse.clientX, mouse.clientY);
+    } catch (err) {
+      console.error('[AndroidNativeBridge] activateAt failed:', err);
+    }
   };
 
   document.addEventListener('contextmenu', onContextMenuEvent, true);

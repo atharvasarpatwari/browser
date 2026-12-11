@@ -28,10 +28,29 @@
 import type { IDisposable } from '../../app/dependency-container';
 import type { IResourceLoader, ResourceLoadResult } from '../networking/resource-loader';
 import type { IPageLoader, PageLoadResult } from './browser-engine';
+import { nativeDownloads, EMPTY_PAGE } from '../downloads/native-downloads';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONCRETE IMPLEMENTATION
 // ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Plain words for the network failures the Android fetch bridge reports as Java exceptions. The
+ * error page showed text like "java.net.SocketTimeoutException: failed to connect to … after 30000ms".
+ */
+const NETWORK_ERRORS: ReadonlyArray<[RegExp, string]> = [
+  [/UnknownHost|Unable to resolve host|ENOTFOUND|getaddrinfo/i, "Couldn't find this site. Check the address and your internet connection."],
+  [/SocketTimeout|timed? ?out|ETIMEDOUT/i, 'The site took too long to respond.'],
+  [/NoRouteToHost|Network is unreachable|ENETUNREACH/i, 'No internet connection.'],
+  [/SSLHandshake|SSLPeerUnverified|CertPathValidator|SSLException|certificate/i, "A secure connection to this site couldn't be made."],
+  [/ConnectException|Failed to connect|Connection refused|ECONNREFUSED/i, "Couldn't connect to the site."],
+  [/unexpected end of stream|EOFException|Connection reset|ECONNRESET|Socket closed/i, 'The connection closed before the page loaded.'],
+];
+
+export function friendlyNetworkError(message: string): string | null {
+  for (const [re, text] of NETWORK_ERRORS) if (re.test(message)) return text;
+  return null;
+}
 
 class PageLoader implements IPageLoader, IDisposable {
   private readonly resourceLoader: IResourceLoader;
@@ -48,13 +67,22 @@ class PageLoader implements IPageLoader, IDisposable {
    * @param signal AbortSignal for cancellation.
    * @returns      The loaded page content.
    */
-  async load(url: string, signal: AbortSignal, options?: { readonly bypassCache?: boolean }): Promise<PageLoadResult> {
+  async load(url: string, signal: AbortSignal, options?: { readonly bypassCache?: boolean; readonly postData?: { readonly body: string; readonly contentType: string } }): Promise<PageLoadResult> {
     if (this.disposed) {
       throw new Error('PageLoader has been disposed');
     }
 
     try {
-      const result = await this.resourceLoader.loadResource(url, 'document', { signal, bypassCache: options?.bypassCache });
+      const post = options?.postData;
+      const result = await this.resourceLoader.loadResource(url, 'document', post
+        ? { signal, method: 'POST', body: post.body, contentType: post.contentType }
+        : { signal, bypassCache: options?.bypassCache });
+      // The loader reports network failures (DNS, refused, timeout, blocked) as a result with
+      // status 0 and an error instead of throwing. They used to render as an empty page: a blank
+      // screen with a green lock and no pageLoadError, so the native error page never showed.
+      if (result.error || result.statusCode === 0) {
+        throw new Error(result.error || 'The server did not respond.');
+      }
       return this.mapResult(result);
     } catch (err) {
       // Re-throw abort errors as-is.
@@ -62,9 +90,14 @@ class PageLoader implements IPageLoader, IDisposable {
         throw err;
       }
 
+      // Windows app: an attachment was handed to the downloader, which cancelled this fetch. Not an error: an empty page.
+      if (await nativeDownloads()?.handedOffRecently().catch(() => false)) {
+        return { url, statusCode: 200, contentType: 'text/html', body: EMPTY_PAGE, headers: new Map(), loadedAt: Date.now() };
+      }
+
       // Wrap other errors with context.
       const message = err instanceof Error ? err.message : String(err);
-      throw new Error(`Failed to load page from ${url}: ${message}`);
+      throw new Error(friendlyNetworkError(message) ?? `Failed to load page from ${url}: ${message}`);
     }
   }
 
@@ -72,11 +105,14 @@ class PageLoader implements IPageLoader, IDisposable {
    * Maps a ResourceLoadResult to a PageLoadResult.
    */
   private mapResult(result: ResourceLoadResult): PageLoadResult {
+    // An HTTP error with no body (an empty 404) gets a minimal page saying so, as browsers do,
+    // instead of a blank white screen.
+    const emptyError = result.statusCode >= 400 && !result.body.trim();
     return {
       url: result.url,
       statusCode: result.statusCode,
-      contentType: result.contentType,
-      body: result.body,
+      contentType: emptyError ? 'text/html' : result.contentType,
+      body: emptyError ? httpErrorPage(result.statusCode, result.url) : result.body,
       headers: result.headers,
       loadedAt: result.loadedAt,
     };
@@ -90,6 +126,24 @@ class PageLoader implements IPageLoader, IDisposable {
     this.disposed = true;
   }
 }
+
+function httpErrorPage(status: number, url: string): string {
+  const reason = STATUS_TEXT[status] ?? (status >= 500 ? 'Server error' : 'Request failed');
+  const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+  let host = url;
+  try { host = new URL(url).host; } catch { /* keep the raw URL */ }
+  return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${status} ${esc(reason)}</title></head>`
+    + `<body style="font-family:sans-serif;margin:0;padding:25vh 24px 24px;text-align:center;color:#3c4043">`
+    + `<h1 style="font-size:22px;margin:0 0 12px">This page isn't working</h1>`
+    + `<p style="margin:0 0 8px">${esc(host)} returned an empty response.</p>`
+    + `<p style="margin:0;color:#70757a">HTTP ${status} ${esc(reason)}</p></body></html>`;
+}
+
+const STATUS_TEXT: Readonly<Record<number, string>> = {
+  400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed',
+  408: 'Request Timeout', 410: 'Gone', 429: 'Too Many Requests', 500: 'Internal Server Error',
+  502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout',
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // EXPORTS

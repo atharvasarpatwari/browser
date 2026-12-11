@@ -2,6 +2,7 @@ package com.nova.browser.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,8 +12,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -32,8 +37,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nova.browser.AddressSuggestion
 import com.nova.browser.ui.theme.IncognitoContent
 import com.nova.browser.ui.theme.IncognitoSurface
 import com.nova.browser.ui.theme.SuccessGreen
@@ -57,6 +64,11 @@ fun BottomChrome(
     menuContent: @Composable ColumnScope.(close: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     showUrl: Boolean = true,
+    /** Rows shown above the bar while typing (AddressSuggestions); the first is what Go does. */
+    suggestions: (String) -> List<AddressSuggestion> = { emptyList() },
+    /** Ads and trackers blocked in this tab; a shield with the number shows when it is above 0. */
+    blockedCount: Int = 0,
+    onShowBlocked: () -> Unit = {},
 ) {
     var editing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(TextFieldValue("")) }
@@ -88,6 +100,16 @@ fun BottomChrome(
         modifier = modifier,
     ) {
         Column {
+            if (editing && draft.text.isNotBlank()) {
+                val rows = remember(draft.text) { suggestions(draft.text) }
+                rows.forEach { s ->
+                    SuggestionRow(s, content) {
+                        onSubmit(s.url)
+                        stopEditing()
+                    }
+                }
+                if (rows.isNotEmpty()) HorizontalDivider()
+            }
             if (isLoading) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
@@ -117,14 +139,15 @@ fun BottomChrome(
                         .padding(start = 12.dp, end = 2.dp),
                 ) {
                     val secure = url.startsWith("https://")
+                    val searchWords = novaSearchQuery(url)
                     if (!editing) {
                         Icon(
                             imageVector = when {
-                                !showUrl -> Icons.Filled.Search
+                                !showUrl || searchWords != null -> Icons.Filled.Search
                                 secure -> Icons.Filled.Lock
                                 else -> Icons.Filled.Info
                             },
-                            contentDescription = if (!showUrl) null else if (secure) "Secure" else "Not secure",
+                            contentDescription = if (!showUrl) null else if (searchWords != null) "Nova Search" else if (secure) "Secure" else "Not secure",
                             tint = if (showUrl && secure) SuccessGreen else content.copy(alpha = 0.7f),
                             modifier = Modifier.size(16.dp),
                         )
@@ -157,7 +180,7 @@ fun BottomChrome(
                             .semantics { contentDescription = "Address bar" }
                             .onFocusChanged { state ->
                                 if (state.isFocused && !editing) {
-                                    val start = if (showUrl) url else ""
+                                    val start = if (showUrl) novaSearchQuery(url) ?: url else "" // edit the search words, not the address
                                     draft = TextFieldValue(start, TextRange(0, start.length))
                                 }
                                 editing = state.isFocused
@@ -166,6 +189,26 @@ fun BottomChrome(
                     if (editing && draft.text.isNotEmpty()) {
                         IconButton(onClick = { draft = TextFieldValue("") }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Filled.Close, contentDescription = "Clear", tint = content, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    if (!editing && showUrl && blockedCount > 0) {
+                        // Shield with this tab's blocked ads + trackers; a tap shows the breakdown.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onShowBlocked)
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .semantics { contentDescription = "$blockedCount ads and trackers blocked" },
+                        ) {
+                            Icon(Icons.Filled.Shield, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                if (blockedCount > 999) "999+" else blockedCount.toString(),
+                                color = content.copy(alpha = 0.85f),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
                         }
                     }
                     if (!editing && showUrl) {
@@ -210,6 +253,49 @@ fun BottomChrome(
     }
 }
 
-/** Scheme and trailing slash dropped for a cleaner read-only display. */
+@Composable
+private fun SuggestionRow(s: AddressSuggestion, content: Color, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .semantics { contentDescription = "Suggestion: ${s.title}" },
+    ) {
+        Icon(
+            imageVector = when (s.kind) {
+                AddressSuggestion.Kind.GO -> Icons.Filled.Public
+                AddressSuggestion.Kind.SEARCH -> Icons.Filled.Search
+                AddressSuggestion.Kind.BOOKMARK -> Icons.Filled.Star
+                AddressSuggestion.Kind.HISTORY -> Icons.Filled.History
+            },
+            contentDescription = null,
+            tint = content.copy(alpha = 0.7f),
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            val label = when (s.kind) {
+                AddressSuggestion.Kind.GO -> s.title
+                AddressSuggestion.Kind.SEARCH -> "Search for “${s.title}”"
+                else -> s.title
+            }
+            Text(label, color = content, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (s.kind == AddressSuggestion.Kind.BOOKMARK || s.kind == AddressSuggestion.Kind.HISTORY) {
+                Text(displayUrl(s.url), color = content.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** Scheme and trailing slash dropped for a cleaner read-only display; a Nova Search page shows its search words. */
 private fun displayUrl(url: String): String =
-    url.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")
+    novaSearchQuery(url) ?: url.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")
+
+/** The words of a Nova Search results address (`nova://search?q=…`); null for any other page. */
+internal fun novaSearchQuery(url: String): String? {
+    if (!url.startsWith("nova://search?")) return null
+    val q = url.substringAfter('?').substringBefore('#').split('&').firstOrNull { it.startsWith("q=") } ?: return null
+    return runCatching { java.net.URLDecoder.decode(q.removePrefix("q="), "UTF-8") }.getOrNull()?.takeIf { it.isNotBlank() }
+}

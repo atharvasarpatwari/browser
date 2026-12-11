@@ -34,6 +34,12 @@ interface IToolbar extends IDisposable {
   setLoading(loading: boolean): void;
   setShieldEnabled(enabled: boolean): void;
   toggleShield(): void;
+  goBack(): void;
+  goForward(): void;
+  reload(): void;
+  stop(): void;
+  showMenu(): void;
+  addBookmark(): void;
   on(type: ToolbarEventType, handler: (event: ToolbarEventUnion) => void): void;
   off(type: ToolbarEventType, handler: (event: ToolbarEventUnion) => void): void;
 }

@@ -833,7 +833,8 @@ describe('SearchIntegration (fake host)', () => {
     });
   });
 
-  it('indexes loaded pages only once the user opted in', async () => {
+  it('indexes loaded pages unless the user turned indexing off', async () => {
+    flags.archiveEnabled = false;
     const doc = new DomTree().buildFromHtml(new HtmlParser().parse(
       `<html><body><h1>Quasar notes</h1><p>${'The quasar is a luminous galactic nucleus. '.repeat(12)}</p></body></html>`,
     ).document);
@@ -954,7 +955,9 @@ describe('BrowserWindowPage — search wiring', () => {
     await settle();
     expect(heading()).toBe('Nova Search');
     expect(searchBox()!.value).toBe('hello world');
-    expect(box.value).toContain('nova://search?q=hello');
+    // The address bar shows the search words, as browsers do; the page address stays nova://search?q=… underneath.
+    expect(box.value).toBe('hello world');
+    expect(container.querySelector('.nova-tab.active')?.textContent).toContain('hello world - Nova Search');
   });
 
   it('typing a built-in address renders that page (the address bar used to bypass page rendering)', async () => {
@@ -998,6 +1001,75 @@ describe('BrowserWindowPage — search wiring', () => {
     expect(searchBox()!.value).toBe('newtab');
   });
 
+  it('the status bar counts what the shield blocked on the active tab (it always said 0)', async () => {
+    const count = () => [...container.querySelectorAll('.nova-statusbar-item')].find((e) => e.textContent?.includes('blocked'))?.textContent?.trim();
+    expect(count()).toBe('0 blocked');
+    page.recordBlocked('ad');
+    page.recordBlocked('tracker');
+    page.recordBlocked('ad');
+    await settle(300);
+    expect(count()).toBe('3 blocked');
+  });
+
+  describe('☰ menu (Android parity)', () => {
+    const items = () => [...document.querySelectorAll('.nova-context-menu > div')].map((d) => d.textContent?.trim()).filter(Boolean);
+    const openMenu = () => container.querySelector<HTMLButtonElement>('.nova-menu-btn')!.click();
+
+    it('opens the main menu; page items only on a web page', async () => {
+      openMenu();
+      expect(items()).toEqual(['＋New tab', '🕶New incognito tab', '★Bookmarks', '🕘History', '⬇Downloads', '⚙Settings']);
+      const settings = [...document.querySelectorAll<HTMLElement>('.nova-context-menu > div')].find((d) => d.textContent?.includes('Settings'))!;
+      settings.click();
+      await settle(10);
+      expect(document.querySelector('.nova-context-menu')).toBeNull();
+      expect(area().textContent).toContain('Privacy & Security'); // the settings page
+    });
+
+    it('the toolbar buttons reach the window: Back goes back (it did nothing before the relay)', async () => {
+      await page.navigate('nova://search?q=one');
+      await page.navigate('nova://search?q=two');
+      container.querySelector<HTMLButtonElement>('.nova-nav-btn[title="Back"]')!.click();
+      await settle(10);
+      expect(searchBox()?.value).toBe('one');
+    });
+
+    it('"New incognito tab" turns incognito on and opens a tab', async () => {
+      openMenu();
+      [...document.querySelectorAll<HTMLElement>('.nova-context-menu > div')].find((d) => d.textContent?.includes('incognito'))!.click();
+      await settle(10);
+      expect(page.isIncognito()).toBe(true);
+      expect(container.querySelectorAll('.nova-tab').length).toBe(2);
+    });
+  });
+
+  describe('"indexing is on" notice on the home page', () => {
+    const notice = () => area().querySelector('.new-tab-page .ns-notice .ns-card');
+    const button = (label: string) => [...area().querySelectorAll<HTMLButtonElement>('.ns-notice button')].find((b) => b.textContent === label)!;
+
+    it('says once that indexing is on, and "Got it" dismisses it for good', async () => {
+      setValue.mockImplementation((k, v) => { flags[k] = v as boolean; });
+      expect(notice()?.textContent).toContain('Nova Search now indexes the pages you visit');
+      button('Got it').click();
+      expect(setValue).toHaveBeenCalledWith('archiveNoticeSeen', true);
+      expect(notice()).toBeNull();
+      await page.navigate('about:newtab');
+      expect(notice()).toBeNull();
+    });
+
+    it('"Turn off" switches indexing off', () => {
+      setValue.mockImplementation((k, v) => { flags[k] = v as boolean; });
+      button('Turn off').click();
+      expect(setValue).toHaveBeenCalledWith('archiveEnabled', false);
+      expect(notice()).toBeNull();
+    });
+
+    it('is not shown when indexing is off', async () => {
+      flags.archiveEnabled = false;
+      await page.navigate('about:newtab');
+      expect(notice()).toBeNull();
+    });
+  });
+
   describe('start screen and the engine', () => {
     type Handler = (event: unknown) => void;
     /** An engine + paint engine pair: enough for the window to build its real NavigationFetcher. */
@@ -1017,13 +1089,28 @@ describe('BrowserWindowPage — search wiring', () => {
       const ready = (type: RouteType, url: string) => {
         for (const h of handlers.pageLoadReady ?? []) h({ kind: 'pageLoadReady', elapsedMs: 1, session: { entry: { url }, routeResult: { type, pageId: 'p', title: 't' } } });
       };
-      return { ready };
+      const fetched = (url: string, headers: Record<string, string>) => {
+        for (const h of handlers.pageLoadFetched ?? []) h({ kind: 'pageLoadFetched', session: { entry: { url } }, raw: { url, statusCode: 403, contentType: 'text/html', body: '', headers: new Map(Object.entries(headers)), loadedAt: 0 } });
+      };
+      return { ready, fetched };
     };
+
+    it('marks a tab whose page is a Cloudflare bot check, for compatibility mode (Stack Overflow was blank)', async () => {
+      const { fetched } = withEngine();
+      const tabState = () => page.getChromeState().tabs.find((t) => t.active)!;
+      expect(tabState().needsCompat).toBe(false);
+      fetched('https://stackoverflow.com/questions', { 'Cf-Mitigated': 'challenge', Server: 'cloudflare' });
+      expect(tabState().needsCompat).toBe(true);
+      fetched('https://example.com/', { 'content-type': 'text/html' }); // the next page is ordinary
+      expect(tabState().needsCompat).toBe(false);
+    });
 
     it('keeps the start screen when a tab commits its initial about:blank', async () => {
       await settle();
       expect(area().children.length).toBeGreaterThan(0);
-      expect(area().textContent).toContain('Search the web or enter a URL');
+      // The real home page (a working search box), not a picture of one.
+      const box = area().querySelector('.new-tab-page input') as HTMLInputElement | null;
+      expect(box?.placeholder).toBe('Search Nova or type a web address');
     });
 
     it('an explicit navigation to about:blank clears the page', async () => {
@@ -1566,7 +1653,27 @@ describe('BrowserWindowPage — search wiring', () => {
       expect(area().querySelector('article a')?.textContent).toBe('Quasar notes');
     });
 
-    it('is off by default', async () => {
+    it('is on by default on desktop', async () => {
+      page.onPageDocumentReady('https://astro.example.com/quasars', doc());
+      await settle(10);
+      await page.navigate('nova://search?q=quasar');
+      expect(area().querySelector('article a')?.textContent).toBe('Quasar notes');
+    });
+
+    it('is on by default inside the Android shell too (NovaStateBridge present): Nova Search is its engine since 2.17', async () => {
+      (globalThis as { NovaStateBridge?: unknown }).NovaStateBridge = {};
+      try {
+        page.onPageDocumentReady('https://astro.example.com/quasars', doc());
+        await settle(10);
+        await page.navigate('nova://search?q=quasar');
+        expect(area().querySelector('article')).not.toBeNull();
+      } finally {
+        delete (globalThis as { NovaStateBridge?: unknown }).NovaStateBridge;
+      }
+    });
+
+    it('does not index when the user turned it off', async () => {
+      flags.archiveEnabled = false;
       page.onPageDocumentReady('https://astro.example.com/quasars', doc());
       await settle(10);
       await page.navigate('nova://search?q=quasar');

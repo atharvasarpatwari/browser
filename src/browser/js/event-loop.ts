@@ -1,5 +1,5 @@
 import type { JSFunction, JSValue, JSFunctionCaller } from './values';
-import { createNativeFunction, Environment, createObject, createArray, toNumber, toString, callJSFunction, setGlobalCaller } from './values';
+import { createNativeFunction, Environment, createObject, createArray, toNumber, toString, callJSFunction, setGlobalCaller, getGlobalCaller } from './values';
 import type { CspScriptEnforcer } from '../security/csp-script-enforcer';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -14,6 +14,15 @@ export interface Task {
   scheduledAt: number;
   recurring: boolean;
   interval?: number;
+}
+
+/**
+ * A page error thrown from a timer, microtask or animation frame. These were swallowed without a
+ * trace, so a page that stopped working there gave no sign of why. Browsers log them too.
+ */
+export function reportUncaught(where: string, err: unknown): void {
+  const message = err instanceof Error ? err.message : toString((err as { value?: JSValue })?.value ?? (err as JSValue));
+  console.warn(`[ScriptEngine] Uncaught error in a ${where}: ${message}`);
 }
 
 export class EventLoop {
@@ -39,6 +48,9 @@ export class EventLoop {
     this._interpreter = interpreter;
   }
 
+  /** Called when a timer or microtask is queued, so the host knows there is work to pump. */
+  onWake: (() => void) | null = null;
+
   schedule(fn: () => void, delay: number, recurring: boolean = false): number {
     const id = this.nextTaskId++;
 
@@ -59,6 +71,9 @@ export class EventLoop {
     };
     this.tasks.push(task);
     this.timers.set(id, task);
+    // After the task is queued: the host asks timeUntilNext() and, woken before the push, found
+    // nothing to do, so a page whose only async work was setTimeout/setInterval never ran it.
+    this.onWake?.();
     return id;
   }
 
@@ -84,6 +99,7 @@ export class EventLoop {
 
   enqueueMicrotask(fn: () => void): void {
     this.microtaskQueue.push(fn);
+    this.onWake?.();
   }
 
   /** Enqueue a priority microtask (process.nextTick) — runs before regular microtasks */
@@ -91,10 +107,31 @@ export class EventLoop {
     this.nextTickQueue.push(fn);
   }
 
+  /**
+   * Runs host code that calls into page scripts from outside a script run (a tap's click
+   * listeners). Interpreter.run() clears the global caller when it finishes, so without this
+   * every listener call failed ("No JS interpreter registered") and was swallowed.
+   */
+  runWithInterpreter<T>(fn: () => T): T {
+    const caller = this._interpreter;
+    const prev = getGlobalCaller();
+    if (caller) setGlobalCaller(caller);
+    try {
+      const result = fn();
+      this.drainMicrotasks();
+      return result;
+    } finally {
+      if (caller) setGlobalCaller(prev);
+    }
+  }
+
   /** Drain all microtask queues. Returns total number of microtasks executed. */
   drainMicrotasks(): number {
     let count = 0;
     const hadCaller = this._interpreter;
+    // Restore whatever caller was active before (it was cleared, which broke a timer task run
+    // right after a drain: its JS callback found no interpreter and failed silently).
+    const prevCaller = getGlobalCaller();
     if (hadCaller) setGlobalCaller(hadCaller);
     try {
       // Priority microtasks (nextTick) first
@@ -102,8 +139,8 @@ export class EventLoop {
         const fn = this.nextTickQueue.shift()!;
         try {
           fn();
-        } catch {
-          // swallow
+        } catch (err) {
+          reportUncaught('microtask', err);
         }
         count++;
       }
@@ -112,13 +149,13 @@ export class EventLoop {
         const fn = this.microtaskQueue.shift()!;
         try {
           fn();
-        } catch {
-          // swallow
+        } catch (err) {
+          reportUncaught('microtask', err);
         }
         count++;
       }
     } finally {
-      if (hadCaller) setGlobalCaller(null);
+      if (hadCaller) setGlobalCaller(prevCaller);
     }
     return count;
   }
@@ -139,15 +176,22 @@ export class EventLoop {
     this.drainMicrotasks();
 
     // Step 2: Execute one due macrotask
-    const idx = this.tasks.findIndex(t => now - t.scheduledAt >= t.delay);
+    // The earliest due timer first (ties in scheduling order). It took the first due one in
+    // insertion order, so once both were due `setTimeout(a, 10); setTimeout(b, 0)` ran a before b.
+    let idx = -1;
+    for (let i = 0; i < this.tasks.length; i++) {
+      const t = this.tasks[i]!;
+      if (now - t.scheduledAt < t.delay) continue;
+      if (idx < 0 || t.scheduledAt + t.delay < this.tasks[idx]!.scheduledAt + this.tasks[idx]!.delay) idx = i;
+    }
     if (idx >= 0) {
       const task = this.tasks.splice(idx, 1)[0]!;
       this.timers.delete(task.id);
       try {
         this._enterTimerNesting();
         task.fn();
-      } catch {
-        // swallow timer callback errors
+      } catch (err) {
+        reportUncaught('timer', err);
       } finally {
         this._exitTimerNesting();
       }
@@ -165,8 +209,8 @@ export class EventLoop {
       for (const { cb } of cbs) {
         try {
           cb();
-        } catch {
-          // swallow
+        } catch (err) {
+          reportUncaught('animation frame', err);
         }
       }
       this.drainMicrotasks();
