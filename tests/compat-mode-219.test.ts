@@ -157,12 +157,17 @@ describe('CompatController', () => {
   });
 
   it('steps aside while a menu of the window is open', async () => {
-    await compat.onNavigationStarted('https://www.youtube.com/');
+    // happy-dom (20.10) holds a MutationObserver's per-node listener only through a WeakRef: a GC between the menu
+    // opening and closing dropped the removal, so `show` was never called. A strong ref while the observer is made
+    // keeps it alive (Chromium's observer has no such gap). Run with NODE_OPTIONS=--expose-gc to force that GC.
+    vi.stubGlobal('WeakRef', class<T> { constructor(private readonly v: T) {} deref(): T { return this.v; } });
+    try { await compat.onNavigationStarted('https://www.youtube.com/'); } finally { vi.unstubAllGlobals(); }
     const menu = document.createElement('div');
     menu.className = 'nova-context-menu';
     menu.getClientRects = () => [{}] as unknown as DOMRectList;
     document.body.appendChild(menu);
     await vi.waitFor(() => expect(bridge.hide).toHaveBeenCalledTimes(1));
+    (globalThis as { gc?: () => void }).gc?.();
     menu.remove();
     await vi.waitFor(() => expect(bridge.show).toHaveBeenCalledTimes(1));
   });
