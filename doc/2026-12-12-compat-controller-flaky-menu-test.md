@@ -57,6 +57,9 @@ NODE_OPTIONS=--expose-gc npx vitest run tests/compat-mode-219.test.ts   ->  Test
 
 # fixed test, 20 consecutive runs
 for i in $(seq 1 20); do npx vitest run tests/compat-mode-219.test.ts; done   ->  pass=20 fail=0 (12 passed each)
+
+# full suite, regression check
+npx vitest run   ->  Test Files 382 passed (382) | Tests 11610 passed (11610) | 394.5 s
 ```
 
 ## Verification
