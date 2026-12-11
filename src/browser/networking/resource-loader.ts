@@ -155,11 +155,20 @@ class ResourceLoader implements IResourceLoader {
     const externalSignal = options?.signal;
     const timeoutController = new AbortController();
     const onExternalAbort = () => timeoutController.abort();
+    // Counted in ticks worth at most `step` each, so time this thread spends blocked (a long layout or script,
+    // when no response can be handled) doesn't use up the budget. One plain timer dropped BBC's scripts on the
+    // Android emulator: Android's fetch shim sent them 10 s late (the thread was busy), they came back in 3 s,
+    // and the timer had already run out.
     let timedOut = false;
-    const timeoutTimer = setTimeout(() => {
+    const step = Math.min(1000, timeoutMs / 5);
+    let left = timeoutMs;
+    const tick = (): void => {
+      left -= step;
+      if (left > 0) { timeoutTimer = setTimeout(tick, Math.min(step, left)); return; }
       timedOut = true;
       timeoutController.abort();
-    }, timeoutMs);
+    };
+    let timeoutTimer = setTimeout(tick, step);
     if (externalSignal?.aborted) onExternalAbort();
     else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
