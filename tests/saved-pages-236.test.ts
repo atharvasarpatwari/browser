@@ -145,3 +145,24 @@ describe('novaNative.savePage and NovaSavedPages', () => {
     expect(t.source('missing')).toBeNull();
   });
 });
+
+describe('BrowserWindowPage.savablePageExternal', () => {
+  it("uses the navigation bridge's address (the page's own currentUrl field is never set)", async () => {
+    const { BrowserWindowPage } = await import('../src/ui/pages/browser-window');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const page = new BrowserWindowPage({ hideChromeUI: true });
+    await page.mount(host);
+    const doc = docOf('<html><body><p>x</p></body></html>');
+    page.setPageDocumentProvider(() => doc);
+    const internals = page as unknown as { navigationBridge: { currentUrl: string } | null };
+    const realBridge = internals.navigationBridge;
+    internals.navigationBridge = { currentUrl: 'https://en.wikipedia.org/wiki/Lighthouse' };
+    expect(page.savablePageExternal()).toEqual({ url: 'https://en.wikipedia.org/wiki/Lighthouse', doc });
+    internals.navigationBridge = { currentUrl: 'nova://newtab' };
+    expect(page.savablePageExternal()).toBeNull();
+    internals.navigationBridge = realBridge;
+    page.unmount?.();
+    host.remove();
+  });
+});

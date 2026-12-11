@@ -2299,7 +2299,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
   }
 
   savablePageExternal(): { url: string; doc: DomDocument } | null {
-    const url = this.currentUrl;
+    // The navigation bridge has the page's address; this.currentUrl is never set.
+    const url = this.navigationBridge?.currentUrl ?? '';
     if (!/^https?:/i.test(url)) return null;
     const doc = this.pageDocumentProvider?.() ?? null;
     return doc ? { url, doc } : null;
