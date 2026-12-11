@@ -148,7 +148,10 @@ export async function cdpFetchTargets(port) {
  */
 export async function cdpEvaluate(port, expression, { awaitPromise = false, timeoutMs = 5000 } = {}) {
   const targets = await cdpFetchTargets(port);
-  const target = targets.find((t) => t.type === 'page') ?? targets[0];
+  // A compatibility-mode site (CompatSites.kt) opens a second WebView page that can be listed
+  // first; the engine page is the one served from the app's assets.
+  const pages = targets.filter((t) => t.type === 'page');
+  const target = pages.find((t) => t.url.startsWith('https://appassets.androidplatform.net/')) ?? pages[0] ?? targets[0];
   if (!target?.webSocketDebuggerUrl) throw new Error('No CDP page target on the forwarded port');
   const ws = await wsConnect(target.webSocketDebuggerUrl);
   try {

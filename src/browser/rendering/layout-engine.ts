@@ -1280,7 +1280,7 @@ class LayoutEngine implements ILayoutEngine {
         const text = textNode.text ?? (child.node as unknown as { text: string }).text ?? '';
         if (text) {
           this.applyTextSpacing(ifc, parent, parentFontSize);
-          ifc.addTextRun(transformText(text, parent), parentFontSize, parentLineHeight, 'sans-serif', undefined, preservesWhitespace(parent), null, noWrap(parent));
+          ifc.addTextRun(transformText(text, parent), parentFontSize, parentLineHeight, parent.computedStyle?.get('font-family') ?? 'sans-serif', parent.computedStyle?.get('font-weight'), preservesWhitespace(parent), null, noWrap(parent));
         }
         continue;
       }
@@ -2162,7 +2162,7 @@ class LayoutEngine implements ILayoutEngine {
         if (text) {
           const lineHeight = this.resolveLineHeight(parent.computedStyle ?? new Map(), parentFontSize);
           this.applyTextSpacing(ifc, parent, parentFontSize);
-          ifc.addTextRun(transformText(text, parent), parentFontSize, lineHeight, 'sans-serif', undefined, preservesWhitespace(parent), null, noWrap(parent));
+          ifc.addTextRun(transformText(text, parent), parentFontSize, lineHeight, parent.computedStyle?.get('font-family') ?? 'sans-serif', parent.computedStyle?.get('font-weight'), preservesWhitespace(parent), null, noWrap(parent));
         }
         continue;
       }
@@ -2364,7 +2364,7 @@ class LayoutEngine implements ILayoutEngine {
       if (child.nodeType === 'text') {
         const text = (child as DomNode & { text: string }).text ?? '';
         this.applyTextSpacing(ifc, el, parentFontSize);
-        if (text) ifc.addTextRun(transformText(text, el), fontSize, lineHeight, 'sans-serif', style.get('font-weight'), preservesWhitespace(el), el, noWrap(el));
+        if (text) ifc.addTextRun(transformText(text, el), fontSize, lineHeight, style.get('font-family') ?? 'sans-serif', style.get('font-weight'), preservesWhitespace(el), el, noWrap(el));
         continue;
       }
       if (child.nodeType !== 'element') continue;
