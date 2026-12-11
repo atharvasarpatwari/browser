@@ -240,6 +240,12 @@ interface IBrowserWindowPage extends IDisposable {
   clearHistoryExternal(): Promise<void>;
   /** Records a visit made outside the engine (Android compatibility mode). */
   addHistoryEntryExternal(url: string, title: string): Promise<void>;
+
+  // ── Saved pages (offline copies kept by the native host) ────────────────────
+  /** The web page on screen, to save: its address and DOM, or null on a nova:// page or before one loaded. */
+  savablePageExternal(): { url: string; doc: DomDocument } | null;
+  /** Where `nova://saved?id=…` gets a saved page's HTML (the Android app's files). */
+  setSavedPageSource(source: (id: string) => { url: string; title: string; html: string } | null): void;
 }
 
 class BrowserWindowPage implements IBrowserWindowPage {
@@ -284,6 +290,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
   private localController: INavigationController | null = null;
   private search: SearchIntegration | null = null;
   private pageDocumentProvider: (() => DomDocument | null) | null = null;
+  private savedPageSource: ((id: string) => { url: string; title: string; html: string } | null) | null = null;
   private readonly onBridgeUrlNavigated = () => { this.syncAll(); };
 
   /**
@@ -1023,6 +1030,10 @@ class BrowserWindowPage implements IBrowserWindowPage {
         this.renderPrivacyPanel();
         break;
 
+      case 'nova://saved':
+        this.renderSavedPage(url);
+        break;
+
       default:
         this.contentRenderer?.renderHtml(
           `<html><body style="font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8f9fa;">
@@ -1052,6 +1063,22 @@ class BrowserWindowPage implements IBrowserWindowPage {
     if (this.settingsService) {
       this.settingsService.init(this.activeSettingsPage);
     }
+  }
+
+  /** A page saved for offline reading, drawn with scripts off; its links open in this tab. */
+  private renderSavedPage(url: string): void {
+    let id = '';
+    try { id = new URL(url).searchParams.get('id') ?? ''; } catch { /* malformed: not found below */ }
+    const saved = id ? this.savedPageSource?.(id) ?? null : null;
+    if (!saved) {
+      this.contentRenderer?.renderError('Saved page not found', 'It may have been deleted.', url);
+      return;
+    }
+    this.contentRenderer?.renderHtml(saved.html, {
+      title: saved.title,
+      noScripts: true,
+      onLinkClick: (target) => { void this.navigate(target); },
+    });
   }
 
   private renderPrivacyPanel(): void {
@@ -2269,6 +2296,17 @@ class BrowserWindowPage implements IBrowserWindowPage {
     engine.on?.('pageLoadReady', this.enginePageHandler);
     engine.on?.('pageRepainted', this.enginePageHandler);
     this.syncNavigationPipeline();
+  }
+
+  savablePageExternal(): { url: string; doc: DomDocument } | null {
+    const url = this.currentUrl;
+    if (!/^https?:/i.test(url)) return null;
+    const doc = this.pageDocumentProvider?.() ?? null;
+    return doc ? { url, doc } : null;
+  }
+
+  setSavedPageSource(source: (id: string) => { url: string; title: string; html: string } | null): void {
+    this.savedPageSource = source;
   }
 
   setPageDocumentProvider(provider: () => DomDocument | null): void {

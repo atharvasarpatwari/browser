@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,8 +17,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nova.browser.model.Bookmark
 import com.nova.browser.model.HistoryEntry
+import com.nova.browser.SavedPage
+import java.text.DateFormat
+import java.util.Date
 
-enum class LibraryTab { BOOKMARKS, HISTORY }
+enum class LibraryTab { BOOKMARKS, HISTORY, SAVED }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -28,6 +32,9 @@ fun LibrarySheet(
     onRemoveBookmark: (String) -> Unit,
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
+    savedPages: List<SavedPage>,
+    onOpenSaved: (String) -> Unit,
+    onRemoveSaved: (String) -> Unit,
     onDismiss: () -> Unit,
     initialTab: LibraryTab = LibraryTab.BOOKMARKS
 ) {
@@ -47,12 +54,19 @@ fun LibrarySheet(
                 text = { Text("History") },
                 icon = { Icon(Icons.Filled.History, contentDescription = null) }
             )
+            Tab(
+                selected = tab == LibraryTab.SAVED,
+                onClick = { tab = LibraryTab.SAVED },
+                text = { Text("Saved") },
+                icon = { Icon(Icons.Filled.OfflinePin, contentDescription = null) }
+            )
         }
 
         Box(modifier = Modifier.heightIn(min = 200.dp, max = 480.dp)) {
             when (tab) {
                 LibraryTab.BOOKMARKS -> BookmarksList(bookmarks, onOpen, onRemoveBookmark)
                 LibraryTab.HISTORY -> HistoryList(history, onOpen, onRemoveHistory, onClearHistory)
+                LibraryTab.SAVED -> SavedList(savedPages, onOpenSaved, onRemoveSaved)
             }
         }
 
@@ -119,6 +133,32 @@ private fun HistoryList(
                     modifier = Modifier.clickable { onOpen(entry.url) }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SavedList(pages: List<SavedPage>, onOpen: (String) -> Unit, onRemove: (String) -> Unit) {
+    if (pages.isEmpty()) {
+        EmptyState(text = "No saved pages. Choose \"Save page\" in the menu to keep a page for reading offline.")
+        return
+    }
+    val dates = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+    LazyColumn {
+        items(pages, key = { it.id }) { page ->
+            val host = runCatching { java.net.URI(page.url).host }.getOrNull() ?: page.url
+            ListItem(
+                headlineContent = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = {
+                    Text("$host · ${dates.format(Date(page.savedAt))} · ${(page.bytes + 1023) / 1024} KB", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                trailingContent = {
+                    IconButton(onClick = { onRemove(page.id) }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete saved page")
+                    }
+                },
+                modifier = Modifier.clickable { onOpen(page.id) }
+            )
         }
     }
 }

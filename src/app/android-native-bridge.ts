@@ -17,6 +17,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { IBrowserWindowPage } from '../ui/pages/browser-window';
+import { snapshotPage, type SnapshotLoader } from '../browser/offline/saved-pages';
 
 interface NovaStateBridgeHost {
   onStateChanged(json: string): void;
@@ -26,9 +27,19 @@ interface NovaStateBridgeHost {
   onContextMenuRequested(json: string): void;
 }
 
+/** The Android app's saved-pages store (NovaSavedPagesBridge.kt): it keeps each page as a file. */
+interface NovaSavedPagesHost {
+  /** `{url, title, html}` of a page to keep. */
+  onPageSaved(json: string): void;
+  onPageSaveFailed(reason: string): void;
+  /** `{url, title, html}` of a saved page, or "" when there is none. */
+  read(id: string): string;
+}
+
 declare global {
   interface Window {
     NovaStateBridge?: NovaStateBridgeHost;
+    NovaSavedPages?: NovaSavedPagesHost;
     novaNative?: {
       navigate: (url: string) => void;
       back: () => void;
@@ -58,6 +69,8 @@ declare global {
       findNext: () => string;
       findPrevious: () => string;
       clearFind: () => void;
+      /** Save the page on screen for offline reading; the result goes to NovaSavedPages.onPageSaved/onPageSaveFailed. */
+      savePage: () => void;
     };
   }
 }
@@ -72,8 +85,15 @@ export function isNativeHostPresent(): boolean {
  * snapshots to the native host. No-ops (and logs once) if no native host is
  * present, so it's always safe to call from mountBrowserUI().
  */
-export function installAndroidNativeBridge(page: IBrowserWindowPage): void {
+export function installAndroidNativeBridge(page: IBrowserWindowPage, loader?: SnapshotLoader): void {
   if (!isNativeHostPresent()) return;
+
+  page.setSavedPageSource((id) => {
+    try {
+      const raw = window.NovaSavedPages?.read(id) ?? '';
+      return raw ? JSON.parse(raw) as { url: string; title: string; html: string } : null;
+    } catch { return null; }
+  });
 
   window.novaNative = {
     navigate: (url: string) => { void page.navigate(url); },
@@ -114,6 +134,16 @@ export function installAndroidNativeBridge(page: IBrowserWindowPage): void {
     findNext: () => JSON.stringify(page.findStepExternal(true) ?? { total: 0, index: -1 }),
     findPrevious: () => JSON.stringify(page.findStepExternal(false) ?? { total: 0, index: -1 }),
     clearFind: () => { page.clearFindExternal(); },
+    savePage: () => {
+      const host = window.NovaSavedPages;
+      if (!host) return;
+      const target = page.isIncognito() ? null : page.savablePageExternal();
+      if (!target || !loader) { host.onPageSaveFailed('This page can\'t be saved'); return; }
+      snapshotPage(target.doc, target.url, loader).then(
+        (snapshot) => host.onPageSaved(JSON.stringify(snapshot)),
+        (err) => host.onPageSaveFailed(err instanceof Error ? err.message : String(err)),
+      );
+    },
   };
 
   wireContextMenuDetection(page);

@@ -75,6 +75,7 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
     fun openShortcut(s: NewTabShortcut) = when (s) {
         NewTabShortcut.BOOKMARKS -> libraryTab = LibraryTab.BOOKMARKS
         NewTabShortcut.HISTORY -> libraryTab = LibraryTab.HISTORY
+        NewTabShortcut.SAVED -> libraryTab = LibraryTab.SAVED
         NewTabShortcut.DOWNLOADS -> openDownloads()
         NewTabShortcut.SETTINGS -> overlay = Overlay.SETTINGS
     }
@@ -127,10 +128,15 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
                         HorizontalDivider()
                         MenuEntry("Bookmarks", Icons.Filled.Star) { close(); libraryTab = LibraryTab.BOOKMARKS }
                         MenuEntry("History", Icons.Filled.History) { close(); libraryTab = LibraryTab.HISTORY }
+                        MenuEntry("Saved pages", Icons.Filled.OfflinePin) { close(); libraryTab = LibraryTab.SAVED }
                         MenuEntry("Downloads", Icons.Filled.Download) { close(); openDownloads() }
                         if (!onNewTabPage && pageUrl != null) {
                             HorizontalDivider()
                             MenuEntry("Find in page", Icons.Filled.Search) { close(); viewModel.openFind() }
+                            // Offline copy of the engine page (not compatibility mode, nova:// pages or incognito).
+                            if (!compatActive && pageUrl.startsWith("http")) {
+                                MenuEntry("Save page", Icons.Filled.SaveAlt, enabled = !viewModel.incognito.value) { close(); viewModel.savePage() }
+                            }
                             MenuEntry("Share page", Icons.Filled.Share) { close(); viewModel.shareUrl(pageTitle, pageUrl) }
                             MenuEntry("Copy link", Icons.Filled.ContentCopy) { close(); viewModel.copyToClipboard("URL", pageUrl) }
                             // Nova's inspector: the page's element tree and console log (the engine's nova://devtools snapshot).
@@ -250,6 +256,12 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
             onRemoveBookmark = viewModel::removeBookmark,
             onRemoveHistory = viewModel::removeHistoryEntry,
             onClearHistory = viewModel::clearHistory,
+            savedPages = viewModel.savedPages,
+            onOpenSaved = { id ->
+                viewModel.openSavedPage(id)
+                libraryTab = null
+            },
+            onRemoveSaved = viewModel::removeSavedPage,
             onDismiss = { libraryTab = null },
             initialTab = initial,
         )

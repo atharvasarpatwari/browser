@@ -23,6 +23,7 @@ import androidx.webkit.WebViewFeature
 import com.nova.browser.BrowserViewModel
 import com.nova.browser.NovaCookiesBridge
 import com.nova.browser.NovaFetchBridge
+import com.nova.browser.NovaSavedPagesBridge
 import com.nova.browser.NovaStateBridge
 
 private const val TAG = "NovaEngine"
@@ -236,6 +237,8 @@ fun EngineWebView(
                     ),
                     "NovaStateBridge"
                 )
+                // NovaSavedPages: "Save page" results, and nova://saved?id=… reading a saved copy back.
+                addJavascriptInterface(NovaSavedPagesBridge(viewModel.savedPagesStore, viewModel::onPageSaved), "NovaSavedPages")
 
                 // DownloadListener: safety net for WebView-level attachment
                 // navigations that never pass through NovaFetchBridge. In this

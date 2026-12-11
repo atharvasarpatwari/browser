@@ -658,6 +658,8 @@ describe('android-native-bridge', () => {
       addHistoryEntryExternal: async (_url: string, _title: string) => {},
       setIncognitoExternal: (_enabled: boolean) => {},
       isIncognito: () => false,
+      setSavedPageSource: () => {},
+      savablePageExternal: () => null,
       resolveContextTarget: (_x: number, _y: number) => null,
       // Identity: these tests pass page coordinates already (the real page maps canvas offset + scroll).
       clientToPage: (x: number, y: number) => ({ x, y }),

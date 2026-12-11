@@ -865,7 +865,7 @@ class ApplicationBootstrap {
     // If a native Android shell registered its bridge before this script ran,
     // wire window.novaNative and start pushing tab/nav state to it. No-op on
     // desktop/Electron/plain web, where NovaStateBridge is never present.
-    installAndroidNativeBridge(page);
+    installAndroidNativeBridge(page, this.container.resolve<IResourceLoader>(Tokens.ResourceLoader));
 
     // Pages follow the phone's light/dark setting (the host WebView reports it). Applies to pages
     // loaded from then on (RC-17).

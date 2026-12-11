@@ -3,6 +3,9 @@ import type { IDisposable } from '../../../app/dependency-container';
 interface ContentRenderOptions {
   readonly baseUrl?: string;
   readonly title?: string;
+  /** Draw with scripts and event handlers off (a saved page); link taps go to `onLinkClick` instead. */
+  readonly noScripts?: boolean;
+  readonly onLinkClick?: (url: string) => void;
 }
 
 interface IContentRenderer extends IDisposable {
@@ -47,7 +50,8 @@ class ContentRenderer implements IContentRenderer {
 
     const iframe = document.createElement('iframe');
     iframe.style.cssText = 'width:100%;height:100%;border:none;';
-    iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-popups');
+    // Without allow-scripts the written page can't run anything; allow-same-origin lets us read its links.
+    iframe.setAttribute('sandbox', options?.noScripts ? 'allow-same-origin' : 'allow-same-origin allow-scripts allow-forms allow-popups');
     this.container.appendChild(iframe);
 
     const doc = iframe.contentDocument;
@@ -62,6 +66,16 @@ class ContentRenderer implements IContentRenderer {
     }
 
     this.wireLinkHoverTracking(doc);
+    const onLinkClick = options?.onLinkClick;
+    if (onLinkClick) {
+      doc.addEventListener('click', (e) => {
+        const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+        const href = a?.getAttribute('href') ?? '';
+        if (!a || href.startsWith('#')) return; // in-page anchors scroll as usual
+        e.preventDefault();
+        onLinkClick(a.href);
+      });
+    }
   }
 
   renderFromImageData(imageData: ImageData, freshCanvas = false): void {

@@ -695,6 +695,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         callEngine("window.novaNative && window.novaNative.removeBookmark(${jsString(id)});")
     }
 
+    // ── Saved pages (offline copies; the engine builds them, SavedPagesStore keeps the files) ──
+
+    internal val savedPagesStore = SavedPagesStore(File(application.filesDir, "saved"))
+    val savedPages = mutableStateListOf<SavedPage>().apply { addAll(savedPagesStore.list()) }
+
+    /** Saves the engine page on screen (the engine answers through NovaSavedPagesBridge). */
+    fun savePage() {
+        callEngine("window.novaNative && window.novaNative.savePage();")
+    }
+
+    /** NovaSavedPagesBridge result, on the main thread. */
+    fun onPageSaved(page: SavedPage?, error: String?) {
+        if (page != null) { savedPages.clear(); savedPages.addAll(savedPagesStore.list()) }
+        android.widget.Toast.makeText(getApplication(), if (page != null) "Page saved" else error ?: "Couldn't save the page", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    fun openSavedPage(id: String) = navigate("nova://saved?id=$id")
+
+    fun removeSavedPage(id: String) {
+        savedPagesStore.remove(id)
+        savedPages.removeAll { it.id == id }
+    }
+
     fun removeHistoryEntry(id: String) {
         callEngine("window.novaNative && window.novaNative.removeHistoryEntry(${jsString(id)});")
     }
@@ -728,7 +751,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Settings → Clear browsing data. */
-    fun clearBrowsingData(history: Boolean, cookies: Boolean, downloads: Boolean) {
+    fun clearBrowsingData(history: Boolean, cookies: Boolean, downloads: Boolean, savedPages: Boolean = false) {
+        if (savedPages) { savedPagesStore.clear(); this.savedPages.clear() }
         if (history) { clearHistory(); compatView?.clearHistory() }
         if (cookies) {
             this.cookies.clearAll()
