@@ -1061,7 +1061,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
     const run = (source: string, what: string, el: DomElement): void => {
       setCurrentScript(el);
       let result: ReturnType<typeof runJS>;
+      const t0 = Date.now();
       try { result = ctx.loop.runWithInterpreter(() => runJS(source, { document: ctx.doc, domTree, eventLoop: ctx.loop, globalEnv: ctx.env, htmlParser })); } finally { setCurrentScript(null); }
+      const took = Date.now() - t0;
+      if (took > 500) console.warn(`[ScriptEngine] Slow ${what}: ${took} ms, ${source.length} chars`);
       if (result.error) console.error(`[ScriptEngine] Error executing ${what}: ${result.error.message}${errorAt(result.error)}`);
     };
     for (const el of domTree.getElementsByTagName('script')) {

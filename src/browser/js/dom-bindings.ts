@@ -508,6 +508,23 @@ export function createDocumentBinding(
       return head ? wrapElement(head as DomElement, domTree) : null;
     }),
   });
+  // document.styleSheets: Google's _F_installCss counts it before and after adding a <style> (reading 'length' of undefined).
+  // ponytail: ownerNode/href/media only; cssRules is empty until a page needs CSSOM rules.
+  docObj.properties.set('styleSheets', {
+    value: undefined, enumerable: true, configurable: true, writable: false,
+    getter: createNativeFunction('get styleSheets', () => createArray(domTree.querySelectorAll('style, link').filter((e) => e.tagName === 'style' || /(^|\s)stylesheet(\s|$)/i.test(e.attributes.get('rel') ?? '')).map((e) => {
+      const sheet = createObject(null);
+      const set = (k: string, v: JSValue) => sheet.properties.set(k, { value: v, writable: false, enumerable: true, configurable: true });
+      set('ownerNode', wrapElement(e, domTree));
+      set('href', e.tagName === 'link' ? e.attributes.get('href') ?? null : null);
+      set('media', e.attributes.get('media') ?? '');
+      set('type', 'text/css');
+      set('disabled', false);
+      set('cssRules', createArray([]));
+      set('rules', createArray([]));
+      return sheet as JSValue;
+    }))),
+  });
   live('forms', 'form');
   live('images', 'img');
   live('links', 'a[href], area[href]');

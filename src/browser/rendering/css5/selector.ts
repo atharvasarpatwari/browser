@@ -503,17 +503,44 @@ const selectorListCache = new Map<string, CssSelector[] | null>();
 function parseSelectorListCached(text: string): CssSelector[] | null {
   if (!selectorListCache.has(text)) {
     const parser = new CssParser();
-    const list = text.split(',').map((s) => parser.parseSelector(s.trim())).filter((s): s is CssSelector => !!s);
+    const list = splitSelectorList(text).map((s) => parser.parseSelector(s)).filter((s): s is CssSelector => !!s);
     selectorListCache.set(text, list.length > 0 ? list : null);
   }
   return selectorListCache.get(text)!;
 }
 
+/** Splits `a, b:is(c, d), [x="1,2"]` on its top-level commas. */
+function splitSelectorList(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0, quote = '', cur = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) { if (ch === '\\') { cur += ch + (text[++i] ?? ''); continue; } if (ch === quote) quote = ''; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+/**
+ * A selector list (`h1, p`): every member, as querySelectorAll/matches/closest need. Only the first was parsed (the
+ * parser stops at the comma), so `querySelectorAll('h1, p')` found only the h1s and `matches('span, em')` was false for em.
+ * An invalid member makes the whole list invalid, as in the DOM (a SyntaxError there; no match here).
+ */
 function parseSelectorString(str: string): CssSelector[] | null {
   try {
     const parser = new CssParser();
-    const selector = parser.parseSelector(str);
-    return selector ? [selector] : null;
+    const list: CssSelector[] = [];
+    for (const part of splitSelectorList(str)) {
+      const selector = part ? parser.parseSelector(part) : null;
+      if (!selector) return null;
+      list.push(selector);
+    }
+    return list.length ? list : null;
   } catch {
     return null;
   }

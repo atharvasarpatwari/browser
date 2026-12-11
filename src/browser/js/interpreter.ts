@@ -77,14 +77,25 @@ function stringReplace(str: string, pattern: JSValue, replacement: JSValue): str
 }
 
 /** String.prototype methods bound to one string value (shared by member reads and String.prototype). */
+// ponytail: one-entry memo: every String.prototype call built this ~45-closure table (0.7 s of Google's xjs); a loop
+// over one string now reuses it. A this-based table would also cover alternating strings.
+let lastStringMethods: { s: string; m: Record<string, NativeFunction> } | null = null;
 export function stringMethods(obj: string): Record<string, NativeFunction> {
+  if (lastStringMethods?.s === obj) return lastStringMethods.m;
+  const m = buildStringMethods(obj);
+  lastStringMethods = { s: obj, m };
+  return m;
+}
+/** The optional position of indexOf/includes/startsWith…: it was dropped, so Google's `while ((b = s.indexOf(c, b)) >= 0)` URL scan never advanced and timed out. */
+const pos = (v: JSValue): number | undefined => (v === undefined ? undefined : toNumber(v));
+function buildStringMethods(obj: string): Record<string, NativeFunction> {
   return {
     toUpperCase: (_t, _a) => (obj as string).toUpperCase(),
     toLowerCase: (_t, _a) => (obj as string).toLowerCase(),
     charAt: (_t, a) => (obj as string).charAt(toNumber(a[0])),
     charCodeAt: (_t, a) => (obj as string).charCodeAt(toNumber(a[0])),
-    indexOf: (_t, a) => (obj as string).indexOf(toString(a[0])),
-    lastIndexOf: (_t, a) => (obj as string).lastIndexOf(toString(a[0])),
+    indexOf: (_t, a) => (obj as string).indexOf(toString(a[0]), pos(a[1])),
+    lastIndexOf: (_t, a) => (obj as string).lastIndexOf(toString(a[0]), pos(a[1])),
     slice: (_t, a) => (obj as string).slice(toNumber(a[0]), a[1] !== undefined ? toNumber(a[1]) : undefined),
     substring: (_t, a) => (obj as string).substring(toNumber(a[0]), a[1] !== undefined ? toNumber(a[1]) : undefined),
     substr: (_t, a) => (obj as string).substr(toNumber(a[0]), a[1] !== undefined ? toNumber(a[1]) : undefined),
@@ -98,9 +109,9 @@ export function stringMethods(obj: string): Record<string, NativeFunction> {
     trim: (_t, _a) => (obj as string).trim(),
     trimStart: (_t, _a) => (obj as string).trimStart(),
     trimEnd: (_t, _a) => (obj as string).trimEnd(),
-    includes: (_t, a) => (obj as string).includes(toString(a[0])),
-    startsWith: (_t, a) => (obj as string).startsWith(toString(a[0])),
-    endsWith: (_t, a) => (obj as string).endsWith(toString(a[0])),
+    includes: (_t, a) => (obj as string).includes(toString(a[0]), pos(a[1])),
+    startsWith: (_t, a) => (obj as string).startsWith(toString(a[0]), pos(a[1])),
+    endsWith: (_t, a) => (obj as string).endsWith(toString(a[0]), pos(a[1])),
     repeat: (_t, a) => (obj as string).repeat(toNumber(a[0])),
     concat: (_t, a) => (obj as string).concat(a.map(toString).join('')),
     padStart: (_t, a) => (obj as string).padStart(toNumber(a[0]), toString(a[1] ?? ' ')),
@@ -331,16 +342,27 @@ function calleeText(e: AST.Expression | AST.Node): string {
 }
 
 /** Function.prototype.call/apply/bind for a value read off a function (they were undefined). */
+/**
+ * call/apply/bind/toString of a built-in constructor or other callable object (`Function.call`, `Object.call`): only
+ * closures had them, so core-js 2's `ctx(Function.call, fn)` threw "undefined is not a function!" on CNN.
+ */
+function calleeMethod(o: JSObject, key: string): JSFunction | null {
+  return o.callable && (key === 'call' || key === 'apply' || key === 'bind' || key === 'toString') ? functionMethod(o as unknown as JSFunction, key) : null;
+}
+
 export function functionMethod(fn: JSFunction, key: string): JSFunction | null {
   const own = (fn as unknown as JSObject).properties?.get(key);
   if (own) return null; // an own property wins
-  if (key === 'call') return createNativeFunction('call', (_t, a) => callJSFunction(fn, a[0], a.slice(1)));
-  if (key === 'apply') return createNativeFunction('apply', (_t, a) => {
+  // `this` is the function when one is given: `Function.call` taken out and rebound (core-js 2's ctx(Function.call, f))
+  // must call f. A bare `var c = f.call; c(x)` has no `this` and keeps f.
+  const target = (t: JSValue): JSFunction => (t && typeof t === 'object' && ('closure' in t || (t as JSObject).callable) ? t as unknown as JSFunction : fn);
+  if (key === 'call') return createNativeFunction('call', (t, a) => callJSFunction(target(t), a[0], a.slice(1)));
+  if (key === 'apply') return createNativeFunction('apply', (t, a) => {
     const list = a[1] && typeof a[1] === 'object' ? a[1] as JSObject : null;
     const len = Number(list?.properties?.get('length')?.value ?? 0);
     const args: JSValue[] = [];
     for (let i = 0; i < len; i++) args.push(list!.properties.get(String(i))?.value);
-    return callJSFunction(fn, a[0], args);
+    return callJSFunction(target(t), a[0], args);
   });
   // ponytail: no source text is kept, so every function prints as native; jQuery only compares two of these.
   if (key === 'toString') return createNativeFunction('toString', (t) => {
@@ -2292,7 +2314,7 @@ export class Interpreter {
         proto = proto.prototype;
       }
     }
-    return objectPrototypeMember(key);
+    return calleeMethod(nativeObj, key) ?? objectPrototypeMember(key);
   }
 
   /**
@@ -2416,7 +2438,7 @@ export class Interpreter {
           proto = proto.prototype;
         }
       }
-      return objectPrototypeMember(key);
+      return calleeMethod(o, key) ?? objectPrototypeMember(key);
     }
     return undefined;
   }

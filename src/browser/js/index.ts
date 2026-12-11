@@ -2194,7 +2194,7 @@ export function createGlobalEnv(
   for (const name of ['call', 'apply', 'bind', 'toString']) {
     funcProtoObj.properties.set(name, {
       value: createNativeFunction(name, (t, a) => {
-        const m = t && typeof t === 'object' && ('closure' in t || (name === 'toString' && (t as JSObject).callable)) ? functionMethod(t as JSFunction, name) : null;
+        const m = t && typeof t === 'object' && ('closure' in t || (t as JSObject).callable) ? functionMethod(t as JSFunction, name) : null;
         if (!m) throw new TypeError(`Function.prototype.${name} called on a non-function`);
         return m.nativeFn!(undefined, a);
       }),

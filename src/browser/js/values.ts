@@ -1011,19 +1011,11 @@ export function snapshotSharedPrototypes(): () => void {
 }
 
 /** Array.prototype: every array links to it, so `Array.prototype.slice.call(x)`, `[] instanceof Array`
- *  and polyfills (`Array.prototype.foo = …`) work. Arrays also keep their own method copies. */
+ *  and polyfills (`Array.prototype.foo = …`) work. Arrays have no own method copies: ~40 new functions per array
+ *  were 1.6 s of Google's xjs (and made `[].hasOwnProperty('map')` true). */
 export const ARRAY_PROTOTYPE: JSObject = sharedPrototype(createObject(null));
 for (const [name, fn] of Object.entries(arrayNativeMethods)) {
   ARRAY_PROTOTYPE.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
-}
-
-function attachArrayMethods(arr: JSObject): void {
-  for (const [name, fn] of Object.entries(arrayNativeMethods)) {
-    arr.properties.set(name, {
-      value: createNativeFunction(name, fn),
-      writable: true, enumerable: false, configurable: true,
-    });
-  }
 }
 
 export function createArray(elements: JSValue[] = []): JSObject {
@@ -1033,7 +1025,6 @@ export function createArray(elements: JSValue[] = []): JSObject {
     arr.properties.set(String(i), { value: elements[i], writable: true, enumerable: true, configurable: true });
   }
   arr.properties.set('length', { value: elements.length, writable: true, enumerable: false, configurable: false });
-  attachArrayMethods(arr);
   return arr;
 }
 
@@ -1119,7 +1110,8 @@ export function setGlobalCaller(caller: JSFunctionCaller | null): void {
 
 export function callJSFunction(fn: JSFunction, thisArg: JSValue, args: JSValue[]): JSValue {
   // Fast path: native functions can be called directly
-  if (fn.isNative && fn.nativeFn) {
+  // A callable object (Object, Array, Function…) carries nativeFn without isNative; it went to the closure path and crashed.
+  if ((fn.isNative || (fn as unknown as JSObject).callable) && fn.nativeFn) {
     try {
       return fn.nativeFn(thisArg, args) as JSValue;
     } catch (err) {
@@ -1185,8 +1177,14 @@ const BUILTIN_TAGS: Record<string, string> = {
 };
 {
   const data = (value: JSValue) => ({ value, writable: true, enumerable: false, configurable: true });
-  const own = (o: JSValue, key: JSValue): PropertyDescriptor | undefined =>
-    o && typeof o === 'object' ? (o as JSObject).properties?.get(toPropertyKey(key)) : undefined;
+  // A function's lazy `prototype` is its own too: dynamicproto-js (Microsoft's 1DS) checks hasOwnProperty(theClass, 'prototype').
+  const own = (o: JSValue, key: JSValue): PropertyDescriptor | undefined => {
+    if (!o || typeof o !== 'object') return undefined;
+    const k = toPropertyKey(key);
+    const d = (o as JSObject).properties?.get(k);
+    if (d || k !== 'prototype' || !('closure' in o) || (o as JSFunction).isArrow || (o as JSFunction).isNative) return d;
+    return { value: functionPrototypeObject(o as JSFunction), writable: true, enumerable: false, configurable: false };
+  };
   OBJECT_PROTOTYPE.properties.set('hasOwnProperty', data(createNativeFunction('hasOwnProperty', (t, a) => own(t, a[0]) !== undefined)));
   OBJECT_PROTOTYPE.properties.set('propertyIsEnumerable', data(createNativeFunction('propertyIsEnumerable', (t, a) => own(t, a[0])?.enumerable === true)));
   OBJECT_PROTOTYPE.properties.set('isPrototypeOf', data(createNativeFunction('isPrototypeOf', (t, a) => {
