@@ -1,0 +1,96 @@
+/**
+ * 2.21: Bing's logo and its image of the day in the Windows app.
+ * - Stylesheets a script adds after load were ignored (and the images they name never loaded): Bing applies the
+ *   picture with a `<style>` once it has loaded.
+ * - Off-page images (`new Image().src = …`) were never fetched and fired no load / error; on-page images never told
+ *   the page's listeners either.
+ * - Missing APIs stopped Bing's start-up scripts: PerformanceObserver.supportedEntryTypes, performance.timing,
+ *   Date#toGMTString / toUTCString, Node#replaceChild.
+ * (The logo itself was the Windows app's CSP refusing blob: images, electron/main.cjs.)
+ */
+import { describe, expect, it, vi } from 'vitest';
+import * as zlib from 'node:zlib';
+import { DomTree } from '../src/browser/rendering/dom-tree';
+import { HtmlParser } from '../src/browser/rendering/html-parser';
+import { CssParser } from '../src/browser/rendering/css-parser';
+import { LayoutEngine } from '../src/browser/rendering/layout-engine';
+import { PaintEngine } from '../src/browser/rendering/paint-engine';
+import { PageRenderer } from '../src/browser/engine/page-renderer';
+
+/** A valid 1×1 PNG (so the image decoder succeeds). */
+function png1x1(): Uint8Array {
+  const crc = (b: Buffer) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
+  const chunk = (t: string, d: Buffer) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])), chunk('IDAT', zlib.deflateSync(Buffer.from([0, 200, 30, 30]))), chunk('IEND', Buffer.alloc(0))]));
+}
+
+async function run(script: string, opts: { image?: (url: string) => Uint8Array | null; wait?: number } = {}) {
+  const domTree = new DomTree();
+  const fetched: string[] = [];
+  const r = new PageRenderer({ htmlParser: new HtmlParser(), domTree, cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: new PaintEngine(), svgDecode: async () => null,
+    resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''),
+      loadImage: vi.fn(async (u: string) => {
+        fetched.push(u);
+        const bytes = opts.image ? opts.image(u) : png1x1();
+        return bytes ? { bodyBinary: bytes, statusCode: 200, contentType: 'image/png' } : { bodyBinary: null, error: 'not found' };
+      }) },
+    prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() } } as never);
+  r.setViewport(800, 600, 1);
+  const body = `<html><head></head><body><p id="o"></p><div id="cover" style="height:40px"></div><script>
+    var o = document.getElementById('o'); function note(s) { o.setAttribute('data-log', (o.getAttribute('data-log') || '') + s + ';'); }
+    ${script}
+  </script></body></html>`;
+  await r.render({ url: 'https://www.bing.com/', statusCode: 200, contentType: 'text/html', headers: new Map(), loadedAt: 0, body } as never, new AbortController().signal);
+  await new Promise((res) => setTimeout(res, opts.wait ?? 800));
+  const log = domTree.getElementById('o')!.attributes.get('data-log') ?? '';
+  const cs = (id: string, p: string) => domTree.getElementById(id)?.computedStyle?.get(p);
+  r.dispose();
+  return { log, cs, fetched };
+}
+
+describe("Bing's image of the day", () => {
+  it('a <style> a script adds after load applies, and the image it names is loaded', async () => {
+    const { cs, fetched } = await run(`setTimeout(function () {
+      var t = document.createElement('style'); t.id = 'iotd-lite-bg';
+      t.textContent = '#cover { background-image: url("/th?id=OHR.Whale_1920x1080.webp") !important; color: rgb(0, 0, 255); }';
+      document.head.appendChild(t); }, 200);`);
+    expect(cs('cover', 'color')).toBe('rgb(0, 0, 255)');
+    expect(cs('cover', 'background-image')).toContain('OHR.Whale');
+    expect(fetched).toContain('https://www.bing.com/th?id=OHR.Whale_1920x1080.webp');
+  });
+
+  it('an off-page image loads and fires load; a missing one fires error', async () => {
+    const { log, fetched } = await run(`
+      var a = new Image(); a.onload = function () { note('a-load'); }; a.onerror = function () { note('a-error'); }; a.src = '/ok.png';
+      var b = new Image(); b.onload = function () { note('b-load'); }; b.onerror = function () { note('b-error'); }; b.src = '/missing.png';`,
+    { image: (u) => (u.endsWith('/ok.png') ? png1x1() : null) });
+    expect(fetched).toEqual(expect.arrayContaining(['https://www.bing.com/ok.png', 'https://www.bing.com/missing.png']));
+    expect(log).toContain('a-load');
+    expect(log).toContain('b-error');
+  });
+});
+
+describe('APIs Bing start-up scripts use', () => {
+  it('PerformanceObserver.supportedEntryTypes, performance.timing / timeOrigin / navigation', async () => {
+    const { log } = await run(`
+      note('types:' + Array.isArray(PerformanceObserver.supportedEntryTypes) + ':' + PerformanceObserver.supportedEntryTypes.indexOf('element'));
+      note('start:' + (performance.timing.navigationStart > 0) + ':' + (typeof performance.timeOrigin) + ':' + performance.navigation.type);`);
+    expect(log).toContain('types:true:-1');
+    expect(log).toContain('start:true:number:0');
+  });
+
+  it('Date#toGMTString and #toUTCString', async () => {
+    const { log } = await run(`var d = new Date(Date.UTC(2026, 10, 20, 12, 0, 0)); note(d.toGMTString()); note(d.toUTCString());`);
+    expect(log).toBe('Fri, 20 Nov 2026 12:00:00 GMT;Fri, 20 Nov 2026 12:00:00 GMT;');
+  });
+
+  it('Node#replaceChild puts the new node in the old one\'s place and returns the old one', async () => {
+    const { log } = await run(`
+      var p = document.createElement('div'); var a = document.createElement('i'); var b = document.createElement('b'); var c = document.createElement('u');
+      p.appendChild(a); p.appendChild(c);
+      var r = p.replaceChild(b, a);
+      note((r === a) + ':' + p.firstChild.tagName + ':' + p.childNodes.length + ':' + (a.parentNode === null));`);
+    expect(log).toBe('true:B:2:true;');
+  });
+});

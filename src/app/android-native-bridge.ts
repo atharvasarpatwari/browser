@@ -17,6 +17,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { IBrowserWindowPage } from '../ui/pages/browser-window';
+import { snapshotPage, type SnapshotLoader } from '../browser/offline/saved-pages';
 
 interface NovaStateBridgeHost {
   onStateChanged(json: string): void;
@@ -26,9 +27,19 @@ interface NovaStateBridgeHost {
   onContextMenuRequested(json: string): void;
 }
 
+/** The Android app's saved-pages store (NovaSavedPagesBridge.kt): it keeps each page as a file. */
+interface NovaSavedPagesHost {
+  /** `{url, title, html}` of a page to keep. */
+  onPageSaved(json: string): void;
+  onPageSaveFailed(reason: string): void;
+  /** `{url, title, html}` of a saved page, or "" when there is none. */
+  read(id: string): string;
+}
+
 declare global {
   interface Window {
     NovaStateBridge?: NovaStateBridgeHost;
+    NovaSavedPages?: NovaSavedPagesHost;
     novaNative?: {
       navigate: (url: string) => void;
       back: () => void;
@@ -45,6 +56,8 @@ declare global {
       removeHistoryEntry: (id: string) => void;
       clearHistory: () => void;
       refreshHistory: () => void;
+      /** Record a visit shown outside the engine (compatibility mode) in Nova's history. */
+      addHistoryEntry: (url: string, title: string) => void;
       /** Ask the native host to start a download. `optionsJson` is optional: `{filename?, mimeType?, referrer?}`. */
       download: (url: string, optionsJson?: string) => void;
       /** Open a URL in a fresh engine tab (used by context-menu / target=_blank flows). */
@@ -56,6 +69,8 @@ declare global {
       findNext: () => string;
       findPrevious: () => string;
       clearFind: () => void;
+      /** Save the page on screen for offline reading; the result goes to NovaSavedPages.onPageSaved/onPageSaveFailed. */
+      savePage: () => void;
     };
   }
 }
@@ -70,8 +85,15 @@ export function isNativeHostPresent(): boolean {
  * snapshots to the native host. No-ops (and logs once) if no native host is
  * present, so it's always safe to call from mountBrowserUI().
  */
-export function installAndroidNativeBridge(page: IBrowserWindowPage): void {
+export function installAndroidNativeBridge(page: IBrowserWindowPage, loader?: SnapshotLoader): void {
   if (!isNativeHostPresent()) return;
+
+  page.setSavedPageSource((id) => {
+    try {
+      const raw = window.NovaSavedPages?.read(id) ?? '';
+      return raw ? JSON.parse(raw) as { url: string; title: string; html: string } : null;
+    } catch { return null; }
+  });
 
   window.novaNative = {
     navigate: (url: string) => { void page.navigate(url); },
@@ -89,6 +111,7 @@ export function installAndroidNativeBridge(page: IBrowserWindowPage): void {
     removeHistoryEntry: (id: string) => { void page.removeHistoryEntryExternal(id); },
     clearHistory: () => { void page.clearHistoryExternal(); },
     refreshHistory: () => { void pushHistory(); },
+    addHistoryEntry: (url: string, title: string) => { void page.addHistoryEntryExternal(url, title).then(() => pushHistory()); },
     download: (url: string, optionsJson?: string) => {
       let options: Record<string, unknown> = {};
       if (optionsJson) {
@@ -111,6 +134,16 @@ export function installAndroidNativeBridge(page: IBrowserWindowPage): void {
     findNext: () => JSON.stringify(page.findStepExternal(true) ?? { total: 0, index: -1 }),
     findPrevious: () => JSON.stringify(page.findStepExternal(false) ?? { total: 0, index: -1 }),
     clearFind: () => { page.clearFindExternal(); },
+    savePage: () => {
+      const host = window.NovaSavedPages;
+      if (!host) return;
+      const target = page.isIncognito() ? null : page.savablePageExternal();
+      if (!target || !loader) { host.onPageSaveFailed('This page can\'t be saved'); return; }
+      snapshotPage(target.doc, target.url, loader).then(
+        (snapshot) => host.onPageSaved(JSON.stringify(snapshot)),
+        (err) => host.onPageSaveFailed(err instanceof Error ? err.message : String(err)),
+      );
+    },
   };
 
   wireContextMenuDetection(page);
@@ -207,7 +240,9 @@ function wireContextMenuDetection(page: IBrowserWindowPage): void {
     if (!page) return;
     let target: ReturnType<IBrowserWindowPage['resolveContextTarget']>;
     try {
-      target = page.resolveContextTarget(x, y);
+      // resolveContextTarget takes page coordinates; client points missed after scrolling.
+      const p = page.clientToPage(x, y);
+      target = p ? page.resolveContextTarget(p.x, p.y) : null;
     } catch (err) {
       console.error('[AndroidNativeBridge] resolveContextTarget failed:', err);
       target = null;
@@ -243,6 +278,8 @@ function wireContextMenuDetection(page: IBrowserWindowPage): void {
     pressX = e.clientX;
     pressY = e.clientY;
     dwellOpenedMenu = false;
+    // A new press: a long-press that ended without a click must not swallow this tap's click.
+    suppressNextClick = false;
     cancelPress();
     pressTimer = window.setTimeout(() => {
       dwellOpenedMenu = true;
@@ -260,10 +297,20 @@ function wireContextMenuDetection(page: IBrowserWindowPage): void {
   const onPointerEnd = (): void => cancelPress();
 
   const onClick = (e: Event): void => {
-    if (!suppressNextClick) return;
-    suppressNextClick = false;
-    e.preventDefault();
-    e.stopImmediatePropagation();
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    // A plain tap on the page bitmap: hit-test it, let page scripts see the click, follow links.
+    const mouse = e as MouseEvent;
+    if (!(mouse.target instanceof HTMLCanvasElement)) return;
+    try {
+      activeContextPage?.activateAt(mouse.clientX, mouse.clientY);
+    } catch (err) {
+      console.error('[AndroidNativeBridge] activateAt failed:', err);
+    }
   };
 
   document.addEventListener('contextmenu', onContextMenuEvent, true);

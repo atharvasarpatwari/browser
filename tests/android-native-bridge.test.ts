@@ -44,6 +44,29 @@ describe('BrowserWindowPage — native chrome bridge', () => {
     container.remove();
   });
 
+  // 1.99: blocked ads and trackers are counted per tab and pushed in the chrome state.
+  it('counts blocked ads and trackers against the tab on screen, separately per tab', async () => {
+    vi.useFakeTimers();
+    try {
+      page = new BrowserWindowPage({ hideChromeUI: true });
+      await page.mount(container);
+      const a = page.getChromeState().activeTabId!;
+      const pushes: number[] = [];
+      page.onChromeState((s) => pushes.push(s.tabs.find((t) => t.id === a)!.blocked.ads));
+      page.recordBlocked('ad'); page.recordBlocked('ad'); page.recordBlocked('tracker');
+      vi.advanceTimersByTime(300);
+      expect(pushes).toEqual([2]); // one push for the burst
+      const b = page.createTab('about:blank');
+      page.activateTabExternal(b);
+      page.recordBlocked('tracker');
+      const state = page.getChromeState();
+      expect(state.tabs.find((t) => t.id === a)!.blocked).toEqual({ ads: 2, trackers: 1 });
+      expect(state.tabs.find((t) => t.id === b)!.blocked).toEqual({ ads: 0, trackers: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hideChromeUI hides the toolbar/tab-bar DOM but keeps them mounted', async () => {
     page = new BrowserWindowPage({ hideChromeUI: true });
     await page.mount(container);
@@ -456,7 +479,8 @@ describe('BrowserWindowPage — native chrome bridge', () => {
     // Fake controller: capture the listener HistoryService registers.
     let commit: ((e: unknown) => void) | null = null;
     historyService.connectController({ on: (_k: string, fn: (e: unknown) => void) => { commit = fn; } } as never);
-    const visit = (url: string) => commit!({ kind: 'navigationCommitted', entry: { url, title: url } });
+    // History records completed loads (with their title), not commits.
+    const visit = (url: string) => commit!({ kind: 'navigationCompleted', entry: { url, title: url }, elapsedMs: 1 });
     const flush = () => new Promise((r) => setTimeout(r, 0));
 
     page.setIncognitoExternal(true);
@@ -631,9 +655,15 @@ describe('android-native-bridge', () => {
       listHistoryExternal: async (_max?: number) => [],
       removeHistoryEntryExternal: async (_id: string) => {},
       clearHistoryExternal: async () => {},
+      addHistoryEntryExternal: async (_url: string, _title: string) => {},
       setIncognitoExternal: (_enabled: boolean) => {},
       isIncognito: () => false,
+      setSavedPageSource: () => {},
+      savablePageExternal: () => null,
       resolveContextTarget: (_x: number, _y: number) => null,
+      // Identity: these tests pass page coordinates already (the real page maps canvas offset + scroll).
+      clientToPage: (x: number, y: number) => ({ x, y }),
+      activateAt: () => 'none',
       ...overrides,
     } as unknown as IBrowserWindowPage;
   }
@@ -752,6 +782,32 @@ describe('android-native-bridge', () => {
     expect(cleared).toBe(true);
   });
 
+  it('window.novaNative.addHistoryEntry records a compatibility-mode visit and pushes history', async () => {
+    const pushes: string[] = [];
+    (window as any).NovaStateBridge = { onStateChanged: () => {}, onBookmarksChanged: () => {}, onHistoryChanged: (j: string) => pushes.push(j) };
+    let added: [string, string] | null = null;
+    installAndroidNativeBridge(makeFakePage({ addHistoryEntryExternal: async (url: string, title: string) => { added = [url, title]; } }));
+    window.novaNative!.addHistoryEntry('https://mail.google.com/mail/u/0/', 'Inbox - Gmail');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(added).toEqual(['https://mail.google.com/mail/u/0/', 'Inbox - Gmail']);
+    expect(pushes.length).toBeGreaterThan(0);
+  });
+
+  it('addHistoryEntryExternal adds web visits to the real HistoryService, never in incognito', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const p = new BrowserWindowPage({ hideChromeUI: true });
+    await p.mount(host);
+    p.setHistoryService(new HistoryService());
+    await p.addHistoryEntryExternal('https://mail.google.com/mail/u/0/', 'Inbox - Gmail');
+    await p.addHistoryEntryExternal('about:blank', 'blank');
+    const list = await p.listHistoryExternal();
+    expect(list.map((h) => h.url)).toEqual(['https://mail.google.com/mail/u/0/']);
+    expect(list[0]!.title).toBe('Inbox - Gmail');
+    await p.unmount();
+    host.remove();
+  });
+
   it('window.novaNative.download forwards a download request to the native host', async () => {
     const downloadCalls: string[] = [];
     (window as any).NovaStateBridge = {
@@ -818,6 +874,23 @@ describe('android-native-bridge', () => {
     installAndroidNativeBridge(fakePage);
     window.novaNative!.openInNewTab('https://example.com/new');
     expect(createdUrl).toBe('https://example.com/new');
+  });
+
+  it('a plain tap on the page canvas reaches activateAt with its client point (links used to do nothing)', () => {
+    (window as any).NovaStateBridge = { onStateChanged: () => {}, onBookmarksChanged: () => {}, onHistoryChanged: () => {}, onContextMenuRequested: () => {} };
+    const taps: Array<[number, number]> = [];
+    const fakePage = makeFakePage({ activateAt: (x: number, y: number) => { taps.push([x, y]); return 'link'; } });
+    installAndroidNativeBridge(fakePage);
+    const canvas = document.createElement('canvas');
+    document.body.appendChild(canvas);
+    // A real tap: press, release, click. (An earlier test's long-press left "swallow the next click"
+    // set; a new press must clear it, or the user's next tap after a long-press was eaten.)
+    canvas.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 33, clientY: 44 }));
+    canvas.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 33, clientY: 44 }));
+    canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 33, clientY: 44 }));
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 1, clientY: 1 })); // not the page
+    canvas.remove();
+    expect(taps).toEqual([[33, 44]]);
   });
 
   it('contextmenu event on the document pushes onContextMenuRequested with the resolved target', () => {

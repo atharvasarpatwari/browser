@@ -93,7 +93,16 @@ class TreeBuilder implements TreeBuilderContext {
 
   processToken(token: Token): void {
     if (token.kind === 'selfclose') {
-      token = { ...token, kind: 'open' } as Token;
+      // §13.2.6.5: a self-closing SVG/MathML start tag (`<circle/>`) is popped at once. The flag
+      // was dropped, so `<circle/><path/>` nested the path inside the circle and icons lost it.
+      // ponytail: elements aren't given the SVG/MathML namespace here, so "foreign" is being an
+      // <svg>/<math> or inside one; namespace them if something else needs it.
+      const before = this.openElements.currentNode();
+      dispatchToken(this, { ...token, kind: 'open' } as Token);
+      const inserted = this.openElements.currentNode();
+      const foreign = (el: HtmlElement): boolean => el.tagName === 'svg' || el.tagName === 'math';
+      if (inserted && inserted !== before && this.openElements.array.some(foreign)) this.openElements.pop();
+      return;
     }
     dispatchToken(this, token);
   }
@@ -311,49 +320,66 @@ class TreeBuilder implements TreeBuilderContext {
     this.insertionMode = mode;
   }
 
+  /**
+   * "Reset the insertion mode appropriately" (HTML §13.2.4.1): walk the stack of open elements from
+   * the current node up to the first one that decides the mode. It looked at the current node only
+   * and had no td/th/tr cases, so after a nested table's </table> (the current node is then the
+   * outer td) the parser went to "in body", ignored </td></tr>, and nested every following row inside
+   * that cell: Hacker News' story rows ended up inside its orange header cell.
+   */
   resetInsertionMode(): void {
-    const node = this.openElements.currentNode();
-    if (!node) {
-      this.insertionMode = Im.IN_BODY;
-      return;
+    const stack = this.openElements.array;
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const last = i === 0;
+      const tag = stack[i]!.tagName;
+      if (tag === 'select') {
+        if (!last) {
+          for (let j = i - 1; j > 0; j--) {
+            const a = stack[j]!.tagName;
+            if (a === 'template') break;
+            if (a === 'table') { this.insertionMode = Im.IN_SELECT_IN_TABLE; return; }
+          }
+        }
+        this.insertionMode = Im.IN_SELECT; return;
+      }
+      if ((tag === 'td' || tag === 'th') && !last) { this.insertionMode = Im.IN_CELL; return; }
+      if (tag === 'tr') { this.insertionMode = Im.IN_ROW; return; }
+      if (tag === 'tbody' || tag === 'thead' || tag === 'tfoot') { this.insertionMode = Im.IN_TABLE_BODY; return; }
+      if (tag === 'caption') { this.insertionMode = Im.IN_CAPTION; return; }
+      if (tag === 'colgroup') { this.insertionMode = Im.IN_COLUMN_GROUP; return; }
+      if (tag === 'table') { this.insertionMode = Im.IN_TABLE; return; }
+      if (tag === 'template') {
+        this.insertionMode = this.templateInsertionModes.length > 0 ? this.templateInsertionModes[this.templateInsertionModes.length - 1]! : Im.IN_BODY;
+        return;
+      }
+      if (tag === 'head' && !last) { this.insertionMode = Im.IN_HEAD; return; }
+      if (tag === 'body') { this.insertionMode = Im.IN_BODY; return; }
+      if (tag === 'frameset') { this.insertionMode = Im.IN_FRAMESET; return; }
+      if (tag === 'html') { this.insertionMode = this.headElement ? Im.AFTER_HEAD : Im.BEFORE_HEAD; return; }
+      if (last) { this.insertionMode = Im.IN_BODY; return; }
     }
-
-    const tag = node.tagName;
-
-    if (tag === 'select' && this.templateInsertionModes.length > 0) {
-      this.insertionMode = Im.IN_SELECT_IN_TABLE;
-    } else if (tag === 'select') {
-      this.insertionMode = Im.IN_SELECT;
-    } else if (tag === 'tbody' || tag === 'tfoot' || tag === 'thead') {
-      this.insertionMode = Im.IN_TABLE_BODY;
-    } else if (tag === 'caption') {
-      this.insertionMode = Im.IN_CAPTION;
-    } else if (tag === 'colgroup') {
-      this.insertionMode = Im.IN_COLUMN_GROUP;
-    } else if (tag === 'table') {
-      this.insertionMode = Im.IN_TABLE;
-    } else if (tag === 'body') {
-      this.insertionMode = Im.IN_BODY;
-    } else if (tag === 'frameset') {
-      this.insertionMode = Im.IN_FRAMESET;
-    } else if (tag === 'head') {
-      this.insertionMode = Im.IN_BODY;
-    } else if (tag === 'template' && this.templateInsertionModes.length > 0) {
-      this.insertionMode = this.templateInsertionModes[this.templateInsertionModes.length - 1];
-    } else if (tag === 'html') {
-      this.insertionMode = this.headElement ? Im.AFTER_HEAD : Im.BEFORE_HEAD;
-    } else {
-      this.insertionMode = Im.IN_BODY;
-    }
+    this.insertionMode = Im.IN_BODY;
   }
 
   // ─────────────────────────────────────────────────────────────────────────
   // REPROCESSING HELPERS
   // ─────────────────────────────────────────────────────────────────────────
 
+  /**
+   * "Process the token using the rules for the in body insertion mode": the rules, not the mode
+   * (as reprocessInHead below). Switching to IN_BODY and staying there meant the first text in a
+   * table cell took the parser out of the table: `</td>` was ignored and every later cell nested
+   * inside the one before (`<tr><td>1</td><td>2</td>` built td(1, td(2))).
+   */
   reprocessInBody(token: Token): void {
+    const saved = this.insertionMode;
     this.insertionMode = Im.IN_BODY;
     this.processToken(token);
+    if (this.insertionMode === Im.IN_BODY) {
+      this.insertionMode = saved;
+    } else if (this.insertionMode === Im.TEXT && this.originalInsertionMode === Im.IN_BODY) {
+      this.originalInsertionMode = saved; // <script>, <textarea>… return to the cell, not to body
+    }
   }
 
   reprocessInTable(token: Token): void {
@@ -361,9 +387,21 @@ class TreeBuilder implements TreeBuilderContext {
     this.processToken(token);
   }
 
+  /**
+   * "Process the token using the rules for the in head insertion mode" (§13.2.6): the rules,
+   * not the mode. This used to switch to IN_HEAD and stay there, so after any <link>/<meta>
+   * inside <body> the next tag "closed the head" and opened a spurious <body>: Wikipedia
+   * articles grew 59 nested bodies and a screen-tall gap above the lead.
+   */
   processInHeadToken(token: Token): void {
+    const saved = this.insertionMode;
     this.insertionMode = Im.IN_HEAD;
     this.processToken(token);
+    if (this.insertionMode === Im.IN_HEAD) {
+      this.insertionMode = saved;
+    } else if (this.insertionMode === Im.TEXT && this.originalInsertionMode === Im.IN_HEAD) {
+      this.originalInsertionMode = saved; // raw text (title, noframes…) returns to where it came from
+    }
   }
 
   processInBodyToken(token: Token): void {

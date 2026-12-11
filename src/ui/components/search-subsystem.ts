@@ -30,6 +30,11 @@ import { IndexedDbIndexStorage } from '../../browser/search/archive-storage';
 import type { IIndexStorage } from '../../browser/search/archive-storage';
 import { extractIndexableDocument } from '../../browser/search/content-extractor';
 import { SpeculativeLoader } from '../../browser/search/speculative-loader';
+import { ArchiveBackfill, localSkipStore } from '../../browser/search/archive-backfill';
+import type { FetchedDocument, SkipStore } from '../../browser/search/archive-backfill';
+
+/** History entries the backfill considers (newest first). */
+const BACKFILL_HISTORY = 2000;
 
 /** The settings keys the search subsystem reads (all optional; defaults are applied here). */
 const SEARCH_SETTINGS = {
@@ -39,6 +44,12 @@ const SEARCH_SETTINGS = {
   speculative: 'speculativeLoading',
   stripTracking: 'stripTrackingParams',
 } as const;
+
+/**
+ * Indexing visited pages is on by default everywhere: Nova Search is the default search engine in the Windows app and,
+ * since 2.17, in the Android app, and it can only find what was indexed. The user's own choice, once made, always wins.
+ */
+const ARCHIVE_ON_BY_DEFAULT = true;
 
 interface SettingsPort {
   getBoolean(key: string, fallback?: boolean): boolean;
@@ -77,6 +88,10 @@ interface SearchSubsystemDeps {
   readonly archiveStorage?: IIndexStorage;
   /** Warms the connection to a host (see SpeculativeLoader); optional. */
   readonly warmHost?: (host: string) => void | Promise<void>;
+  /** The engine's document fetch, for indexing existing history and bookmarks. Without it there is no backfill. */
+  readonly fetchDocument?: (url: string, signal: AbortSignal) => Promise<FetchedDocument>;
+  /** Where the backfill remembers pages it could not index; defaults to localStorage. */
+  readonly backfillSkipStore?: SkipStore;
 }
 
 /**
@@ -110,7 +125,15 @@ class TypedSearchProvider implements OmniboxProvider {
 /** Everything behind the omnibox, the personal archive and speculative loading, assembled once per window. */
 class SearchSubsystem implements IDisposable {
   readonly omnibox = new Omnibox({ canonicalDedupe: true });
+  /**
+   * The same providers for the search boxes on the home and results pages. A separate instance: the address bar's
+   * controller listens to `omnibox` events, so sharing it opened the address-bar list for text typed on a page (and a
+   * page keystroke cancelled the address bar's request).
+   */
+  readonly pageOmnibox = new Omnibox({ canonicalDedupe: true });
   readonly archive: PersonalSearchArchive;
+  /** Indexes history and bookmarks visited before indexing was on (null without a document fetch). */
+  readonly backfill: ArchiveBackfill | null;
   readonly bangs: BangRegistry;
   private readonly actionsProvider: BrowserActionsProvider;
   private readonly speculative: SpeculativeLoader;
@@ -127,9 +150,27 @@ class SearchSubsystem implements IDisposable {
 
     this.archive = new PersonalSearchArchive({
       storage: deps.archiveStorage ?? new IndexedDbIndexStorage(),
-      isEnabled: () => flag(SEARCH_SETTINGS.archive, false),
+      isEnabled: () => flag(SEARCH_SETTINGS.archive, ARCHIVE_ON_BY_DEFAULT),
       isIncognito: deps.isIncognito,
     });
+
+    const fetchDocument = deps.fetchDocument;
+    this.backfill = fetchDocument ? new ArchiveBackfill({
+      archive: this.archive,
+      fetchDocument,
+      skipped: deps.backfillSkipStore ?? localSkipStore(),
+      candidates: async () => {
+        const [visited, saved] = await Promise.all([
+          deps.history()?.query({ maxResults: BACKFILL_HISTORY }).then((r) => r.entries).catch(() => []) ?? [],
+          deps.bookmarks()?.search('').catch(() => []) ?? [],
+        ]);
+        const now = Date.now();
+        return [
+          ...visited.map((h) => ({ url: h.url, title: h.title, visitedAt: h.lastVisitTime })),
+          ...saved.filter((b) => !b.folder && b.url).map((b) => ({ url: b.url as string, title: b.title, visitedAt: now })),
+        ];
+      },
+    }) : null;
 
     this.speculative = new SpeculativeLoader({
       warm: (host) => deps.warmHost?.(host),
@@ -182,7 +223,10 @@ class SearchSubsystem implements IDisposable {
       new AiResearchProvider(),
       new ScopeHintsProvider(),
     ];
-    for (const p of providers) this.omnibox.addProvider(p);
+    for (const p of providers) {
+      this.omnibox.addProvider(p);
+      this.pageOmnibox.addProvider(p);
+    }
   }
 
   /** Connects the address bar to the omnibox and returns the controller (disposed with the subsystem). */
@@ -227,11 +271,13 @@ class SearchSubsystem implements IDisposable {
     this.controller?.dispose();
     this.controller = null;
     this.omnibox.dispose();
+    this.pageOmnibox.dispose();
+    this.backfill?.dispose();
     this.remote.dispose();
     this.archive.dispose();
     this.speculative.reset();
   }
 }
 
-export { SearchSubsystem, TypedSearchProvider, SEARCH_SETTINGS };
+export { SearchSubsystem, TypedSearchProvider, SEARCH_SETTINGS, ARCHIVE_ON_BY_DEFAULT };
 export type { SearchSubsystemDeps, SearchEngineInfo, SettingsPort, HistoryPort, BookmarkPort };

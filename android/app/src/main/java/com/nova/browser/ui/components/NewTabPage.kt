@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -43,6 +44,7 @@ import java.util.Locale
 enum class NewTabShortcut(val label: String, val icon: ImageVector) {
     BOOKMARKS("Bookmarks", Icons.Filled.Star),
     HISTORY("History", Icons.Filled.History),
+    SAVED("Saved", Icons.Filled.OfflinePin),
     DOWNLOADS("Downloads", Icons.Filled.Download),
     SETTINGS("Settings", Icons.Filled.Settings),
 }

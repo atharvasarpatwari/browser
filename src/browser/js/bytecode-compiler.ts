@@ -256,7 +256,7 @@ export class BytecodeCompiler {
     this.pushScope();
     const varName = stmt.left.type === 'VariableDeclaration'
       ? (stmt.left.declarations[0]!.id as AST.Identifier).name
-      : stmt.left.name;
+      : (stmt.left as AST.Identifier).name;
 
     // Step 1: Evaluate the object, store in local
     this.compileExpression(stmt.right);
@@ -339,7 +339,7 @@ export class BytecodeCompiler {
     this.pushScope();
     const varName = stmt.left.type === 'VariableDeclaration'
       ? (stmt.left.declarations[0]!.id as AST.Identifier).name
-      : stmt.left.name;
+      : (stmt.left as AST.Identifier).name;
 
     // Evaluate iterable
     this.compileExpression(stmt.right);

@@ -6,7 +6,8 @@ import {
   createObject, createArray, createNativeFunction,
   toNumber, toString, toBoolean,
   Environment,
-  callJSFunction,
+  callJSFunction, ITERATOR_KEY, createIteratorArray, type PropertyDescriptor,
+  sharedPrototype, constructJS, getGlobalCaller, inheritedStatic,
 } from './values';
 import { HTMLCanvasElement } from '../rendering/canvas/canvas-element';
 import { CanvasRenderingContext2D } from '../rendering/canvas/canvas-context';
@@ -15,6 +16,11 @@ import type { CanvasPattern } from '../rendering/canvas/canvas-pattern';
 import { Path2D } from '../rendering/canvas/canvas-path';
 import { isEventHandlerAttribute, isUrlAttribute, isBlockedUrlScheme } from '../security/blocked-url-schemes';
 import { getScriptCookieProvider } from '../networking/cookie-service';
+import { HtmlParser } from '../rendering/html-parser';
+import { reportUncaught } from './event-loop';
+import { controlKind, controlValue, setControlValue, controlChecked, formOf } from '../rendering/form-controls';
+import { wrapNativeTypedArray } from './typed-arrays';
+import { splitOnSemicolon } from '../rendering/css5/parser';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DOM BINDINGS — Bridges the JS interpreter to the Nova DOM tree
@@ -86,9 +92,22 @@ function invokeDomListeners(
         ? entry.thisArg
         : event.properties.get('currentTarget')?.value ?? event.properties.get('target')?.value;
       callJSFunction(entry.fn, wrapper ?? null, [event]);
-    } catch { /* swallow handler errors */ }
+    } catch (err) { reportUncaught(`${eventType} listener`, err); } // the other listeners still run
     if (entry.once) entry.__marked = true;
     if (eventFlags(event).__stopPropagation) { stopped = true; break; }
+  }
+  // The node's `on<type>` handler (el.onclick = …, script.onload = …) runs with its listeners in
+  // the target/bubble phases (HTML §8.1.8.1). Only addEventListener listeners ever ran, so a
+  // script loader's onload, an image's onerror and every onclick property did nothing.
+  if (!isCapture && !stopped && !eventFlags(event).__stopImmediate) {
+    const target = event.properties.get('currentTarget')?.value;
+    const handler = target && typeof target === 'object' ? (target as JSObject).properties.get(`on${eventType}`)?.value : undefined;
+    if (handler && typeof handler === 'object' && ('closure' in handler || 'nativeFn' in handler)) {
+      try {
+        if (callJSFunction(handler as JSFunction, target ?? null, [event]) === false) eventFlags(event).__defaultPrevented = true;
+      } catch (err) { reportUncaught(`on${eventType} handler`, err); }
+      if (eventFlags(event).__stopPropagation) stopped = true;
+    }
   }
   return stopped;
 }
@@ -137,13 +156,144 @@ function makeTextNode(text: string, parent: DomNode | null): DomTextNode {
   };
 }
 
+/** addEventListener's third argument: `true` (capture) or `{ capture, once }`. */
+/** removeEventListener(type, fn, capture | {capture}) on a node's listener list ({capture: true} was read as false). */
+function removeDomListener(node: DomNode, args: JSValue[]): void {
+  const type = toString(args[0]);
+  const { capture } = listenerOptions(args[2]);
+  const entries = getDomListeners(node);
+  const idx = entries.findIndex(e => e.type === type && e.fn === args[1] && e.capture === capture);
+  if (idx !== -1) entries.splice(idx, 1);
+}
+
+function listenerOptions(opts: JSValue): { capture: boolean; once: boolean; signal?: JSObject } {
+  if (typeof opts === 'boolean') return { capture: opts, once: false };
+  if (opts && typeof opts === 'object' && 'properties' in opts) {
+    const o = opts as JSObject;
+    const signal = o.properties.get('signal')?.value;
+    return {
+      capture: toBoolean(o.properties.get('capture')?.value ?? false), once: toBoolean(o.properties.get('once')?.value ?? false),
+      signal: signal && typeof signal === 'object' ? signal as JSObject : undefined,
+    };
+  }
+  return { capture: false, once: false };
+}
+
+/**
+ * addEventListener's `signal` option: an aborted signal adds nothing, and aborting later removes
+ * the listener. It was ignored, so listeners meant to be torn down with `controller.abort()` kept
+ * firing. Returns false when the listener must not be added.
+ */
+function bindListenerSignal(signal: JSObject | undefined, remove: () => void): boolean {
+  if (!signal) return true;
+  const d = signal.properties.get('aborted');
+  const aborted = d?.getter ? callJSFunction(d.getter, signal, []) : d?.value;
+  if (toBoolean(aborted)) return false;
+  const add = signal.properties.get('addEventListener')?.value;
+  if (add && typeof add === 'object' && 'closure' in add) {
+    callJSFunction(add as JSFunction, signal, ['abort', createNativeFunction('onabort', () => { remove(); return undefined; })]);
+  }
+  return true;
+}
+
+/** Each document node's JS object, so element events can reach `document` listeners. */
+const documentObjects = new WeakMap<DomNode, JSObject>();
+/** Element → its shadow root (attachShadow). */
+const shadowRoots = new WeakMap<DomElement, JSObject>();
+/** The most recently bound page document (one page per renderer): ownerDocument for nodes the tree does not place. */
+let lastDocumentObject: JSObject | null = null;
+
+/** The root of the tree `el` is in: the document's <html>, or a detached subtree's top element. */
+function topAncestor(el: DomElement): DomElement {
+  let n: DomElement = el;
+  while (n.parent && n.parent.nodeType === 'element') n = n.parent as DomElement;
+  return n;
+}
+
+/** The current document's URL, for resolving `a.href`, `img.src` … (set by createDocumentBinding). */
+let documentUrl: () => string = () => '';
+
+/**
+ * The <script> element whose code is running (document.currentScript), set by the page renderer around each run; null
+ * otherwise. It did not exist, so bundlers that find their own file through it failed: Turbopack (DuckDuckGo) threw
+ * "chunk path empty but not in a worker" in every chunk and re-inserted them in a loop.
+ */
+let currentScriptEl: DomElement | null = null;
+export function setCurrentScript(el: DomElement | null): void { currentScriptEl = el; }
+
+/** Where each script's document.write output ends, so a second write follows the first. */
+const writeTail = new WeakMap<DomElement, DomNode>();
+
+/**
+ * document.write while the page runs its scripts: the markup goes where the parser is, right after
+ * the running script (or at the end of <body>). It re-parsed the whole page and rebuilt the DOM,
+ * which dropped every change scripts had made and made every <script> new, so all of them ran
+ * again: DuckDuckGo's Intl loader writes a <script> and the page's scripts ran 11 times over.
+ * ponytail: each call is parsed as a whole fragment; a tag split across two writes is not joined.
+ */
+export function insertWrittenHtml(html: string, domTree: IDomTree, doc: DomDocument): void {
+  const nodes = parseHtmlFragment(html, domTree);
+  const script = currentScriptEl;
+  const parent = script?.parent?.nodeType === 'element' ? (script.parent as DomElement) : doc.bodyElement;
+  if (!parent || nodes.length === 0) return;
+  let ref: DomNode | null = null;
+  if (script && script.parent === parent) {
+    let after = writeTail.get(script);
+    if (after?.parent !== parent) after = script;
+    const kids = parent.children;
+    ref = kids[kids.indexOf(after) + 1] ?? null;
+    writeTail.set(script, nodes[nodes.length - 1]);
+  }
+  for (const n of nodes) domTree.insertBefore(parent, n, ref);
+}
+
+/** The page viewport, for the root element's clientWidth / clientHeight (set by createGlobalEnv). */
+let rootViewport: () => { width: number; height: number } = () => ({ width: 0, height: 0 });
+export function setRootViewport(viewport: () => { width: number; height: number }): void { rootViewport = viewport; }
+
+/** A form control's validity state: required, email/url types, pattern and min/max length. */
+function validityOf(el: DomElement): { valid: boolean; valueMissing: boolean; typeMismatch: boolean; patternMismatch: boolean; tooShort: boolean; tooLong: boolean } {
+  const attr = (n: string) => el.attributes.get(n);
+  const type = (attr('type') ?? '').toLowerCase();
+  const res = { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooShort: false, tooLong: false };
+  if (el.attributes.has('disabled') || ['hidden', 'submit', 'button', 'reset', 'image'].includes(type)) return res;
+  const checkable = type === 'checkbox' || type === 'radio';
+  const v = checkable ? '' : String(controlValue(el) ?? '');
+  if (el.attributes.has('required')) res.valueMissing = checkable ? !controlChecked(el) : v === '';
+  if (v !== '') {
+    if (type === 'email') res.typeMismatch = !/^[^\s@]+@[^\s@]+$/.test(v);
+    if (type === 'url') { try { new URL(v); } catch { res.typeMismatch = true; } }
+    const pattern = attr('pattern');
+    if (pattern) { try { res.patternMismatch = !new RegExp(`^(?:${pattern})$`, 'u').test(v); } catch { /* invalid pattern: ignored, as browsers do */ } }
+    const min = Number(attr('minlength')), max = Number(attr('maxlength'));
+    if (attr('minlength') && v.length < min) res.tooShort = true;
+    if (attr('maxlength') && v.length > max) res.tooLong = true;
+  }
+  res.valid = !(res.valueMissing || res.typeMismatch || res.patternMismatch || res.tooShort || res.tooLong);
+  return res;
+}
+
 export function createDocumentBinding(
   doc: DomDocument,
   domTree: IDomTree,
   /** URL `document.cookie` is scoped to (the document's current URL). */
   cookieUrl: () => string = () => '',
 ): JSObject {
-  const docObj = createObject(null);
+  const docObj = createObject(interfacePrototype('Document'));
+  documentObjects.set(doc, docObj);
+  lastDocumentObject = docObj;
+  docObj.properties.set('ownerDocument', { value: null, writable: false, enumerable: true, configurable: true });
+  // nodeType 9 / #document: they were missing, so `9===e.nodeType?e:e.ownerDocument` (GitHub's selector-observer) took
+  // document.ownerDocument (null) for the document and failed on its readyState.
+  docObj.properties.set('nodeType', { value: 9, writable: false, enumerable: true, configurable: true });
+  docObj.properties.set('nodeName', { value: '#document', writable: false, enumerable: true, configurable: true });
+  // document.domain / URL / documentURI from the page's address (GitHub's cookie helper threw 'Unable to get document domain').
+  const pageUrl = (): URL | null => { try { return new URL(cookieUrl()); } catch { return null; } };
+  docObj.properties.set('domain', { value: undefined, writable: true, enumerable: true, configurable: true, getter: createNativeFunction('get domain', () => pageUrl()?.hostname ?? '') });
+  for (const name of ['URL', 'documentURI']) {
+    if (!docObj.properties.has(name)) docObj.properties.set(name, { value: undefined, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get ' + name, () => pageUrl()?.href ?? 'about:blank') });
+  }
+  documentUrl = cookieUrl;
 
   // document.cookie — through the platform's ScriptCookieProvider (cookie-service.ts).
   // HttpOnly cookies are never visible or writable here.
@@ -212,7 +362,77 @@ export function createDocumentBinding(
     value: createNativeFunction('createElement', (_this, args) => {
       const tag = toString(args[0]);
       const el = makeElement(tag, null);
+      constructIfCustom(el);
       return wrapElement(el, domTree);
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+
+  // attachShadow / attachInternals on the Element prototypes (pages and polyfills wrap them: GitHub's command polyfill
+  // saves `HTMLElement.prototype.attachShadow` and calls it, which failed with "reading 'call'" as it did not exist).
+  // ponytail: the shadow tree is kept (scripts build and query it) but not rendered; the light DOM shows instead.
+  const elementOf = (self: JSValue): DomElement | null => (self && typeof self === 'object' && '__domNode' in (self as object) ? (self as unknown as { __domNode: DomElement }).__domNode : null);
+  interfacePrototype('Element').properties.set('attachShadow', {
+    value: createNativeFunction('attachShadow', (self, args) => {
+      const el = elementOf(self);
+      if (!el) throw new TypeError("Failed to execute 'attachShadow': illegal invocation");
+      if (shadowRoots.has(el)) throw new Error("Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.");
+      const init = args[0] && typeof args[0] === 'object' ? args[0] as JSObject : null;
+      const mode = toString(init?.properties.get('mode')?.value ?? 'open');
+      const root = wrapElement(makeElement(FRAGMENT_TAG, null), domTree);
+      root.properties.set('host', { value: self, writable: false, enumerable: true, configurable: true });
+      root.properties.set('mode', { value: mode, writable: false, enumerable: true, configurable: true });
+      root.properties.set('nodeType', { value: 11, writable: false, enumerable: true, configurable: true });
+      root.properties.set('adoptedStyleSheets', { value: createArray([]), writable: true, enumerable: true, configurable: true });
+      shadowRoots.set(el, root);
+      if (mode === 'open') (self as JSObject).properties.set('shadowRoot', { value: root, writable: false, enumerable: true, configurable: true });
+      return root;
+    }),
+    writable: true, enumerable: false, configurable: true,
+  });
+  interfacePrototype('HTMLElement').properties.set('attachInternals', {
+    value: createNativeFunction('attachInternals', (self) => {
+      const internals = createObject(null);
+      const noop = (name: string) => internals.properties.set(name, { value: createNativeFunction(name, () => undefined), writable: true, enumerable: false, configurable: true });
+      for (const n of ['setFormValue', 'setValidity']) noop(n);
+      internals.properties.set('checkValidity', { value: createNativeFunction('checkValidity', () => true), writable: true, enumerable: false, configurable: true });
+      internals.properties.set('reportValidity', { value: createNativeFunction('reportValidity', () => true), writable: true, enumerable: false, configurable: true });
+      internals.properties.set('states', { value: createArray([]), writable: false, enumerable: true, configurable: true });
+      internals.properties.set('form', { value: null, writable: false, enumerable: true, configurable: true });
+      internals.properties.set('shadowRoot', { value: elementOf(self) ? shadowRoots.get(elementOf(self)!) ?? null : null, writable: false, enumerable: true, configurable: true });
+      return internals;
+    }),
+    writable: true, enumerable: false, configurable: true,
+  });
+
+  // createDocumentFragment / createComment / createElementNS / hasFocus (missing; calling them
+  // now throws, so pages that build DOM with fragments stopped at the first one).
+  docObj.properties.set('createDocumentFragment', {
+    value: createNativeFunction('createDocumentFragment', () => wrapElement(makeElement(FRAGMENT_TAG, null), domTree)),
+    writable: true, enumerable: true, configurable: true,
+  });
+  docObj.properties.set('createComment', {
+    // ponytail: a comment is an empty text node (nothing renders either way).
+    value: createNativeFunction('createComment', () => wrapTextNode(makeTextNode('', null), domTree)),
+    writable: true, enumerable: true, configurable: true,
+  });
+  docObj.properties.set('createElementNS', {
+    value: createNativeFunction('createElementNS', (_this, args) => {
+      const qname = toString(args[1]);
+      return wrapElement(makeElement(qname.includes(':') ? qname.split(':')[1]! : qname, null), domTree);
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+  docObj.properties.set('hasFocus', {
+    value: createNativeFunction('hasFocus', () => true),
+    writable: true, enumerable: true, configurable: true,
+  });
+  // document.contains: Node.prototype.contains now exists, so `document.contains ? … : fallback` takes it.
+  docObj.properties.set('contains', {
+    value: createNativeFunction('contains', (_this, args) => {
+      if (args[0] === docObj) return true;
+      for (let n = domNodeOf(args[0]); n; n = n.parent) if (n === doc) return true;
+      return false;
     }),
     writable: true, enumerable: true, configurable: true,
   });
@@ -222,7 +442,7 @@ export function createDocumentBinding(
     value: createNativeFunction('createTextNode', (_this, args) => {
       const text = toString(args[0]);
       const node = makeTextNode(text, null);
-      return wrapTextNode(node);
+      return wrapTextNode(node, domTree);
     }),
     writable: true, enumerable: true, configurable: true,
   });
@@ -246,9 +466,29 @@ export function createDocumentBinding(
 
   // documentElement
   docObj.properties.set('documentElement', {
-    value: doc.children.length > 0 && doc.children[0].nodeType === 'element'
-      ? wrapElement(doc.children[0] as DomElement, domTree) : null,
+    value: doc.htmlElement ? wrapElement(doc.htmlElement, domTree)
+      : doc.children.length > 0 && doc.children[0].nodeType === 'element' ? wrapElement(doc.children[0] as DomElement, domTree) : null,
     writable: true, enumerable: true, configurable: true,
+  });
+  // document.head and the live document.forms / images / links collections were missing.
+  const live = (name: string, selector: string) => docObj.properties.set(name, {
+    value: undefined, enumerable: true, configurable: true, writable: false,
+    getter: createNativeFunction(`get ${name}`, () => createArray(domTree.querySelectorAll(selector).map((e) => wrapElement(e, domTree)))),
+  });
+  docObj.properties.set('head', {
+    value: undefined, enumerable: true, configurable: true, writable: false,
+    getter: createNativeFunction('get head', () => {
+      const head = doc.htmlElement?.children.find((c) => c.nodeType === 'element' && (c as DomElement).tagName.toLowerCase() === 'head');
+      return head ? wrapElement(head as DomElement, domTree) : null;
+    }),
+  });
+  live('forms', 'form');
+  live('images', 'img');
+  live('links', 'a[href], area[href]');
+  live('scripts', 'script');
+  docObj.properties.set('currentScript', {
+    value: undefined, enumerable: true, configurable: true, writable: false,
+    getter: createNativeFunction('get currentScript', () => (currentScriptEl ? wrapElement(currentScriptEl, domTree) : null)),
   });
 
   // readyState
@@ -262,9 +502,23 @@ export function createDocumentBinding(
     value: createNativeFunction('addEventListener', (_this, args) => {
       const type = toString(args[0]);
       const fn = args[1] as JSFunction;
+      // capture / once were ignored here: capture listeners ran while bubbling, `once` every time.
+      const { capture, once, signal } = listenerOptions(args[2]);
       const entries = getDomListeners(doc);
-      const dup = entries.find(e => e.type === type && e.fn === fn && !e.capture);
-      if (!dup) entries.push({ type, fn, capture: false, once: false, thisArg: _this });
+      const dup = entries.find(e => e.type === type && e.fn === fn && e.capture === capture);
+      if (!dup && bindListenerSignal(signal, () => { const i = entries.findIndex(e => e.type === type && e.fn === fn && e.capture === capture); if (i >= 0) entries.splice(i, 1); })) {
+        entries.push({ type, fn, capture, once, thisArg: _this });
+      }
+      return undefined;
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+
+  // removeEventListener (document-level). It was missing, so CNN's consent manager threw
+  // "t.removeEventListener is not a function" taking down its readystatechange listener.
+  docObj.properties.set('removeEventListener', {
+    value: createNativeFunction('removeEventListener', (_this, args) => {
+      removeDomListener(doc, args);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -282,9 +536,11 @@ export function createDocumentBinding(
       eventFlags(evt).__stopImmediate = false;
       eventFlags(evt).__defaultPrevented = false;
 
+      // Elements only: the walk used to reach the document node itself and wrap it as an element
+      // (no tagName), so every document.dispatchEvent threw (DOMContentLoaded never reached anyone).
       const ancestors: DomNode[] = [];
       let cur: DomNode | null = doc.bodyElement;
-      while (cur) {
+      while (cur && cur.nodeType === 'element') {
         ancestors.push(cur);
         cur = cur.parent;
       }
@@ -329,9 +585,81 @@ export function createDocumentBinding(
 
 const elementCache = new WeakMap<DomElement, JSObject>();
 
+// ── DOM interface prototypes ───────────────────────────────────────────────
+// EventTarget ← Node ← Element/HTMLElement ← HTMLInputElement…, Node ← Text, Node ← Document.
+// Wrappers link to them so `x instanceof HTMLElement` works and `Element.prototype.foo = …`
+// polyfills reach every element (the interfaces did not exist: instanceof threw).
+const INTERFACE_PARENT: Record<string, string | null> = {
+  EventTarget: null, Node: 'EventTarget', Element: 'Node', HTMLElement: 'Element', Document: 'Node',
+  // DuckDuckGo's polyfills patch `[Element, CharacterData, DocumentType].prototype` and
+  // `DocumentFragment.prototype`; with these undefined the whole polyfill script threw.
+  CharacterData: 'Node', Text: 'CharacterData', Comment: 'CharacterData', DocumentType: 'Node', DocumentFragment: 'Node',
+  HTMLMediaElement: 'HTMLElement', HTMLVideoElement: 'HTMLMediaElement', HTMLAudioElement: 'HTMLMediaElement',
+};
+const TAG_INTERFACE: Record<string, string> = {
+  a: 'HTMLAnchorElement', img: 'HTMLImageElement', input: 'HTMLInputElement', button: 'HTMLButtonElement', form: 'HTMLFormElement',
+  select: 'HTMLSelectElement', option: 'HTMLOptionElement', textarea: 'HTMLTextAreaElement', label: 'HTMLLabelElement',
+  div: 'HTMLDivElement', span: 'HTMLSpanElement', p: 'HTMLParagraphElement', ul: 'HTMLUListElement', ol: 'HTMLOListElement', li: 'HTMLLIElement',
+  table: 'HTMLTableElement', tr: 'HTMLTableRowElement', td: 'HTMLTableCellElement', th: 'HTMLTableCellElement',
+  script: 'HTMLScriptElement', style: 'HTMLStyleElement', link: 'HTMLLinkElement', meta: 'HTMLMetaElement', iframe: 'HTMLIFrameElement', dialog: 'HTMLDialogElement',
+  canvas: 'HTMLCanvasElement', video: 'HTMLVideoElement', audio: 'HTMLAudioElement', body: 'HTMLBodyElement', html: 'HTMLHtmlElement',
+  head: 'HTMLHeadElement', template: 'HTMLTemplateElement', h1: 'HTMLHeadingElement', h2: 'HTMLHeadingElement', h3: 'HTMLHeadingElement',
+  h4: 'HTMLHeadingElement', h5: 'HTMLHeadingElement', h6: 'HTMLHeadingElement', br: 'HTMLBRElement', hr: 'HTMLHRElement', svg: 'SVGElement',
+  '#document-fragment': 'DocumentFragment',
+};
+export const DOM_INTERFACE_NAMES = [...new Set([...Object.keys(INTERFACE_PARENT), ...Object.values(TAG_INTERFACE)])];
+
+// The interfaces' methods. Wrappers carry their own (closures over their node) and the prototypes had none, so
+// `if (!Element.prototype.closest)` failed (bbc.com's Piano SDK then refused to run) and so did
+// `Element.prototype.matches.call(el, s)`. A prototype method calls the receiver's own one; elements keep theirs,
+// so a polyfill assigned to a prototype still reaches them only for names they lack.
+// ponytail: it calls the receiver's current own method, so an instance override that calls the prototype's
+// (`el.focus = function () { HTMLElement.prototype.focus.call(this) }`) recurses; keep each wrapper's originals if a page needs it.
+const VALIDITY = ['checkValidity', 'reportValidity'];
+const INTERFACE_METHODS: Record<string, string[]> = {
+  EventTarget: ['addEventListener', 'removeEventListener', 'dispatchEvent'],
+  Node: ['appendChild', 'removeChild', 'insertBefore', 'replaceChild', 'cloneNode', 'contains', 'hasChildNodes', 'compareDocumentPosition', 'normalize'],
+  Element: ['getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute', 'toggleAttribute', 'getAttributeNames', 'matches', 'closest',
+    'querySelector', 'querySelectorAll', 'getElementsByTagName', 'getElementsByClassName', 'getBoundingClientRect', 'getClientRects',
+    'insertAdjacentHTML', 'insertAdjacentElement', 'scrollIntoView', 'scroll', 'scrollTo', 'scrollBy', 'setPointerCapture', 'releasePointerCapture',
+    'animate', 'getAnimations', 'append', 'prepend', 'replaceChildren', 'before', 'after', 'remove', 'replaceWith'],
+  HTMLElement: ['click', 'focus', 'blur'],
+  CharacterData: ['remove'],
+  HTMLFormElement: ['submit', 'requestSubmit', 'reset', ...VALIDITY],
+  HTMLInputElement: VALIDITY, HTMLSelectElement: VALIDITY, HTMLTextAreaElement: VALIDITY, HTMLButtonElement: VALIDITY,
+  HTMLCanvasElement: ['getContext', 'toDataURL', 'toBlob'],
+  HTMLDialogElement: ['show', 'showModal', 'close'],
+};
+function interfaceMethod(name: string): JSFunction {
+  const method: JSFunction = createNativeFunction(name, (self, args) => {
+    const own = self && typeof self === 'object' ? (self as JSObject).properties?.get(name)?.value : undefined;
+    if (!own || typeof own !== 'object' || (own as JSFunction).type !== 'closure' || own === method) {
+      throw new TypeError(`Failed to execute '${name}': Illegal invocation`);
+    }
+    return callJSFunction(own as JSFunction, self, args);
+  });
+  return method;
+}
+
+const interfaceProtos = new Map<string, JSObject>();
+export function interfacePrototype(name: string): JSObject {
+  let proto = interfaceProtos.get(name);
+  if (!proto) {
+    const parent = name in INTERFACE_PARENT ? INTERFACE_PARENT[name] : name === 'SVGElement' ? 'Element' : 'HTMLElement';
+    proto = sharedPrototype(createObject(parent ? interfacePrototype(parent) : null));
+    for (const m of INTERFACE_METHODS[name] ?? []) proto.properties.set(m, { value: interfaceMethod(m), writable: true, enumerable: false, configurable: true });
+    interfaceProtos.set(name, proto);
+  }
+  return proto;
+}
+
 // ── Animation Registry ─────────────────────────────────────────────────────
 // Maps element domId → active Animation[] for getAnimations().
 const elementAnimations = new Map<string, Animation[]>();
+/** The shown page's animations go with it (the registry outlives pages and kept their elements). */
+export function clearElementAnimations(): void {
+  elementAnimations.clear();
+}
 
 function getElementAnimations(domId: string): Animation[] {
   let list = elementAnimations.get(domId);
@@ -579,7 +907,7 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
   const cached = elementCache.get(el);
   if (cached) return cached;
 
-  const obj = createObject(null);
+  const obj = createObject(interfacePrototype(TAG_INTERFACE[el.tagName.toLowerCase()] ?? 'HTMLElement'));
 
   // Cache immediately to prevent infinite recursion on circular parent/child references
   elementCache.set(el, obj);
@@ -627,54 +955,13 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
       domTree.setTextContent(el, val);
     }),
   });
-
-  // children (element nodes only)
-  obj.properties.set('children', {
-    value: createArray(
-      el.children.filter((c): c is DomElement => c.nodeType === 'element')
-        .map(c => wrapElement(c, domTree))
-    ),
-    writable: false, enumerable: true, configurable: false,
-  });
-
-  // childNodes (all nodes)
-  obj.properties.set('childNodes', {
-    value: createArray(el.children.map(c =>
-      c.nodeType === 'element' ? wrapElement(c as DomElement, domTree) : wrapTextNode(c)
-    )),
-    writable: false, enumerable: true, configurable: false,
-  });
-
-  // parentNode
-  obj.properties.set('parentNode', {
-    value: el.parent && el.parent.nodeType === 'element'
-      ? wrapElement(el.parent as DomElement, domTree) : null,
-    writable: false, enumerable: true, configurable: false,
-  });
-
-  // firstChild
-  obj.properties.set('firstChild', {
-    value: el.children.length > 0
-      ? (el.children[0].nodeType === 'element'
-        ? wrapElement(el.children[0] as DomElement, domTree)
-        : wrapTextNode(el.children[0]))
-      : null,
-    writable: false, enumerable: true, configurable: false,
-  });
-
-  // innerHTML (read-only getter — returns concatenated child HTML)
-  obj.properties.set('innerHTML', {
-    value: getInnerHTML(el),
-    writable: true, enumerable: true, configurable: true,
-  });
-
-  // style
-  const styleObj = createObject(null);
-  const elStyle = el.computedStyle ?? new Map();
-  for (const [k, v] of elStyle) {
-    styleObj.properties.set(k, { value: v, writable: true, enumerable: true, configurable: true });
+  // `script.text = '…'` (how loaders fill a script they insert) only set a plain property, so the
+  // inserted script was empty and never ran. HTMLScriptElement.text is its text content.
+  if (el.tagName.toLowerCase() === 'script') {
+    const tc = obj.properties.get('textContent')!;
+    obj.properties.set('text', { ...tc, value: undefined });
   }
-  obj.properties.set('style', { value: styleObj, writable: true, enumerable: true, configurable: true });
+
 
   // getAttribute
   obj.properties.set('getAttribute', {
@@ -732,7 +1019,7 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
       const child = args[0] as JSObject;
       if (typeof child === 'object' && child !== null && '__domNode' in child) {
         const domNode = (child as JSObject & { __domNode: DomNode }).__domNode;
-        domTree.appendChild(el, domNode);
+        for (const n of expandFragment(domNode)) domTree.appendChild(el, n);
       }
       return args[0];
     }),
@@ -762,9 +1049,27 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
         const refNode = (typeof refChild === 'object' && refChild !== null && '__domNode' in refChild)
           ? (refChild as JSObject & { __domNode: DomNode }).__domNode
           : null;
-        domTree.insertBefore(el, newNode, refNode);
+        for (const n of expandFragment(newNode)) domTree.insertBefore(el, n, refNode);
       }
       return args[0];
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+
+  // replaceChild(new, old): new takes old's place; returns old. It was missing, so a page swapping a failed
+  // image for a fallback threw in its error handler (Bing).
+  obj.properties.set('replaceChild', {
+    value: createNativeFunction('replaceChild', (_this, args) => {
+      const newChild = args[0] as JSObject;
+      const oldChild = args[1] as JSObject;
+      const node = (v: JSObject): DomNode | null => (typeof v === 'object' && v !== null && '__domNode' in v) ? (v as JSObject & { __domNode: DomNode }).__domNode : null;
+      const newNode = node(newChild);
+      const oldNode = node(oldChild);
+      if (newNode && oldNode && oldNode.parent === el && newNode !== oldNode) {
+        for (const n of expandFragment(newNode)) domTree.insertBefore(el, n, oldNode);
+        domTree.removeChild(el, oldNode);
+      }
+      return args[1];
     }),
     writable: true, enumerable: true, configurable: true,
   });
@@ -784,18 +1089,12 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
     value: createNativeFunction('addEventListener', (_this, args) => {
       const type = toString(args[0]);
       const fn = args[1] as JSFunction;
-      const opts = args[2];
-      const capture = typeof opts === 'boolean' ? opts
-        : (opts && typeof opts === 'object' && 'value' in opts) ? false
-        : (opts && typeof opts === 'object' && typeof opts === 'object')
-          ? toBoolean((opts as JSObject).properties?.get('capture')?.value ?? false)
-          : false;
-      const once = (opts && typeof opts === 'object' && typeof opts === 'object' && 'properties' in opts)
-        ? toBoolean((opts as JSObject).properties?.get('once')?.value ?? false)
-        : false;
+      const { capture, once, signal } = listenerOptions(args[2]);
       const entries = getDomListeners(el);
       const dup = entries.find(e => e.type === type && e.fn === fn && e.capture === capture);
-      if (!dup) entries.push({ type, fn, capture, once, thisArg: _this });
+      if (!dup && bindListenerSignal(signal, () => { const i = entries.findIndex(e => e.type === type && e.fn === fn && e.capture === capture); if (i >= 0) entries.splice(i, 1); })) {
+        entries.push({ type, fn, capture, once, thisArg: _this });
+      }
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -804,13 +1103,7 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
   // removeEventListener
   obj.properties.set('removeEventListener', {
     value: createNativeFunction('removeEventListener', (_this, args) => {
-      const type = toString(args[0]);
-      const fn = args[1] as JSFunction;
-      const opts = args[2];
-      const capture = typeof opts === 'boolean' ? opts : false;
-      const entries = getDomListeners(el);
-      const idx = entries.findIndex(e => e.type === type && e.fn === fn && e.capture === capture);
-      if (idx !== -1) entries.splice(idx, 1);
+      removeDomListener(el, args);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -834,10 +1127,13 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
       // When composed=true, cross shadow boundaries to the host element.
       const composed = evt.properties.get('composed')?.value === true;
       const ancestors: DomNode[] = [];
+      let docNode: DomNode | null = null;
       let cur: DomNode | null = el.parent;
       while (cur) {
         if (cur.nodeType === 'element') {
           ancestors.push(cur);
+        } else if (cur.nodeType === 'document') {
+          docNode = cur;
         }
         // Shadow root boundary: a fragment node with a host (e.g. shadow root).
         // When composed=false, stop here; when composed=true, jump to host.
@@ -858,9 +1154,17 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
       const wrappedTarget = wrapElement(el, domTree);
       evt.properties.set('target', { value: wrappedTarget, writable: false, enumerable: true, configurable: false });
 
+      // The document is the last stop of bubbling and the first of capture. Element events never
+      // reached it, so `document.addEventListener('click', …)` delegation saw no real click.
+      const docTarget = docNode ? documentObjects.get(docNode) ?? null : null;
+
       // ── CAPTURE PHASE: root → parent-of-target ──
       evt.properties.set('eventPhase', { value: 1, writable: true, enumerable: true, configurable: false });
-      for (let i = ancestors.length - 1; i >= 0; i--) {
+      if (docNode && docTarget) {
+        evt.properties.set('currentTarget', { value: docTarget, writable: true, enumerable: true, configurable: false });
+        invokeDomListeners(docNode, eventType, evt, true);
+      }
+      for (let i = ancestors.length - 1; i >= 0 && !eventFlags(evt).__stopPropagation; i--) {
         const ancestor = ancestors[i];
         const wrapped = wrapElement(ancestor as DomElement, domTree);
         evt.properties.set('currentTarget', { value: wrapped, writable: true, enumerable: true, configurable: false });
@@ -887,12 +1191,17 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
           if (invokeDomListeners(ancestor, eventType, evt, false)) break;
           if (eventFlags(evt).__stopPropagation) break;
         }
+        if (docNode && docTarget && !eventFlags(evt).__stopPropagation) {
+          evt.properties.set('currentTarget', { value: docTarget, writable: true, enumerable: true, configurable: false });
+          invokeDomListeners(docNode, eventType, evt, false);
+        }
       }
 
       // Cleanup
       evt.properties.set('currentTarget', { value: null, writable: true, enumerable: true, configurable: false });
       evt.properties.set('eventPhase', { value: 0, writable: true, enumerable: true, configurable: false });
       cleanupDomOnceListeners(el);
+      if (docNode) cleanupDomOnceListeners(docNode);
       for (const ancestor of ancestors) cleanupDomOnceListeners(ancestor);
 
       return !eventFlags(evt).__defaultPrevented;
@@ -900,13 +1209,9 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
     writable: true, enumerable: true, configurable: true,
   });
 
-  // matches (simple selector matching)
+  // matches — was `querySelector(sel) === el`, true only for the first match in the document
   obj.properties.set('matches', {
-    value: createNativeFunction('matches', (_this, args) => {
-      const sel = toString(args[0]);
-      const matched = domTree.querySelector(sel);
-      return matched === el;
-    }),
+    value: createNativeFunction('matches', (_this, args) => domTree.querySelectorAll(toString(args[0]), topAncestor(el)).includes(el)),
     writable: true, enumerable: true, configurable: true,
   });
 
@@ -1153,6 +1458,9 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
     writable: true, enumerable: true, configurable: true,
   });
 
+  defineTreeApis(obj, el, domTree);
+  defineElementExtras(obj, el, domTree);
+
   // ── Web Animations API: getAnimations() ──
   obj.properties.set('getAnimations', {
     value: createNativeFunction('getAnimations', () => {
@@ -1219,7 +1527,10 @@ function wrapPattern(p: any): JSObject {
 function wrapImageData(d: { data: Uint8ClampedArray; width: number; height: number }): JSObject {
   const obj = createObject(null);
   (obj as unknown as CanvasExtensions).__raw = d;
-  obj.properties.set('data', { value: d.data as unknown as JSValue, writable: false, enumerable: true, configurable: false });
+  // A page Uint8ClampedArray over the same bytes. The host array was handed over as it was, so
+  // `imageData.data[3]` was undefined to page scripts (no property map) and pixel reads failed;
+  // the shared memory keeps in-place edits + putImageData working.
+  obj.properties.set('data', { value: wrapNativeTypedArray(d.data), writable: false, enumerable: true, configurable: false });
   obj.properties.set('width', { value: d.width, writable: false, enumerable: true, configurable: false });
   obj.properties.set('height', { value: d.height, writable: false, enumerable: true, configurable: false });
   return obj;
@@ -1583,12 +1894,795 @@ function wrapCanvasContext(ctx: CanvasRenderingContext2D): JSObject {
   return obj;
 }
 
-function wrapTextNode(node: DomNode): JSObject {
-  const obj = createObject(null);
+// ─────────────────────────────────────────────────────────────────────────────
+// TREE APIS: live navigation getters, selectors, HTML insertion, ChildNode/ParentNode
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `node.ownerDocument`: the page's document object (a node not inserted yet belongs to the document that made it). It
+ * was missing on every node: React reads `node.ownerDocument.readyState` and GitHub's core bundle stopped there.
+ */
+function ownerDocumentOf(node: DomNode, domTree: IDomTree): JSValue {
+  const owner = domTree.getOwnerDocument(node);
+  const page = domTree.getDocument();
+  return (owner && documentObjects.get(owner)) ?? (page && documentObjects.get(page)) ?? lastDocumentObject ?? null;
+}
+
+
+// ── Custom elements ────────────────────────────────────────────────────────
+// `customElements.define(name, class extends HTMLElement {…})` used to only record the class: no element was ever
+// built from it, so `document.createElement("turbo-frame").delegate` was undefined (GitHub's core bundle stopped
+// there) and no component's connectedCallback ever ran. Now, as in browsers:
+// - createElement(name) of a defined name constructs the class; `super()` adopts the new element (HTMLElement's
+//   constructor hands it over), and the element's JS object is the instance from then on;
+// - define() upgrades the matching elements already in the document;
+// - elements inserted later (innerHTML, appendChild) are upgraded; connected/disconnected/attributeChanged callbacks run.
+
+/** The shown page's registry (one page per renderer), set by customElements. */
+let customElementRegistry: Map<string, JSObject> | null = null;
+let customElementTree: IDomTree | null = null;
+const customElementInstances = new WeakSet<DomElement>();
+let pendingCustomElement: DomElement | null = null;
+
+export function setCustomElementRegistry(registry: Map<string, JSObject> | null): void {
+  customElementRegistry = registry;
+}
+
+/** HTMLElement's constructor during a custom element's construction: the element being built (else null). */
+export function takePendingCustomElement(): JSObject | null {
+  const el = pendingCustomElement;
+  if (!el || !customElementTree) return null;
+  pendingCustomElement = null;
+  return wrapElement(el, customElementTree);
+}
+
+function lookupMember(obj: JSObject, name: string): JSValue {
+  for (let o: JSObject | null = obj; o; o = o.prototype) {
+    const d = o.properties?.get(name) ?? (o === obj && o.type === 'class' ? inheritedStatic(o, name) : undefined);
+    if (d) return d.getter ? callJSFunction(d.getter, obj, []) : d.value;
+  }
+  return undefined;
+}
+
+function reaction(el: DomElement, name: string, args: JSValue[]): void {
+  const obj = elementCache.get(el);
+  const fn = obj ? lookupMember(obj, name) : undefined;
+  if (!fn || typeof fn !== 'object') return;
+  try { callJSFunction(fn as JSFunction, obj!, args); } catch (err) {
+    const at = (getGlobalCaller() as { lastLoc?: { line: number; column: number } | null } | null)?.lastLoc;
+    console.error(`[ScriptEngine] Error in <${el.tagName.toLowerCase()}> ${name}: ${err instanceof Error ? err.message : String(err)}${at ? ` (at line ${at.line}:${at.column})` : ''}`);
+  }
+}
+
+/** Builds the element's object from its registered class (once). Returns false when the name is not defined. */
+function upgradeElement(el: DomElement): boolean {
+  if (customElementInstances.has(el)) return true;
+  const ctor = customElementRegistry?.get(el.tagName.toLowerCase());
+  if (!ctor || !customElementTree) return false;
+  customElementInstances.add(el);
+  const previous = pendingCustomElement;
+  pendingCustomElement = el;
+  try {
+    const instance = constructJS(ctor as unknown as JSValue, []);
+    if (instance && typeof instance === 'object') elementCache.set(el, instance as JSObject);
+  } catch (err) {
+    const at = (getGlobalCaller() as { lastLoc?: { line: number; column: number } | null } | null)?.lastLoc;
+    console.error(`[ScriptEngine] Error constructing <${el.tagName.toLowerCase()}>: ${err instanceof Error ? err.message : String(err)}${at ? ` (at line ${at.line}:${at.column})` : ''}`);
+  } finally {
+    pendingCustomElement = previous;
+  }
+  // Attributes present before the upgrade are reported, as browsers do.
+  const observed = lookupMember(ctor, 'observedAttributes');
+  const names = observed && typeof observed === 'object' ? [...((observed as JSObject).properties ?? [])].filter(([k]) => /^\d+$/.test(k)).map(([, d]) => toString(d.value)) : [];
+  for (const n of names) if (el.attributes.has(n)) reaction(el, 'attributeChangedCallback', [n, null, el.attributes.get(n) ?? null]);
+  return true;
+}
+
+function forEachElement(node: DomNode, fn: (el: DomElement) => void): void {
+  if (node.nodeType !== 'element') return;
+  fn(node as DomElement);
+  for (const c of node.children) forEachElement(c, fn);
+}
+
+/** customElements.define(name): elements with that name already in the document are upgraded (and connected). */
+export function upgradeDefinedElements(name: string): void {
+  const tree = customElementTree;
+  if (!tree) return;
+  for (const el of tree.getElementsByTagName(name)) {
+    if (customElementInstances.has(el)) continue;
+    if (upgradeElement(el) && tree.isConnected(el)) reaction(el, 'connectedCallback', []);
+  }
+}
+
+/** createElement: a defined name is built from its class. */
+export function constructIfCustom(el: DomElement): void {
+  if (customElementRegistry?.has(el.tagName.toLowerCase())) upgradeElement(el);
+}
+
+/** Lifecycle reactions for the page's elements; returns the function that stops them (page cleanup). */
+export function installCustomElementReactions(domTree: IDomTree): () => void {
+  customElementTree = domTree;
+  const off = domTree.onMutation?.((change) => {
+    if (!customElementRegistry || customElementRegistry.size === 0) return;
+    if (change.type === 'childList') {
+      if (change.added) forEachElement(change.added, (el) => {
+        const custom = upgradeElement(el);
+        if (custom && domTree.isConnected(el)) reaction(el, 'connectedCallback', []);
+      });
+      if (change.removed) forEachElement(change.removed, (el) => {
+        if (customElementInstances.has(el)) reaction(el, 'disconnectedCallback', []);
+      });
+    } else if (change.type === 'attributes' && change.target.nodeType === 'element') {
+      const el = change.target as DomElement;
+      if (!customElementInstances.has(el)) return;
+      const ctor = customElementRegistry.get(el.tagName.toLowerCase());
+      const observed = ctor ? lookupMember(ctor, 'observedAttributes') : undefined;
+      const name = change.attributeName ?? '';
+      const list = observed && typeof observed === 'object' ? [...((observed as JSObject).properties ?? [])].filter(([k]) => /^\d+$/.test(k)).map(([, d]) => toString(d.value)) : [];
+      if (list.includes(name)) reaction(el, 'attributeChangedCallback', [name, change.oldValue ?? null, el.attributes.get(name) ?? null]);
+    }
+  });
+  return () => {
+    off?.();
+    if (customElementTree === domTree) customElementTree = null;
+    customElementRegistry = null;
+  };
+}
+
+export function wrapNode(node: DomNode | null | undefined, domTree: IDomTree): JSValue {
+  if (!node) return null;
+  return node.nodeType === 'element' ? wrapElement(node as DomElement, domTree) : wrapTextNode(node, domTree);
+}
+
+function isDescendantOf(node: DomNode, ancestor: DomElement): boolean {
+  for (let n = node.parent; n; n = n.parent) if (n === ancestor) return true;
+  return false;
+}
+
+/** Parses an HTML string into detached DOM nodes, applying setAttribute's safety rules. */
+function parseHtmlFragment(html: string, domTree: IDomTree): DomNode[] {
+  if (!domTree.parseFragment) return [];
+  const body = new HtmlParser().parse(`<!doctype html><html><body>${html}</body></html>`).document.bodyElement;
+  const nodes = domTree.parseFragment(body?.children ?? []);
+  const scrub = (n: DomNode): void => {
+    if (n.nodeType !== 'element') return;
+    const attrs = (n as DomElement).attributes as Map<string, string>;
+    for (const [name, value] of [...attrs]) {
+      if (isEventHandlerAttribute(name) || (isUrlAttribute(name) && isBlockedUrlScheme(value))) attrs.delete(name);
+    }
+    for (const c of n.children) scrub(c);
+  };
+  nodes.forEach(scrub);
+  return nodes;
+}
+
+/** ParentNode/ChildNode arguments: nodes as-is, anything else becomes a text node. */
+function argsToNodes(args: JSValue[]): DomNode[] {
+  return args.flatMap((a) =>
+    typeof a === 'object' && a !== null && '__domNode' in a
+      ? expandFragment((a as JSObject & { __domNode: DomNode }).__domNode)
+      : [makeTextNode(toString(a), null)]);
+}
+
+const FRAGMENT_TAG = '#document-fragment';
+/** Each <template>'s content fragment. */
+const templateContents = new WeakMap<DomElement, DomElement>();
+
+/** Default actions the browser performs for script-initiated activation (set by the browser window). */
+export interface ActivationHandler {
+  /** What a click that was not cancelled does: follow a link, tick a box, submit a form… */
+  activate(el: DomElement): void;
+  /** Submit a form; `fireSubmitEvent` false for `form.submit()`. */
+  submit(form: DomElement, submitter: DomElement | null, fireSubmitEvent: boolean): void;
+}
+let activationHandler: ActivationHandler | null = null;
+export function setActivationHandler(handler: ActivationHandler | null): void {
+  activationHandler = handler;
+}
+
+/** A DocumentFragment inserts its children, and is left empty. */
+function expandFragment(node: DomNode): DomNode[] {
+  if (node.nodeType !== 'element' || (node as DomElement).tagName !== FRAGMENT_TAG) return [node];
+  const kids = [...(node as DomElement).children];
+  (node as { children: DomNode[] }).children = [];
+  return kids;
+}
+
+const camelToKebab = (k: string): string => (k === 'cssFloat' ? 'float' : k.startsWith('--') ? k : k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
+const kebabToCamel = (k: string): string => k.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());
+
+function parseInlineStyle(css: string): Map<string, string> {
+  const m = new Map<string, string>();
+  // Outside parentheses and strings: a ';' inside url(data:…;base64,…) belongs to the value.
+  for (const part of splitOnSemicolon(css)) {
+    const i = part.indexOf(':');
+    if (i > 0) m.set(part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim());
+  }
+  return m;
+}
+
+/**
+ * element.style: reads and writes go to the element's style attribute, which the cascade applies.
+ * It was a snapshot of computed values, so `el.style.display = "none"` changed nothing on screen.
+ */
+class StyleDeclarationMap extends Map<string, PropertyDescriptor> {
+  constructor(private readonly el: DomElement, private readonly domTree: IDomTree) { super(); }
+  decls(): Map<string, string> { return parseInlineStyle(this.el.attributes.get('style') ?? ''); }
+  write(m: Map<string, string>): void {
+    const css = [...m].map(([k, v]) => `${k}: ${v}`).join('; ');
+    if (css) this.domTree.setAttribute(this.el, 'style', css);
+    else this.domTree.removeAttribute(this.el, 'style');
+  }
+  setDecl(name: string, value: JSValue): void {
+    const m = this.decls();
+    const v = value === null || value === undefined ? '' : toString(value).trim();
+    if (v === '') m.delete(camelToKebab(name)); else m.set(camelToKebab(name), v);
+    this.write(m);
+  }
+  override get(key: string): PropertyDescriptor | undefined {
+    const own = super.get(key);
+    if (own || key.startsWith('Symbol(')) return own;
+    return { value: this.decls().get(camelToKebab(key)) ?? '', writable: true, enumerable: true, configurable: true };
+  }
+  override has(key: string): boolean { return super.has(key) || this.decls().has(camelToKebab(key)); }
+  override set(key: string, desc: PropertyDescriptor): this {
+    if (super.has(key) || desc.getter || desc.setter) return super.set(key, desc);
+    this.setDecl(key, desc.value);
+    return this;
+  }
+  override *[Symbol.iterator](): MapIterator<[string, PropertyDescriptor]> {
+    yield* super[Symbol.iterator]();
+    for (const [k, v] of this.decls()) yield [kebabToCamel(k), { value: v, writable: true, enumerable: true, configurable: true }];
+  }
+}
+
+/** element.dataset: data-* attributes by camelCase name (it was missing). */
+class DatasetMap extends Map<string, PropertyDescriptor> {
+  constructor(private readonly el: DomElement, private readonly domTree: IDomTree) { super(); }
+  private attr(key: string): string { return 'data-' + key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()); }
+  override get(key: string): PropertyDescriptor | undefined {
+    const v = this.el.attributes.get(this.attr(key));
+    return v === undefined ? undefined : { value: v, writable: true, enumerable: true, configurable: true };
+  }
+  override has(key: string): boolean { return this.el.attributes.has(this.attr(key)); }
+  override set(key: string, desc: PropertyDescriptor): this { this.domTree.setAttribute(this.el, this.attr(key), toString(desc.value)); return this; }
+  override delete(key: string): boolean { const had = this.has(key); if (had) this.domTree.removeAttribute(this.el, this.attr(key)); return had; }
+  override *[Symbol.iterator](): MapIterator<[string, PropertyDescriptor]> {
+    for (const [k, v] of this.el.attributes) if (k.startsWith('data-')) yield [kebabToCamel(k.slice(5)), { value: v, writable: true, enumerable: true, configurable: true }];
+  }
+  override keys(): MapIterator<string> { return [...this].map(([k]) => k)[Symbol.iterator]() as MapIterator<string>; }
+  override entries(): MapIterator<[string, PropertyDescriptor]> { return [...this][Symbol.iterator]() as MapIterator<[string, PropertyDescriptor]>; }
+}
+
+/** Element APIs pages call constantly; calling a missing method now throws, so these matter. */
+function defineElementExtras(obj: JSObject, el: DomElement, domTree: IDomTree): void {
+  const method = (name: string, fn: (args: JSValue[]) => JSValue): void => {
+    obj.properties.set(name, { value: createNativeFunction(name, (_this, args) => fn(args)), writable: true, enumerable: true, configurable: true });
+  };
+  const nodeOf = (v: JSValue): DomNode | null => (typeof v === 'object' && v !== null && '__domNode' in v ? (v as JSObject & { __domNode: DomNode }).__domNode : null);
+
+  // style
+  const style = createObject(null);
+  const decls = new StyleDeclarationMap(el, domTree);
+  style.properties = decls;
+  // Methods and cssText go straight into the map (our set() would treat them as CSS properties).
+  Map.prototype.set.call(decls, 'setProperty', { value: createNativeFunction('setProperty', (_t, a) => { decls.setDecl(toString(a[0]), a[1]); return undefined; }), writable: true, enumerable: false, configurable: true });
+  Map.prototype.set.call(decls, 'getPropertyValue', { value: createNativeFunction('getPropertyValue', (_t, a) => decls.decls().get(camelToKebab(toString(a[0]))) ?? ''), writable: true, enumerable: false, configurable: true });
+  Map.prototype.set.call(decls, 'removeProperty', { value: createNativeFunction('removeProperty', (_t, a) => { const k = camelToKebab(toString(a[0])); const m = decls.decls(); const old = m.get(k) ?? ''; m.delete(k); decls.write(m); return old; }), writable: true, enumerable: false, configurable: true });
+  Map.prototype.set.call(decls, 'getPropertyPriority', { value: createNativeFunction('getPropertyPriority', () => ''), writable: true, enumerable: false, configurable: true });
+  Map.prototype.set.call(decls, 'cssText', {
+    value: undefined, writable: true, enumerable: false, configurable: true,
+    getter: createNativeFunction('get cssText', () => el.attributes.get('style') ?? ''),
+    setter: createNativeFunction('set cssText', (_t, a) => { decls.write(parseInlineStyle(toString(a[0]))); return undefined; }),
+  });
+  obj.properties.set('style', {
+    value: style, writable: true, enumerable: true, configurable: true,
+    getter: createNativeFunction('get style', () => style),
+    setter: createNativeFunction('set style', (_t, a) => { decls.write(parseInlineStyle(toString(a[0]))); return undefined; }),
+  });
+
+  // classList
+  const classes = (): string[] => (el.attributes.get('class') ?? '').split(/\s+/).filter(Boolean);
+  const writeClasses = (list: string[]): void => { domTree.setAttribute(el, 'class', list.join(' ')); };
+  const classList = createObject(null);
+  const cmethod = (name: string, fn: (args: JSValue[]) => JSValue) =>
+    classList.properties.set(name, { value: createNativeFunction(name, (_t, a) => fn(a)), writable: true, enumerable: false, configurable: true });
+  cmethod('add', (a) => { const l = classes(); for (const n of a.map(toString)) if (!l.includes(n)) l.push(n); writeClasses(l); return undefined; });
+  cmethod('remove', (a) => { const rm = a.map(toString); writeClasses(classes().filter((c) => !rm.includes(c))); return undefined; });
+  cmethod('contains', (a) => classes().includes(toString(a[0])));
+  cmethod('toggle', (a) => {
+    const n = toString(a[0]); const l = classes(); const has = l.includes(n);
+    const want = a.length > 1 && a[1] !== undefined ? toBoolean(a[1]) : !has;
+    if (want && !has) writeClasses([...l, n]);
+    if (!want && has) writeClasses(l.filter((c) => c !== n));
+    return want;
+  });
+  cmethod('replace', (a) => { const l = classes(); const i = l.indexOf(toString(a[0])); if (i < 0) return false; l[i] = toString(a[1]); writeClasses([...new Set(l)]); return true; });
+  cmethod('item', (a) => classes()[toNumber(a[0])] ?? null);
+  cmethod('forEach', (a) => { classes().forEach((c, i) => callJSFunction(a[0] as JSFunction, a[1], [c, i, classList])); return undefined; });
+  cmethod('toString', () => el.attributes.get('class') ?? '');
+  for (const name of ['values', 'keys', 'entries', ITERATOR_KEY]) {
+    cmethod(name, () => createIteratorArray(name === 'entries' ? classes().map((c, i) => createArray([i, c])) : name === 'keys' ? classes().map((_c, i) => i) : classes()));
+  }
+  classList.properties.set('length', { value: 0, writable: false, enumerable: false, configurable: true, getter: createNativeFunction('get length', () => classes().length) });
+  classList.properties.set('value', {
+    value: '', writable: true, enumerable: false, configurable: true,
+    getter: createNativeFunction('get value', () => el.attributes.get('class') ?? ''),
+    setter: createNativeFunction('set value', (_t, a) => { domTree.setAttribute(el, 'class', toString(a[0])); return undefined; }),
+  });
+  obj.properties.set('classList', { value: classList, writable: false, enumerable: true, configurable: true });
+
+  // dataset
+  const dataset = createObject(null);
+  dataset.properties = new DatasetMap(el, domTree);
+  obj.properties.set('dataset', { value: dataset, writable: false, enumerable: true, configurable: true });
+
+  const fire = (type: string, bubbles: boolean): boolean => {
+    const evt = createEventObject(type, obj, { bubbles, cancelable: true });
+    const dispatch = obj.properties.get('dispatchEvent')?.value;
+    if (dispatch && typeof dispatch === 'object') return callJSFunction(dispatch as JSFunction, obj, [evt]) !== false;
+    return true;
+  };
+  method('contains', (a) => { for (let n = nodeOf(a[0]); n; n = n.parent as DomNode | null) if (n === el) return true; return false; });
+  // el.click(): the event, then (unless a listener cancelled it) the default action — a scripted
+  // click on a link or a submit button used to do nothing.
+  method('click', () => { if (fire('click', true)) { toggleDetails(el, domTree); activationHandler?.activate(el); } return undefined; });
+  if (el.tagName.toLowerCase() === 'form') {
+    method('submit', () => { activationHandler?.submit(el, null, false); return undefined; });
+    method('requestSubmit', (a) => { activationHandler?.submit(el, nodeOf(a[0]) as DomElement | null, true); return undefined; });
+    method('reset', () => {
+      // Back to the markup's values (formValue/formChecked hold what the user changed).
+      const walk = (n: DomNode): void => {
+        for (const c of (n as DomElement).children ?? []) {
+          if (c.nodeType !== 'element') continue;
+          delete (c as DomElement).formValue;
+          delete (c as DomElement).formChecked;
+          walk(c);
+        }
+      };
+      walk(el);
+      fire('reset', true);
+      return undefined;
+    });
+  }
+  method('focus', () => { fire('focus', false); fire('focusin', true); return undefined; });
+  method('blur', () => { fire('blur', false); fire('focusout', true); return undefined; });
+  for (const name of ['scrollIntoView', 'scrollTo', 'scrollBy', 'scroll', 'setPointerCapture', 'releasePointerCapture', 'normalize']) method(name, () => undefined);
+  method('toggleAttribute', (a) => {
+    const n = toString(a[0]); const has = el.attributes.has(n);
+    const want = a.length > 1 && a[1] !== undefined ? toBoolean(a[1]) : !has;
+    if (want && !has) domTree.setAttribute(el, n, '');
+    if (!want && has) domTree.removeAttribute(el, n);
+    return want;
+  });
+  method('hasChildNodes', () => el.children.length > 0);
+  method('getClientRects', () => {
+    const rect = obj.properties.get('getBoundingClientRect')?.value;
+    return createArray(rect && typeof rect === 'object' ? [callJSFunction(rect as JSFunction, obj, [])] : []);
+  });
+  method('replaceWith', (a) => {
+    const parent = el.parent as DomElement | null;
+    if (!parent) return undefined;
+    for (const n of argsToNodes(a)) domTree.insertBefore(parent, n, el);
+    domTree.removeChild(parent, el);
+    return undefined;
+  });
+  method('insertAdjacentElement', (a) => {
+    const node = nodeOf(a[1]);
+    if (!node) return null;
+    const where = toString(a[0]).toLowerCase();
+    const parent = el.parent as DomElement | null;
+    if (where === 'beforebegin' && parent) domTree.insertBefore(parent, node, el);
+    else if (where === 'afterend' && parent) domTree.insertBefore(parent, node, (parent.children[parent.children.indexOf(el) + 1] as DomNode | undefined) ?? null);
+    else if (where === 'afterbegin') domTree.insertBefore(el, node, el.children[0] ?? null);
+    else if (where === 'beforeend') domTree.appendChild(el, node);
+    else return null;
+    return a[1];
+  });
+  method('getElementsByTagName', (a) => {
+    const tag = toString(a[0]).toLowerCase();
+    const out: JSValue[] = [];
+    const walk = (n: DomNode): void => {
+      for (const c of (n as DomElement).children ?? []) {
+        if (c.nodeType !== 'element') continue;
+        if (tag === '*' || (c as DomElement).tagName.toLowerCase() === tag) out.push(wrapElement(c as DomElement, domTree));
+        walk(c);
+      }
+    };
+    walk(el);
+    return createArray(out);
+  });
+}
+
+function defineTreeApis(obj: JSObject, el: DomElement, domTree: IDomTree): void {
+  const getter = (name: string, fn: () => JSValue): void => {
+    obj.properties.set(name, {
+      value: undefined, writable: false, enumerable: true, configurable: true,
+      getter: createNativeFunction(`get ${name}`, fn),
+    });
+  };
+  const method = (name: string, fn: (args: JSValue[]) => JSValue): void => {
+    obj.properties.set(name, {
+      value: createNativeFunction(name, (_this, args) => fn(args)),
+      writable: true, enumerable: true, configurable: true,
+    });
+  };
+  const elementChildren = (): DomElement[] => el.children.filter((c): c is DomElement => c.nodeType === 'element');
+  const parentEl = (): DomElement | null => (el.parent && el.parent.nodeType === 'element' ? el.parent as DomElement : null);
+  const siblings = (): DomNode[] => el.parent?.children ?? [];
+  const insertAll = (parent: DomElement, nodes: DomNode[], ref: DomNode | null): void => {
+    for (const n of nodes) domTree.insertBefore(parent, n, ref);
+  };
+
+  // Live navigation (these were values captured when the wrapper was first made, and the
+  // wrapper is cached per element, so scripts saw the old tree after every change).
+  getter('children', () => createArray(elementChildren().map((c) => wrapElement(c, domTree))));
+  getter('childNodes', () => createArray(el.children.map((c) => wrapNode(c, domTree))));
+  getter('childElementCount', () => elementChildren().length);
+  // el.attributes (NamedNodeMap): by index, by name, length, item/getNamedItem, iteration. It was undefined, so
+  // jQuery 1.9.1's support test died ("reading 'onsubmit'" of undefined) and took microsoft.com's scripts with it.
+  // ponytail: a snapshot per read, and Attr.value writes don't reach the element; make it live if a page needs that.
+  getter('attributes', () => {
+    const attrs = [...el.attributes].map(([name, value]) => {
+      const a = createObject(null);
+      for (const [k, v] of [['name', name], ['localName', name], ['nodeName', name], ['value', value], ['nodeValue', value], ['specified', true], ['nodeType', 2], ['ownerElement', obj]] as const) {
+        a.properties.set(k, { value: v, writable: false, enumerable: true, configurable: true });
+      }
+      return a;
+    });
+    const map = createArray(attrs);
+    const named = (n: JSValue) => attrs.find((a) => a.properties.get('name')!.value === toString(n).toLowerCase()) ?? null;
+    attrs.forEach((a) => { const n = a.properties.get('name')!.value as string; if (!map.properties.has(n)) map.properties.set(n, { value: a, writable: false, enumerable: false, configurable: true }); });
+    map.properties.set('item', { value: createNativeFunction('item', (_t, a) => attrs[toNumber(a[0])] ?? null), writable: true, enumerable: false, configurable: true });
+    map.properties.set('getNamedItem', { value: createNativeFunction('getNamedItem', (_t, a) => named(a[0])), writable: true, enumerable: false, configurable: true });
+    return map;
+  });
+
+  // Layout geometry. offsetWidth/clientWidth were undefined, so script-measured UI (menus sized to
+  // their content, carousels, sticky headers, "is it overflowing?" checks) computed NaN and broke.
+  const box = () => el.layoutBox;
+  const offsetParentEl = (): DomElement | null => {
+    for (let p = parentEl(); p; p = p.parent && p.parent.nodeType === 'element' ? p.parent as DomElement : null) {
+      const pos = p.computedStyle?.get('position') ?? 'static';
+      if (pos !== 'static' || p.tagName.toLowerCase() === 'body') return p;
+    }
+    return null;
+  };
+  getter('offsetWidth', () => Math.round(box()?.width ?? 0));
+  getter('offsetHeight', () => Math.round(box()?.height ?? 0));
+  getter('offsetLeft', () => Math.round((box()?.x ?? 0) - (offsetParentEl()?.layoutBox?.x ?? 0)));
+  getter('offsetTop', () => Math.round((box()?.y ?? 0) - (offsetParentEl()?.layoutBox?.y ?? 0)));
+  getter('offsetParent', () => wrapNode(offsetParentEl(), domTree));
+  // The root element's client size is the viewport's (CSSOM View §6): `documentElement.clientWidth`, the usual way
+  // scripts read the viewport width, was 0.
+  const isRoot = () => el.tagName.toLowerCase() === 'html' && el.parent?.nodeType !== 'element';
+  const clientW = () => { if (isRoot()) return Math.round(rootViewport().width); const b = box(); return b ? Math.round(b.width - b.borderLeft - b.borderRight) : 0; };
+  const clientH = () => { if (isRoot()) return Math.round(rootViewport().height); const b = box(); return b ? Math.round(b.height - b.borderTop - b.borderBottom) : 0; };
+  getter('clientWidth', clientW);
+  getter('clientHeight', clientH);
+  getter('clientLeft', () => Math.round(box()?.borderLeft ?? 0));
+  getter('clientTop', () => Math.round(box()?.borderTop ?? 0));
+  // ponytail: no per-element scrolling yet, so the scroll size is the client size.
+  getter('scrollWidth', clientW);
+  getter('scrollHeight', clientH);
+
+  getter('outerHTML', () => outerHTMLOf(el));
+  obj.properties.set('innerText', {
+    value: undefined, writable: true, enumerable: true, configurable: true,
+    // ponytail: the text content, without CSS-aware line breaks or hidden-element skipping.
+    getter: createNativeFunction('get innerText', () => textOf(el)),
+    setter: createNativeFunction('set innerText', (_t, args) => {
+      const val = toString(args[0]);
+      (el as { children: DomNode[] }).children = [makeTextNode(val, el)];
+      domTree.setTextContent(el, val);
+      return undefined;
+    }),
+  });
+  method('getAttributeNames', () => createArray([...el.attributes.keys()]));
+  obj.properties.set('nodeType', { value: 1, writable: false, enumerable: true, configurable: true });
+  if (!obj.properties.has('nodeName')) getter('nodeName', () => el.tagName.toUpperCase());
+  // DOM §4.4: preceding 2, following 4, contains 8, contained-by 16.
+  method('compareDocumentPosition', (args) => {
+    const other = domNodeOf(args[0]);
+    if (!other || other === el) return 0;
+    const chain = (n: DomNode): DomNode[] => { const out: DomNode[] = []; for (let c: DomNode | null = n; c; c = c.parent) out.unshift(c); return out; };
+    const a = chain(el), b = chain(other);
+    if (a[0] !== b[0]) return 1 | 32; // disconnected
+    if (b.includes(el)) return 4 | 16;  // other is inside el: follows and is contained
+    if (a.includes(other)) return 2 | 8;  // other contains el: precedes and contains
+    let i = 0;
+    while (a[i] === b[i]) i++;
+    const parent = a[i - 1]!;
+    return parent.children.indexOf(a[i]!) < parent.children.indexOf(b[i]!) ? 4 : 2;
+  });
+
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'select') {
+    const options = (): DomElement[] => {
+      const out: DomElement[] = [];
+      const walk = (n: DomElement): void => { for (const c of n.children) if (c.nodeType === 'element') { const e = c as DomElement; if (e.tagName.toLowerCase() === 'option') out.push(e); else walk(e); } };
+      walk(el);
+      return out;
+    };
+    getter('options', () => createArray(options().map((o) => wrapElement(o, domTree))));
+    obj.properties.set('selectedIndex', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get selectedIndex', () => {
+        const opts = options();
+        const value = controlValue(el);
+        const i = opts.findIndex((o) => (o.attributes.get('value') ?? textOf(o).trim()) === value);
+        return i >= 0 ? i : (opts.length > 0 ? 0 : -1);
+      }),
+      setter: createNativeFunction('set selectedIndex', (_t, args) => {
+        const o = options()[Math.trunc(Number(args[0]))];
+        if (o) { setControlValue(el, o.attributes.get('value') ?? textOf(o).trim()); domTree.markDirty(el, 'paint'); }
+        return undefined;
+      }),
+    });
+  }
+  if (tag === 'form') {
+    // form.elements: its controls in tree order, also reachable by name.
+    getter('elements', () => {
+      const arr = createArray(formControlsOf(el).map((c) => wrapElement(c, domTree)));
+      for (const c of formControlsOf(el)) {
+        const name = c.attributes.get('name') ?? c.attributes.get('id');
+        if (name && !arr.properties.has(name)) arr.properties.set(name, { value: wrapElement(c, domTree), writable: false, enumerable: false, configurable: true });
+      }
+      return arr;
+    });
+  }
+  getter('parentNode', () => wrapNode(parentEl(), domTree));
+  getter('ownerDocument', () => ownerDocumentOf(el, domTree));
+  getter('parentElement', () => wrapNode(parentEl(), domTree));
+  getter('firstChild', () => wrapNode(el.children[0], domTree));
+  getter('lastChild', () => wrapNode(el.children[el.children.length - 1], domTree));
+  getter('firstElementChild', () => wrapNode(elementChildren()[0], domTree));
+  getter('lastElementChild', () => { const c = elementChildren(); return wrapNode(c[c.length - 1], domTree); });
+  getter('nextSibling', () => { const s = siblings(); return wrapNode(s[s.indexOf(el) + 1], domTree); });
+  getter('previousSibling', () => { const s = siblings(); return wrapNode(s[s.indexOf(el) - 1], domTree); });
+  getter('nextElementSibling', () => {
+    const s = siblings(); return wrapNode(s.slice(s.indexOf(el) + 1).find((n) => n.nodeType === 'element'), domTree);
+  });
+  getter('previousElementSibling', () => {
+    const s = siblings(); return wrapNode(s.slice(0, s.indexOf(el)).reverse().find((n) => n.nodeType === 'element'), domTree);
+  });
+
+  // innerHTML: live getter + setter (the setter did nothing before)
+  obj.properties.set('innerHTML', {
+    value: undefined, writable: true, enumerable: true, configurable: true,
+    getter: createNativeFunction('get innerHTML', () => getInnerHTML(el)),
+    setter: createNativeFunction('set innerHTML', (_t, args) => {
+      for (const c of [...el.children]) domTree.removeChild(el, c);
+      for (const n of parseHtmlFragment(toString(args[0]), domTree)) domTree.appendChild(el, n);
+      return undefined;
+    }),
+  });
+
+  method('insertAdjacentHTML', (args) => {
+    const where = toString(args[0]).toLowerCase();
+    const nodes = parseHtmlFragment(toString(args[1]), domTree);
+    const parent = parentEl();
+    if (where === 'beforebegin' && parent) insertAll(parent, nodes, el);
+    else if (where === 'afterbegin') insertAll(el, nodes, el.children[0] ?? null);
+    else if (where === 'beforeend') insertAll(el, nodes, null);
+    else if (where === 'afterend' && parent) { const s = siblings(); insertAll(parent, nodes, s[s.indexOf(el) + 1] ?? null); }
+    else throw new SyntaxError(`insertAdjacentHTML: '${toString(args[0])}' is not a valid position`);
+    return undefined;
+  });
+
+  // Selectors scoped to this element. ponytail: a document-wide query filtered to descendants
+  // (O(document) per call); walk the subtree directly if it shows up in profiles.
+  // `:scope` is this element (it matched only the root, so `el.querySelectorAll(':scope > li')`
+  // found nothing): mark it for the query with an attribute set outside the DOM's mutation log.
+  // Queried from the element's top-most ancestor, so a detached subtree (a div filled with
+  // innerHTML before it is inserted) is searched too: only the document was, so
+  // `d.innerHTML = '<p>…'; d.querySelector('p')` was null.
+  const scoped = (selector: string): readonly DomElement[] => {
+    const top = topAncestor(el);
+    if (!/:scope\b/i.test(selector)) return domTree.querySelectorAll(selector, top);
+    const attrs = el.attributes as Map<string, string>;
+    attrs.set('data-nova-scope', '');
+    try { return domTree.querySelectorAll(selector.replace(/:scope\b/gi, '[data-nova-scope]'), top); } finally { attrs.delete('data-nova-scope'); }
+  };
+  method('querySelectorAll', (args) => createArray(
+    scoped(toString(args[0])).filter((e) => isDescendantOf(e, el)).map((e) => wrapElement(e, domTree))));
+  method('querySelector', (args) => wrapNode(scoped(toString(args[0])).find((e) => isDescendantOf(e, el)), domTree));
+  method('closest', (args) => {
+    const matches = new Set(domTree.querySelectorAll(toString(args[0]), topAncestor(el)));
+    for (let n: DomNode | null = el; n && n.nodeType === 'element'; n = n.parent) if (matches.has(n as DomElement)) return wrapNode(n, domTree);
+    return null;
+  });
+
+  // ParentNode / ChildNode
+  method('append', (args) => { insertAll(el, argsToNodes(args), null); return undefined; });
+  method('prepend', (args) => { insertAll(el, argsToNodes(args), el.children[0] ?? null); return undefined; });
+  method('replaceChildren', (args) => {
+    for (const c of [...el.children]) domTree.removeChild(el, c);
+    insertAll(el, argsToNodes(args), null);
+    return undefined;
+  });
+  method('before', (args) => { const p = parentEl(); if (p) insertAll(p, argsToNodes(args), el); return undefined; });
+  method('after', (args) => {
+    const p = parentEl(); if (!p) return undefined;
+    const s = siblings(); insertAll(p, argsToNodes(args), s[s.indexOf(el) + 1] ?? null); return undefined;
+  });
+  method('remove', () => { const p = parentEl(); if (p) domTree.removeChild(p, el); return undefined; });
+
+  // Reflected attributes (HTML §2.6.1). Only id/className/lang/dir/title were, so `input.type`,
+  // `a.href`, `btn.disabled`, `label.htmlFor` … read undefined. URL attributes resolve against the
+  // document, and links expose their URL parts (`a.pathname`, `a.hash`).
+  const rtag = el.tagName.toLowerCase();
+  const reflect = (prop: string, get: () => JSValue, set?: (v: JSValue) => void) => {
+    if (obj.properties.has(prop)) return;
+    obj.properties.set(prop, {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction(`get ${prop}`, get),
+      setter: createNativeFunction(`set ${prop}`, (_t, a) => { set?.(a[0]); return undefined; }),
+    });
+  };
+  const setAttr = (attr: string) => (v: JSValue) => domTree.setAttribute(el, attr, toString(v));
+  for (const [prop, attr] of [['name', 'name'], ['placeholder', 'placeholder'], ['alt', 'alt'], ['rel', 'rel'], ['target', 'target'],
+    ['htmlFor', 'for'], ['autocomplete', 'autocomplete'], ['download', 'download'], ['accept', 'accept'], ['pattern', 'pattern'],
+    ['min', 'min'], ['max', 'max'], ['step', 'step'], ['method', 'method'], ['enctype', 'enctype'], ['inputMode', 'inputmode']]) {
+    reflect(prop!, () => getAttr(el, attr!) ?? (prop === 'method' ? 'get' : ''), setAttr(attr!));
+  }
+  if (['input', 'button', 'select', 'textarea', 'ol', 'script', 'link', 'style', 'source', 'embed', 'object', 'a'].includes(rtag)) {
+    const fallback = rtag === 'input' ? 'text' : rtag === 'button' ? 'submit' : rtag === 'select' ? (el.attributes.has('multiple') ? 'select-multiple' : 'select-one') : rtag === 'textarea' ? 'textarea' : '';
+    reflect('type', () => (rtag === 'input' || rtag === 'button' ? (getAttr(el, 'type') ?? '').toLowerCase() : getAttr(el, 'type')) || fallback, setAttr('type'));
+  }
+  for (const [prop, attr] of [['disabled', 'disabled'], ['required', 'required'], ['readOnly', 'readonly'], ['multiple', 'multiple'],
+    ['autofocus', 'autofocus'], ['noValidate', 'novalidate'], ['defer', 'defer'], ['async', 'async'], ['selected', 'selected']]) {
+    reflect(prop!, () => el.attributes.has(attr!), (v) => { if (toBoolean(v)) domTree.setAttribute(el, attr!, ''); else domTree.removeAttribute(el, attr!); });
+  }
+  const resolved = (attr: string) => () => {
+    const raw = getAttr(el, attr);
+    if (raw == null) return '';
+    try { return new URL(raw, documentUrl() || undefined).href; } catch { return raw; }
+  };
+  const urlAttr = ({ a: 'href', area: 'href', link: 'href', base: 'href', img: 'src', script: 'src', iframe: 'src', video: 'src', audio: 'src',
+    source: 'src', embed: 'src', track: 'src', input: 'src', form: 'action' } as Record<string, string>)[rtag];
+  if (urlAttr) reflect(urlAttr === 'href' ? 'href' : urlAttr, resolved(urlAttr), setAttr(urlAttr));
+  if (rtag === 'a' || rtag === 'area') {
+    const part = (k: 'protocol' | 'host' | 'hostname' | 'port' | 'pathname' | 'search' | 'hash' | 'origin') => () => {
+      const href = resolved('href')();
+      try { return new URL(href)[k]; } catch { return ''; }
+    };
+    for (const k of ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'] as const) reflect(k, part(k));
+  }
+
+  for (const name of ['lang', 'dir', 'title']) {
+    obj.properties.set(name, {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction(`get ${name}`, () => getAttr(el, name) ?? ''),
+      setter: createNativeFunction(`set ${name}`, (_t, args) => { domTree.setAttribute(el, name, toString(args[0])); return undefined; }),
+    });
+  }
+  // Form controls: the live value/checked state the page UI types and ticks into (scripts read
+  // what the user typed, and setting .value repaints the field).
+  if (controlKind(el)) {
+    obj.properties.set('value', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get value', () => controlValue(el)),
+      setter: createNativeFunction('set value', (_t, args) => {
+        setControlValue(el, toString(args[0]));
+        domTree.markDirty(el, 'paint');
+        return undefined;
+      }),
+    });
+    obj.properties.set('checked', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get checked', () => controlChecked(el)),
+      setter: createNativeFunction('set checked', (_t, args) => {
+        el.formChecked = toBoolean(args[0]);
+        domTree.markDirty(el, 'paint');
+        return undefined;
+      }),
+    });
+    getter('form', () => wrapNode(formOf(el), domTree));
+    // Constraint validation (HTML §4.10.20): checkValidity()/reportValidity()/validity were
+    // missing, so form scripts that gate submit on `form.checkValidity()` threw.
+    getter('validity', () => {
+      const r = validityOf(el);
+      const o = createObject(null);
+      for (const [k, v] of Object.entries(r)) o.properties.set(k, { value: v, writable: false, enumerable: true, configurable: true });
+      return o;
+    });
+    method('checkValidity', () => validityOf(el).valid);
+    method('reportValidity', () => validityOf(el).valid);
+  }
+  if (el.tagName.toLowerCase() === 'form') {
+    const formCheck = () => { const ctrls: DomElement[] = []; const walk = (n: DomNode) => { for (const c of n.children ?? []) { if (c.nodeType === 'element') { if (controlKind(c as DomElement)) ctrls.push(c as DomElement); walk(c); } } }; walk(el); return ctrls.every((c) => validityOf(c).valid); };
+    method('checkValidity', formCheck);
+    method('reportValidity', formCheck);
+  }
+
+  obj.properties.set('hidden', {
+    value: undefined, writable: true, enumerable: true, configurable: true,
+    getter: createNativeFunction('get hidden', () => el.attributes.has('hidden')),
+    setter: createNativeFunction('set hidden', (_t, args) => {
+      if (toBoolean(args[0])) domTree.setAttribute(el, 'hidden', ''); else domTree.removeAttribute(el, 'hidden');
+      return undefined;
+    }),
+  });
+  if (el.tagName.toLowerCase() === 'template') {
+    // template.content: a fragment holding the template's markup (it was undefined, so stamping
+    // out `tpl.content.cloneNode(true)` threw). Children parsed or set by innerHTML move into it.
+    getter('content', () => {
+      let frag = templateContents.get(el);
+      if (!frag) templateContents.set(el, frag = makeElement(FRAGMENT_TAG, null));
+      for (const c of [...el.children]) domTree.appendChild(frag, c);
+      return wrapElement(frag, domTree);
+    });
+  }
+  if (el.tagName.toLowerCase() === 'details') {
+    obj.properties.set('open', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get open', () => el.attributes.has('open')),
+      setter: createNativeFunction('set open', (_t, args) => { setDetailsOpen(el, toBoolean(args[0]), domTree); return undefined; }),
+    });
+  }
+  if (el.tagName.toLowerCase() === 'dialog') {
+    // show()/showModal()/close() as the `open` attribute, returnValue, and a `close` event. HTMLDialogElement
+    // was missing, so MDN's `"closedBy" in HTMLDialogElement.prototype` threw. ponytail: no top layer,
+    // ::backdrop, inertness or Esc handling; showModal() shows the dialog like show().
+    let returnValue = '';
+    const open = (): JSValue => { if (!el.attributes.has('open')) domTree.setAttribute(el, 'open', ''); return undefined; };
+    for (const name of ['show', 'showModal']) {
+      obj.properties.set(name, { value: createNativeFunction(name, open), writable: true, enumerable: true, configurable: true });
+    }
+    obj.properties.set('close', {
+      value: createNativeFunction('close', (_t, args) => {
+        if (!el.attributes.has('open')) return undefined;
+        if (args[0] !== undefined) returnValue = toString(args[0]);
+        domTree.removeAttribute(el, 'open');
+        dispatchDomEvent(el, 'close', domTree);
+        return undefined;
+      }),
+      writable: true, enumerable: true, configurable: true,
+    });
+    obj.properties.set('open', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get open', () => el.attributes.has('open')),
+      setter: createNativeFunction('set open', (_t, args) => { if (toBoolean(args[0])) open(); else domTree.removeAttribute(el, 'open'); return undefined; }),
+    });
+    obj.properties.set('returnValue', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get returnValue', () => returnValue),
+      setter: createNativeFunction('set returnValue', (_t, args) => { returnValue = toString(args[0]); return undefined; }),
+    });
+  }
+}
+
+const textNodeCache = new WeakMap<DomNode, JSObject>();
+
+/**
+ * A text node's wrapper. textContent/data/nodeValue are live: writes go through the DOM tree, so
+ * they show on screen and reach MutationObservers. It was a snapshot (writes did nothing) and a
+ * new object on every access (`p.firstChild === p.firstChild` was false).
+ */
+function wrapTextNode(node: DomNode, domTree: IDomTree): JSObject {
+  const cached = textNodeCache.get(node);
+  if (cached) return cached;
+  const obj = createObject(interfacePrototype('Text'));
+  textNodeCache.set(node, obj);
   obj.properties.set('nodeType', { value: 3, writable: false, enumerable: true, configurable: false });
-  obj.properties.set('textContent', {
-    value: (node as DomNode & { text?: string }).text ?? '',
-    writable: true, enumerable: true, configurable: true,
+  obj.properties.set('nodeName', { value: '#text', writable: false, enumerable: true, configurable: false });
+  const text = () => (node as DomNode & { text?: string }).text ?? '';
+  for (const name of ['textContent', 'data', 'nodeValue', 'wholeText']) {
+    obj.properties.set(name, {
+      value: undefined, writable: name !== 'wholeText', enumerable: true, configurable: true,
+      getter: createNativeFunction(`get ${name}`, text),
+      setter: name === 'wholeText' ? undefined : createNativeFunction(`set ${name}`, (_t, a) => { domTree.setTextContent(node as DomTextNode, toString(a[0] ?? '')); return undefined; }),
+    });
+  }
+  obj.properties.set('length', { value: 0, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get length', () => text().length) });
+  const parent = () => wrapNode(node.parent && node.parent.nodeType === 'element' ? node.parent as DomElement : null, domTree);
+  obj.properties.set('parentNode', { value: null, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get parentNode', parent) });
+  obj.properties.set('parentElement', { value: null, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get parentElement', parent) });
+  obj.properties.set('ownerDocument', { value: null, writable: false, enumerable: true, configurable: true, getter: createNativeFunction('get ownerDocument', () => ownerDocumentOf(node, domTree)) });
+  obj.properties.set('remove', {
+    value: createNativeFunction('remove', () => { if (node.parent && node.parent.nodeType === 'element') domTree.removeChild(node.parent as DomElement, node); return undefined; }),
+    writable: true, enumerable: false, configurable: true,
   });
   (obj as JSObject & { __domNode: DomNode }).__domNode = node;
   return obj;
@@ -1606,23 +2700,102 @@ function getTextContent(el: DomElement): string {
   return text;
 }
 
+// HTML §13.3: void elements have no end tag. `<br>` came back as `<br></br>`, which a script's
+// innerHTML round trip re-parsed into two line breaks.
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+
+// HTML §13.3: text inside these is written as is. A <script>'s innerHTML came back with `&&` as
+// `&amp;&amp;`, so Bing's deferred code (read from <script type="text/rms"> and run) did not parse.
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext', 'noscript']);
+
 function getInnerHTML(el: DomElement): string {
   let html = '';
+  const raw = RAW_TEXT_TAGS.has(el.tagName.toLowerCase());
   for (const child of el.children) {
     if (child.nodeType === 'text') {
-      html += escapeHTML((child as DomNode & { text?: string }).text ?? '');
+      const text = (child as DomNode & { text?: string }).text ?? '';
+      html += raw ? text : escapeHTML(text);
     } else if (child.nodeType === 'element') {
-      const childEl = child as DomElement;
-      html += `<${childEl.tagName}`;
-      for (const [k, v] of childEl.attributes) {
-        html += ` ${k}="${escapeAttr(v)}"`;
-      }
-      html += '>';
-      html += getInnerHTML(childEl);
-      html += `</${childEl.tagName}>`;
+      html += outerHTMLOf(child as DomElement);
     }
   }
   return html;
+}
+
+function outerHTMLOf(el: DomElement): string {
+  const tag = el.tagName.toLowerCase();
+  let html = `<${tag}`;
+  for (const [k, v] of el.attributes) html += ` ${k}="${escapeAttr(v)}"`;
+  html += '>';
+  if (VOID_TAGS.has(tag)) return html;
+  return html + getInnerHTML(el) + `</${tag}>`;
+}
+
+function textOf(n: DomNode): string {
+  if (n.nodeType === 'text') return (n as DomNode & { text?: string }).text ?? '';
+  return n.children.map(textOf).join('');
+}
+
+const domNodeOf = (v: JSValue): DomNode | null =>
+  (typeof v === 'object' && v !== null && '__domNode' in v ? (v as JSObject & { __domNode: DomNode }).__domNode : null);
+
+const LISTED_CONTROLS = new Set(['button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea']);
+
+function formControlsOf(form: DomElement): DomElement[] {
+  const out: DomElement[] = [];
+  const walk = (n: DomElement): void => {
+    for (const c of n.children) {
+      if (c.nodeType !== 'element') continue;
+      const e = c as DomElement;
+      if (LISTED_CONTROLS.has(e.tagName.toLowerCase())) out.push(e);
+      walk(e);
+    }
+  };
+  walk(form);
+  return out;
+}
+
+/**
+ * `new FormData(form)` (XHR §5): the form's successful controls as name/value pairs. FormData
+ * didn't exist, so scripts that serialize a form before submitting it with fetch threw.
+ * ponytail: string values only (no File entries).
+ */
+export function createFormData(formArg: JSValue): JSObject {
+  const entries: Array<[string, string]> = [];
+  const form = domNodeOf(formArg) as DomElement | null;
+  if (form && form.nodeType === 'element') {
+    for (const c of formControlsOf(form)) {
+      const name = c.attributes.get('name');
+      const kind = controlKind(c);
+      if (!name || !kind || c.attributes.has('disabled')) continue;
+      const type = (c.attributes.get('type') ?? '').toLowerCase();
+      if (kind === 'button' || type === 'file' || type === 'image' || type === 'reset' || type === 'submit') continue;
+      if ((kind === 'checkbox' || kind === 'radio') && !controlChecked(c)) continue;
+      entries.push([name, (kind === 'checkbox' || kind === 'radio') ? (c.attributes.get('value') ?? 'on') : controlValue(c)]);
+    }
+  }
+  const fd = createObject(null);
+  const fn = (name: string, f: (a: JSValue[]) => JSValue): void => {
+    fd.properties.set(name, { value: createNativeFunction(name, (_t, a) => f(a)), writable: true, enumerable: false, configurable: true });
+  };
+  fn('get', (a) => entries.find(([k]) => k === toString(a[0]))?.[1] ?? null);
+  fn('getAll', (a) => createArray(entries.filter(([k]) => k === toString(a[0])).map(([, v]) => v)));
+  fn('has', (a) => entries.some(([k]) => k === toString(a[0])));
+  fn('append', (a) => { entries.push([toString(a[0]), toString(a[1])]); return undefined; });
+  fn('set', (a) => {
+    const k = toString(a[0]);
+    const i = entries.findIndex(([n]) => n === k);
+    const rest = entries.filter(([n], j) => n !== k || j === i);
+    entries.splice(0, entries.length, ...rest);
+    if (i >= 0) entries[entries.findIndex(([n]) => n === k)]![1] = toString(a[1]); else entries.push([k, toString(a[1])]);
+    return undefined;
+  });
+  fn('delete', (a) => { const k = toString(a[0]); for (let i = entries.length - 1; i >= 0; i--) if (entries[i]![0] === k) entries.splice(i, 1); return undefined; });
+  fn('entries', () => createArray(entries.map(([k, v]) => createArray([k, v]))));
+  fn('keys', () => createArray(entries.map(([k]) => k)));
+  fn('values', () => createArray(entries.map(([, v]) => v)));
+  fn('forEach', (a) => { for (const [k, v] of [...entries]) callJSFunction(a[0] as JSFunction, undefined, [v, k, fd]); return undefined; });
+  return fd;
 }
 
 function escapeHTML(s: string): string {
@@ -1677,6 +2850,48 @@ function deepClone(el: DomElement): DomElement {
     }
   }
   return clone;
+}
+
+/**
+ * Dispatches a trusted UI event (a tap's `click`) at an element through the same capture/bubble
+ * path page scripts use. Returns false when a listener called preventDefault().
+ */
+export function dispatchDomEvent(el: DomElement, type: string, domTree: IDomTree): boolean {
+  const target = wrapElement(el, domTree);
+  const event = createEventObject(type, target, { bubbles: true, cancelable: true });
+  const dispatch = target.properties.get('dispatchEvent')?.value;
+  if (!dispatch || typeof dispatch !== 'object') return true;
+  const notCanceled = callJSFunction(dispatch as JSFunction, target, [event]) !== false;
+  if (notCanceled && type === 'click') toggleDetails(el, domTree);
+  return notCanceled;
+}
+
+/**
+ * HTML §4.11.1: a click on a <details>' summary opens or closes it. Tapping one did nothing.
+ */
+function toggleDetails(el: DomElement, domTree: IDomTree): void {
+  for (let n: DomNode | null = el; n && n.nodeType === 'element'; n = n.parent) {
+    const tag = (n as DomElement).tagName.toLowerCase();
+    if (tag === 'a' || tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'label') return;
+    if (tag !== 'summary') continue;
+    const details = n.parent as DomElement | null;
+    if (details?.tagName.toLowerCase() !== 'details' || details.children.find((c) => c.nodeType === 'element' && (c as DomElement).tagName.toLowerCase() === 'summary') !== n) return;
+    setDetailsOpen(details, !details.attributes.has('open'), domTree);
+    return;
+  }
+}
+
+/**
+ * Opens or closes a <details> and fires its `toggle` event (HTML §4.11.1; it doesn't bubble).
+ * ponytail: fired synchronously rather than queued as a task.
+ */
+function setDetailsOpen(details: DomElement, open: boolean, domTree: IDomTree): void {
+  if (open === details.attributes.has('open')) return;
+  if (open) domTree.setAttribute(details, 'open', '');
+  else domTree.removeAttribute(details, 'open');
+  const target = wrapElement(details, domTree);
+  const dispatch = target.properties.get('dispatchEvent')?.value;
+  if (dispatch && typeof dispatch === 'object') callJSFunction(dispatch as JSFunction, target, [createEventObject('toggle', target, { bubbles: false })]);
 }
 
 export function createEventObject(type: string, target: JSValue, options?: { bubbles?: boolean; cancelable?: boolean; composed?: boolean }): JSObject {

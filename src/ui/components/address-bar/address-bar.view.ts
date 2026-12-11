@@ -1,5 +1,6 @@
 import type { IDisposable } from '../../../app/dependency-container';
 import type { OmniboxResult } from '../../../browser/omnibox/omnibox';
+import { shownAddress } from '../../../browser/omnibox/omnibox';
 import type { IAddressBar, AddressBarState, AddressBarEventUnion } from './address-bar';
 import { appendHighlighted, appendRanges } from '../highlight';
 
@@ -207,13 +208,17 @@ class AddressBarView implements IAddressBarView {
   update(state: AddressBarState): void {
     if (!this.inputElement) return;
 
+    // The new-tab page shows an empty box, a Nova Search page its search words (the model keeps the address).
+    const shown = shownAddress(state.value);
     if (document.activeElement !== this.inputElement) {
-      this.inputElement.value = state.value;
+      this.inputElement.value = shown;
     }
 
     if (this.securityIcon) {
-      this.securityIcon.className = state.secure ? 'nova-security secure' : 'nova-security warn';
-      this.securityIcon.innerHTML = state.secure ? ICON_LOCKED : ICON_UNLOCKED;
+      // Nova's own pages are not a connection: a search glyph, not a lock (about:blank showed a green lock).
+      const internal = shown !== state.value || /^(nova|about):/i.test(state.value);
+      this.securityIcon.className = internal ? 'nova-security' : state.secure ? 'nova-security secure' : 'nova-security warn';
+      this.securityIcon.innerHTML = internal ? ICON_SEARCH : state.secure ? ICON_LOCKED : ICON_UNLOCKED;
     }
 
     // Legacy string suggestions only. Rich rows are event-driven (`resultsChanged`), so an unrelated

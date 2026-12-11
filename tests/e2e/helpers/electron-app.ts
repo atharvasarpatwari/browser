@@ -18,6 +18,9 @@ const PIXEL_PNG = Buffer.from(
 const html = (title: string, body: string, head = ''): string =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>${head}</head><body><h1>${title}</h1>${body}</body></html>`;
 
+/** The bytes /report.bin serves (every byte value, twice). */
+const REPORT_BYTES = Buffer.from(Array.from({ length: 512 }, (_, i) => i % 256));
+
 const QUASAR_TEXT = 'The quasar is a luminous galactic nucleus powered by a supermassive black hole at the centre of a distant galaxy. ';
 
 interface TestSite {
@@ -40,6 +43,21 @@ async function startTestSite(): Promise<TestSite> {
       res.end(body);
     };
     switch (url.pathname) {
+      case '/report.bin': // a download: saved by Chromium's downloader, never drawn as a page
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.bin"', 'cache-control': 'no-store' });
+        return res.end(REPORT_BYTES);
+      case '/sign-in': // sets the cookie /members.txt asks for (kept by the engine's own cookie jar)
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': 'member=nova; Path=/; HttpOnly' });
+        return res.end(html('Signed in', '<p>Welcome back.</p>'));
+      case '/members.txt': // a download only for a signed-in visitor: the downloader must send the engine's cookie
+        if (!/(^|;\s*)member=nova(;|$)/.test(req.headers.cookie ?? '')) {
+          res.writeHead(403, { 'content-type': 'text/plain' });
+          return void res.end('sign in first');
+        }
+        res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="members.txt"', 'cache-control': 'no-store' });
+        return res.end('members only');
+      case '/tracked': // a page with an analytics image: blocked in compatibility mode before any request leaves
+        return send('text/html; charset=utf-8', html('Tracked page', `<p>${QUASAR_TEXT.repeat(4)}</p><img src="https://www.google-analytics.com/collect?v=1&tid=UA-1" width="1" height="1">`));
       case '/quasar':
         return send('text/html; charset=utf-8', html('Quasar notes', `<p>${QUASAR_TEXT.repeat(12)}</p>`));
       case '/engine':
@@ -137,16 +155,24 @@ async function submitInOmnibox(page: Page, text: string): Promise<void> {
 }
 
 /**
- * Page-bitmap coordinates (CSS px of the 1920-wide page) inside the `/links` page's link block and image: the heading
- * and the 300 px spacer put the link at about y 390–590 and the image at about 590–890 (generous: ±60 px of slack).
+ * Page-bitmap coordinates inside the `/links` page's link block and image: the heading and the 300 px spacer put the
+ * link at about y 390–590 and the image at about 590–890 (generous: ±60 px of slack).
+ * Since 2.16.5 the page is laid out at the window's width and drawn 1:1, so the bitmap is the content area: about
+ * 1280×691 for the 1280×800 test window. Points must lie inside it: the old 1920-wide page's x 1800 and y 740–900
+ * were off the bitmap, and a drag ended outside the window, so selecting and right-clicking failed.
  */
 const LINK_AT = { x: 400, y: 490 };
-/** On the first word ("Alpha") of the `/select` page's line of text; a point far to the right of that line is past its end. */
-const TEXT_AT = { x: 40, y: 452 };
-const PAST_TEXT_END = { x: 1800, y: 452 };
-const IMAGE_AT = { x: 150, y: 740 };
-/** A page point nothing is at. */
-const EMPTY_AT = { x: 1500, y: 900 };
+/**
+ * On the first word ("Alpha") of the `/select` page's line of text, whose glyphs span y 391–429 (measured: the
+ * heading, then the 300 px spacer); a point to the right of that line is past its end (it ends near x 700).
+ * y 452 was below the glyphs: a double-click there still picked the nearest line, but a right-click there is
+ * off the selection, so the menu (rightly) cleared it and offered no "Search for …".
+ */
+const TEXT_AT = { x: 40, y: 410 };
+const PAST_TEXT_END = { x: 1200, y: 410 };
+const IMAGE_AT = { x: 150, y: 640 };
+/** A page point nothing is at (right of the image, below the full-width link, below the `/select` line). */
+const EMPTY_AT = { x: 1000, y: 650 };
 
 /**
  * Where a point of the page bitmap lands in the window: the bitmap is scaled into the content area with
@@ -237,6 +263,7 @@ async function openPage(page: Page, url: string): Promise<void> {
   await expect(omnibox(page)).toHaveValue(url, { timeout: 15_000 });
 }
 
+export { REPORT_BYTES };
 export {
   startTestSite, launchNova, omnibox, dropdown, typeInOmnibox, submitInOmnibox, openPage, readResolverEvents, archiveKeys, plantArchiveRecord,
   LINK_AT, IMAGE_AT, EMPTY_AT, TEXT_AT, PAST_TEXT_END, pagePointToClient, rightClickPage,

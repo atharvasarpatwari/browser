@@ -125,6 +125,27 @@ describe('ResearchPage', () => {
     expect(links.length).toBeGreaterThan(0);
   });
 
+  it('escapes HTML in ordered-list report lines (stored XSS regression)', () => {
+    service.state = {
+      status: 'complete',
+      query: 'test',
+      progress: '',
+      result: {
+        report: '1. <img src=x onerror="window.__xss=1">**bold**\n2. plain',
+        citations: [],
+        searchLog: [],
+        usage: { inputTokens: 0, outputTokens: 0, maxSearches: 1, searchesUsed: 0 },
+        timestamp: new Date(),
+        query: 'test',
+      },
+      error: null,
+    };
+    service.emit('complete', service.state);
+    expect(container.querySelector('.research-report img')).toBeNull();
+    expect(container.innerHTML).toContain('&lt;img');
+    expect(container.innerHTML).toContain('<strong>bold</strong>');
+  });
+
   it('should show error message', () => {
     service.state = {
       status: 'error',

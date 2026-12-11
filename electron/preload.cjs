@@ -4,7 +4,7 @@
  * Boundary between the isolated Electron renderer and the main process
  * (Phase 5 contextIsolation migration, see doc/socket-proxy-design.md).
  *
- * Exposes three things on `window.nova`:
+ * Exposes four things on `window.nova` (the first is `ipc`; `app` carries launch addresses):
  *
  *   ipc     — the nova:net socket-proxy transport. `request` round-trips an
  *             RPC over ipcRenderer.invoke; `on` relays webContents.push
@@ -70,6 +70,67 @@ const ipcBridge = Object.freeze({
 })
 
 /* -------------------------------------------------------------------------- */
+/*  app — links handed to the app from outside (a second launch, a command    */
+/*  line argument): the page opens them in a tab                              */
+/* -------------------------------------------------------------------------- */
+
+const appBridge = Object.freeze({
+  /** The address the app was started with (once), or null. */
+  takeLaunchUrl() {
+    return ipcRenderer.invoke('nova:app:launch-url')
+  },
+  /** Addresses sent by later launches of the app. Returns an unsubscribe. */
+  onOpenUrl(handler) {
+    const listener = (_event, address) => handler(String(address))
+    ipcRenderer.on('nova:app:open-url', listener)
+    return () => ipcRenderer.removeListener('nova:app:open-url', listener)
+  },
+})
+
+/** Downloads saved by Chromium's downloader (electron/downloads.cjs). */
+const downloadsBridge = Object.freeze({
+  /** Saves `url` with Chromium's downloader; `cookie` is the engine's Cookie header for it (or ''). */
+  start(url, cookie) {
+    return ipcRenderer.invoke('nova:download:start', String(url), String(cookie || ''))
+  },
+  cancel(id) { return ipcRenderer.invoke('nova:download:cancel', String(id)) },
+  show(file) { return ipcRenderer.invoke('nova:download:show', String(file)) },
+  open(file) { return ipcRenderer.invoke('nova:download:open', String(file)) },
+  /** Progress of every download. Returns an unsubscribe. */
+  onEvent(handler) {
+    const listener = (_event, data) => handler(data)
+    ipcRenderer.on('nova:download', listener)
+    return () => ipcRenderer.removeListener('nova:download', listener)
+  },
+})
+
+/** Compatibility mode: a Chromium view over the page area for sites the engine cannot run (electron/compat-view.cjs). */
+const rect = (b) => ({ x: Number(b && b.x), y: Number(b && b.y), width: Number(b && b.width), height: Number(b && b.height) })
+const compatBridge = Object.freeze({
+  needs(url) { return ipcRenderer.invoke('nova:compat:needs', String(url)) },
+  open(url, bounds) { return ipcRenderer.invoke('nova:compat:open', String(url), rect(bounds)) },
+  show(bounds) { return ipcRenderer.invoke('nova:compat:show', rect(bounds)) },
+  hide() { return ipcRenderer.invoke('nova:compat:hide') },
+  setBounds(bounds) { return ipcRenderer.invoke('nova:compat:bounds', rect(bounds)) },
+  close() { return ipcRenderer.invoke('nova:compat:close') },
+  go(action) { return ipcRenderer.invoke('nova:compat:go', String(action)) },
+  toggle(url) { return ipcRenderer.invoke('nova:compat:toggle', String(url)) },
+  setBlocking(enabled) { return ipcRenderer.invoke('nova:compat:blocking', !!enabled) },
+  /** Page state (url, title, loading, back/forward, blocked counts). Returns an unsubscribe. */
+  onState(handler) {
+    const listener = (_event, data) => handler(data)
+    ipcRenderer.on('nova:compat', listener)
+    return () => ipcRenderer.removeListener('nova:compat', listener)
+  },
+  /** A link in the compatibility page to an ordinary site. Returns an unsubscribe. */
+  onLeave(handler) {
+    const listener = (_event, data) => handler(String(data && data.url))
+    ipcRenderer.on('nova:compat:leave', listener)
+    return () => ipcRenderer.removeListener('nova:compat:leave', listener)
+  },
+})
+
+/* -------------------------------------------------------------------------- */
 /*  secureStorage — nova:secure-storage OS-keychain bridge                    */
 /* -------------------------------------------------------------------------- */
 
@@ -109,6 +170,9 @@ const processSnapshot = Object.freeze({
 
 contextBridge.exposeInMainWorld('nova', {
   ipc: ipcBridge,
+  app: appBridge,
+  downloads: downloadsBridge,
+  compat: compatBridge,
   require: safeRequire,
   process: processSnapshot,
   secureStorage: secureStorageBridge,

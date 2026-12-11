@@ -1,3 +1,5 @@
+import { nativeDownloads } from './native-downloads';
+import type { NativeDownloadEvent } from './native-downloads';
 import type { ISharedService } from '../../app/app-shell';
 type DownloadState = 'queued' | 'downloading' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -97,6 +99,8 @@ interface IDownloadManager extends ISharedService {
   readonly items: readonly DownloadItem[];
   readonly activeCount: number;
   download(url: string, options?: DownloadOptions): Promise<DownloadItem>;
+  /** A download the Windows app's Chromium downloader is saving (see native-downloads.ts). */
+  mirror(event: NativeDownloadEvent): void;
   pause(id: string): Promise<boolean>;
   resume(id: string): Promise<boolean>;
   cancel(id: string): Promise<boolean>;
@@ -247,6 +251,8 @@ class DownloadManager implements IDownloadManager {
   private readonly bus = new DownloadManagerEventBus();
   private readonly speedTrackers = new Map<string, SpeedTracker>();
   private readonly _order = new Map<string, number>();
+  /** Chromium download id (Windows app) → this manager's item id. */
+  private readonly nativeIds = new Map<string, string>();
   private _seq = 0;
   private _initialized = false;
 
@@ -419,9 +425,56 @@ class DownloadManager implements IDownloadManager {
     }
   }
 
+  /**
+   * A download Chromium's downloader is saving to disk (Windows app): created on its first event, updated on each.
+   * These items are not fetched here, so pause/resume do not apply; cancel goes back to the downloader.
+   */
+  mirror(e: NativeDownloadEvent): void {
+    let id = this.nativeIds.get(e.id);
+    if (!id) {
+      id = nextDownloadId();
+      this.nativeIds.set(e.id, id);
+      const item: DownloadItem = {
+        id, url: e.url, filename: e.filename, path: e.path, mimeType: e.mimeType || 'application/octet-stream',
+        totalBytes: e.total, receivedBytes: e.received, state: 'downloading', error: null, createdAt: Date.now(),
+        completedAt: null, sourceUrl: e.url, referrer: null, speedBytesPerSec: 0, etaSeconds: 0, supportsResume: false,
+        fileTypeCategory: 'other',
+      };
+      this._items.set(id, item);
+      this._order.set(id, ++this._seq);
+      this.speedTrackers.set(id, new SpeedTracker());
+      this.bus.emit({ kind: 'downloadCreated', item });
+    }
+    const item = this._items.get(id) as { -readonly [K in keyof DownloadItem]: DownloadItem[K] } | undefined;
+    if (!item) return;
+    item.receivedBytes = e.received;
+    item.totalBytes = e.total;
+    if (e.state === 'progressing') {
+      item.state = 'downloading';
+      const percent = e.total > 0 ? Math.round((e.received / e.total) * 100) : 0;
+      this.bus.emit({ kind: 'downloadProgress', id, receivedBytes: e.received, totalBytes: e.total, percent, speedBytesPerSec: 0, etaSeconds: 0 });
+    } else if (e.state === 'completed') {
+      item.state = 'completed';
+      item.completedAt = Date.now();
+      this.bus.emit({ kind: 'downloadCompleted', id, path: e.path });
+    } else if (e.state === 'cancelled') {
+      item.state = 'cancelled';
+      this.bus.emit({ kind: 'downloadCancelled', id });
+    } else {
+      item.state = 'failed';
+      item.error = 'The download was interrupted.';
+      this.bus.emit({ kind: 'downloadFailed', id, error: item.error });
+    }
+  }
+
+  private nativeIdOf(id: string): string | null {
+    for (const [nativeId, own] of this.nativeIds) if (own === id) return nativeId;
+    return null;
+  }
+
   async pause(id: string): Promise<boolean> {
     const item = this._items.get(id);
-    if (!item || item.state !== 'downloading') return false;
+    if (!item || item.state !== 'downloading' || this.nativeIdOf(id)) return false;
     (item as { state: DownloadState }).state = 'paused';
     this.bus.emit({ kind: 'downloadPaused', id });
     return true;
@@ -441,6 +494,8 @@ class DownloadManager implements IDownloadManager {
     const item = this._items.get(id);
     if (!item) return false;
     if (item.state === 'completed') return false;
+    const nativeId = this.nativeIdOf(id);
+    if (nativeId) return nativeDownloads()?.cancel(nativeId) ?? false; // its 'cancelled' event updates the item
     (item as { state: DownloadState }).state = 'cancelled';
     this.bus.emit({ kind: 'downloadCancelled', id });
     return true;

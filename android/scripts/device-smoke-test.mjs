@@ -250,12 +250,19 @@ async function runTier1() {
   if (resolved) ACTIVITY = resolved; // applicationIdSuffix keeps the class in its own package
   const start = adb(['shell', 'am', 'start', '-W', '-n', ACTIVITY]);
   const startOut = start.stdout + start.stderr;
-  if (start.status !== 0 || !/Status:\s*ok/.test(startOut)) {
+  // `am start -W` gives up waiting for the first frame after ~10 s and reports "Status: timeout" even though the
+  // Activity started. A software-rendered emulator's cold start is that slow, so a timeout on our own Activity is
+  // a slow launch, not a failure: the boot markers below decide whether the app came up.
+  const slowLaunch = /Status:\s*timeout/.test(startOut) && startOut.includes(`Activity: ${ACTIVITY}`);
+  if (start.status !== 0 || (!/Status:\s*ok/.test(startOut) && !slowLaunch)) {
     fail('app launch (am start -W)', startOut.trim() || `exit code ${start.status}`);
     return false;
   }
   const totalTimeMatch = startOut.match(/TotalTime:\s*(\d+)/);
-  pass('app launched', totalTimeMatch ? `cold start ${totalTimeMatch[1]}ms` : 'Status: ok');
+  const waitTimeMatch = startOut.match(/WaitTime:\s*(\d+)/);
+  pass('app launched', slowLaunch
+    ? `slow first frame: am start -W stopped waiting after ${waitTimeMatch?.[1] ?? '?'}ms (the boot markers below decide)`
+    : totalTimeMatch ? `cold start ${totalTimeMatch[1]}ms` : 'Status: ok');
 
   const markersSeen = await pollUntil(() => {
     const log = adb(['logcat', '-d']).stdout;

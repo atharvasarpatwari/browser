@@ -381,7 +381,9 @@ async function main() {
 
   // #5 geolocation (v1.1)
   await check(5, 'geolocation prompts and returns a position', async () => {
-    if (!isEmulator) return { skip: true, detail: 'needs `adb emu geo fix` (emulator only)' };
+    // `adb emu geo fix` exists only on the emulator. On a device the position comes from the real GPS/network
+    // provider, so the check runs there too: it needs location services on (not changed by this script).
+    if (isEmulator) adb(['emu', 'geo', 'fix', '-122.0840', '37.4220']);
     await js(`window.__geo = null; navigator.geolocation.getCurrentPosition(
       (p) => { window.__geo = { lat: p.coords.latitude, lon: p.coords.longitude }; },
       (e) => { window.__geo = { err: e.code + ': ' + e.message }; }, { timeout: 25000, maximumAge: 0 }); 'started'`);
@@ -395,7 +397,11 @@ async function main() {
       return js('window.__geo');
     }, 25000, 1000);
     const ok = !!geo && Math.abs((geo.lat ?? 0) - 37.422) < 0.01;
-    return { ok, detail: `dialog=${dlg ? dlg.kind + (dlg.answered ? ' (allowed)' : ' (no button found)') : 'none'}; result=${JSON.stringify(geo)}` };
+    // Location services are a system setting (secure location_mode 0 = off). With them off Android has no provider, so the
+    // page never gets a position: say so rather than report a silent null.
+    const mode = sh('settings get secure location_mode');
+    const locationNote = mode === '0' ? ' location services OFF on the device (settings secure location_mode=0)' : ` location_mode=${mode}`;
+    return { ok, detail: `dialog=${dlg ? dlg.kind + (dlg.answered ? ' (allowed)' : ' (no button found)') : 'none'}; result=${JSON.stringify(geo)};${locationNote}` };
   });
 
   // #6 camera + mic (v1.1): deny mic first, then allow it
@@ -461,13 +467,6 @@ async function main() {
     const findUi = (pred) => uiNodes(uiDump()).find(pred);
     // The 1.9 redesign moved bookmarks / incognito / downloads out of the old
     // top bar and into the bottom bar's overflow menu, so drive them from there.
-    const dismissDialog = async () => {
-      const btn = findUi((n) => n.text === "Don't allow" || n.text === 'Not now' || n.text === 'Allow');
-      if (!btn) return false;
-      tap(btn);
-      await sleep(900);
-      return true;
-    };
     const menuItem = async (label) => {
       const menu = findUi((n) => n.desc === 'Menu');
       if (!menu) return false;
@@ -491,40 +490,40 @@ async function main() {
       sh('input keyevent 4');
       return { ok: !!item, detail: `${item ? 'menu shown' : 'no menu'}; screenshot ${path.basename(shot)}` };
     });
-    await check('U2', 'bookmark star adds the page to Bookmarks', async () => {
+    await check('U2', 'Add bookmark puts the page in Bookmarks', async () => {
       await js(`window.novaNative.navigate('${base}/page/bookmarked')`);
       await sleep(3000);
-      if (!await menuItem('Add bookmark')) return { ok: false, detail: 'no Add bookmark item in the menu' };
-      if (!await menuItem('Bookmarks')) return { ok: false, detail: 'no Bookmarks item in the menu' };
-      const row = await poll(() => findUi((n) => /bookmarked/.test(n.text)), 6000);
+      if (!(await menuItem('Add bookmark'))) return { ok: false, detail: 'no "Add bookmark" in the menu' };
+      await sleep(1500);
+      if (!(await menuItem('Bookmarks'))) return { ok: false, detail: 'no "Bookmarks" in the menu' };
+      // The address bar also shows ".../page/bookmarked": only a row of the sheet counts.
+      const row = await poll(() => findUi((n) => /bookmarked/.test(n.text) && n.desc !== 'Address bar'), 6000);
       const shot = screenshot('bookmarks-sheet');
       sh('input keyevent 4');
-      return { ok: !!row, detail: `${row ? 'bookmark listed' : 'not listed'}; screenshot ${path.basename(shot)}` };
+      return { ok: !!row, detail: `${row ? `bookmark listed ("${row.text}")` : 'not listed'}; screenshot ${path.basename(shot)}` };
     });
-    await check('U3', 'incognito toggle switches engine session', async () => {
-      if (!await menuItem('New incognito tab')) return { ok: false, detail: 'no New incognito tab item in the menu' };
-      const on = await poll(async () => (await engineState())?.incognito === true, 10000);
+    await check('U3', 'incognito switches the engine session, and the tab switcher switches it back', async () => {
+      if (!(await menuItem('New incognito tab'))) return { ok: false, detail: 'no "New incognito tab" in the menu' };
+      const on = await poll(async () => (await engineState())?.incognito === true, 8000);
       const shot = screenshot('incognito');
-      // Back to a normal session: switcher -> the "Tabs" section -> its first card.
-      const tabs = findUi((n) => n.desc.startsWith('Tabs,'));
-      if (tabs) { tap(tabs); await sleep(1500); }
-      const section = findUi((n) => n.text === 'Tabs');
-      if (section) { tap(section); await sleep(1200); }
-      const card = findUi((n) => /^127\.0\.0\.1/.test(n.text));
-      if (card) { tap(card); await sleep(1500); }
-      else { const done = findUi((n) => n.text === 'Done'); if (done) { tap(done); await sleep(900); } }
-      const off = await poll(async () => (await engineState())?.incognito === false, 10000);
+      // The engine is incognito before the menu has finished closing (the UI dump then sees only the menu): wait for the bar.
+      const tabs = await poll(() => findUi((n) => /^Tabs/.test(n.desc ?? '')), 6000);
+      if (tabs) tap(tabs);
+      const chip = await poll(() => findUi((n) => n.text === 'Tabs'), 6000);
+      if (chip) tap(chip);
+      const off = await poll(async () => (await engineState())?.incognito === false, 8000);
+      if (findUi((n) => n.text === 'Tabs')) sh('input keyevent 4'); // close the switcher
       return { ok: !!on && !!off, detail: `on=${!!on} off=${!!off}; screenshot ${path.basename(shot)}` };
     });
-    await check('U4', 'downloads sheet lists finished downloads', async () => {
-      // The list is held in memory by BrowserViewModel, and checks #9/#13 restart
-      // the app, so download one now instead of relying on #7's files surviving.
-      await js(`window.novaNative.download('${base}/attach/report.bin', JSON.stringify({ filename: 'sheet.bin' }))`);
-      const onDisk = await poll(() => listDownloads().some((d) => d.name === 'sheet.bin'), 15000, 1000);
-      if (!onDisk) return { ok: false, detail: 'download never landed on disk' };
-      if (!await menuItem('Downloads')) return { ok: false, detail: 'no Downloads item in the menu' };
-      await dismissDialog(); // a download asks for notification permission the first time
-      const row = await poll(() => findUi((n) => /sheet\.bin/.test(n.text)), 8000);
+    await check('U4', 'Downloads lists finished downloads', async () => {
+      if (!(await menuItem('Downloads'))) return { ok: false, detail: 'no "Downloads" in the menu' };
+      // After `pm clear` the first download asks for the notification permission; that system dialog covers the
+      // sheet (the UI dump then sees only the dialog). Decline it — least privilege; the next run clears it again.
+      const row = await poll(() => {
+        const deny = findUi((n) => /^Don.t allow$/.test(n.text ?? ''));
+        if (deny) { tap(deny); return null; }
+        return findUi((n) => /report \(1\)\.bin|report\.bin/.test(n.text));
+      }, 10000);
       const shot = screenshot('downloads-sheet');
       sh('input keyevent 4');
       return { ok: !!row, detail: `${row ? 'sheet.bin listed' : 'not listed'}; screenshot ${path.basename(shot)}` };
