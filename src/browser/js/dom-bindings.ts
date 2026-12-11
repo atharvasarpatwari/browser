@@ -447,13 +447,44 @@ export function createDocumentBinding(
     writable: true, enumerable: true, configurable: true,
   });
 
-  // createEvent — creates an event object for dispatchEvent
+  // createEvent('Event' | 'CustomEvent' | …) names an interface; the type is set by initEvent / initCustomEvent,
+  // which were missing (NPR's onload handler: "b.initEvent is not a function").
   docObj.properties.set('createEvent', {
     value: createNativeFunction('createEvent', (_this, args) => {
-      const type = toString(args[0] ?? 'event');
-      const bubbles = args.length > 1 ? toBoolean(args[1]) : false;
-      const cancelable = args.length > 2 ? toBoolean(args[2]) : false;
-      return createEventObject(type, null, { bubbles, cancelable });
+      const evt = createEventObject(toString(args[0] ?? ''), null); // ponytail: starts as the interface name (older tests); initEvent sets the real type
+      const init = (a: JSValue[]): void => {
+        const ro = (v: JSValue) => ({ value: v, writable: false, enumerable: true, configurable: false });
+        evt.properties.set('type', ro(toString(a[0] ?? '')));
+        evt.properties.set('bubbles', ro(toBoolean(a[1])));
+        evt.properties.set('cancelable', ro(toBoolean(a[2])));
+      };
+      evt.properties.set('initEvent', {
+        value: createNativeFunction('initEvent', (_t, a) => { init(a); return undefined; }), writable: true, enumerable: true, configurable: true,
+      });
+      evt.properties.set('initCustomEvent', {
+        value: createNativeFunction('initCustomEvent', (_t, a) => {
+          init(a);
+          evt.properties.set('detail', { value: a[3] ?? null, writable: false, enumerable: true, configurable: true });
+          return undefined;
+        }), writable: true, enumerable: true, configurable: true,
+      });
+      return evt;
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+
+  // createAttribute(name): an Attr for setAttributeNode (NPR: "d.createAttribute is not a function").
+  docObj.properties.set('createAttribute', {
+    value: createNativeFunction('createAttribute', (_this, args) => {
+      const name = toString(args[0] ?? '').toLowerCase();
+      const attr = createObject(null);
+      const fixed = (v: JSValue) => ({ value: v, writable: false, enumerable: true, configurable: true });
+      for (const k of ['name', 'localName', 'nodeName']) attr.properties.set(k, fixed(name));
+      attr.properties.set('nodeType', fixed(2));
+      attr.properties.set('specified', fixed(true));
+      attr.properties.set('ownerElement', fixed(null));
+      attr.properties.set('value', { value: '', writable: true, enumerable: true, configurable: true });
+      return attr;
     }),
     writable: true, enumerable: true, configurable: true,
   });
@@ -619,7 +650,7 @@ const VALIDITY = ['checkValidity', 'reportValidity'];
 const INTERFACE_METHODS: Record<string, string[]> = {
   EventTarget: ['addEventListener', 'removeEventListener', 'dispatchEvent'],
   Node: ['appendChild', 'removeChild', 'insertBefore', 'replaceChild', 'cloneNode', 'contains', 'hasChildNodes', 'compareDocumentPosition', 'normalize'],
-  Element: ['getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute', 'toggleAttribute', 'getAttributeNames', 'matches', 'closest',
+  Element: ['getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute', 'toggleAttribute', 'setAttributeNode', 'getAttributeNames', 'matches', 'closest',
     'querySelector', 'querySelectorAll', 'getElementsByTagName', 'getElementsByClassName', 'getBoundingClientRect', 'getClientRects',
     'insertAdjacentHTML', 'insertAdjacentElement', 'scrollIntoView', 'scroll', 'scrollTo', 'scrollBy', 'setPointerCapture', 'releasePointerCapture',
     'animate', 'getAnimations', 'append', 'prepend', 'replaceChildren', 'before', 'after', 'remove', 'replaceWith'],
@@ -2248,6 +2279,16 @@ function defineElementExtras(obj: JSObject, el: DomElement, domTree: IDomTree): 
   method('focus', () => { fire('focus', false); fire('focusin', true); return undefined; });
   method('blur', () => { fire('blur', false); fire('focusout', true); return undefined; });
   for (const name of ['scrollIntoView', 'scrollTo', 'scrollBy', 'scroll', 'setPointerCapture', 'releasePointerCapture', 'normalize']) method(name, () => undefined);
+  // `el.setAttributeNode(document.createAttribute(n))`: through setAttribute, so the same handler/URL checks apply.
+  method('setAttributeNode', (a) => {
+    const attr = a[0];
+    if (!attr || typeof attr !== 'object') return null;
+    const name = toString((attr as JSObject).properties.get('name')?.value ?? '');
+    const value = toString((attr as JSObject).properties.get('value')?.value ?? '');
+    const set = obj.properties.get('setAttribute')?.value;
+    if (name && set && typeof set === 'object') callJSFunction(set as JSFunction, obj, [name, value]);
+    return null;
+  });
   method('toggleAttribute', (a) => {
     const n = toString(a[0]); const has = el.attributes.has(n);
     const want = a.length > 1 && a[1] !== undefined ? toBoolean(a[1]) : !has;

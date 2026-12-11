@@ -71,6 +71,36 @@ describe("Bing's image of the day", () => {
   });
 });
 
+// NPR on the OnePlus Pad: every photo stayed blank. Its script sets each <img>'s src after load, and images were
+// loaded by one scan after the first layout (an <img> without a src failed there and was never retried; one a script
+// inserted later was never requested).
+describe('images a script points or inserts after load', () => {
+  it("an on-page image's src set after load loads, and an image inserted after load loads", async () => {
+    const { log, fetched } = await run(`
+      var p = document.createElement('img'); p.onload = function () { note('p-load'); }; document.body.appendChild(p);
+      setTimeout(function () {
+        p.src = '/photo.webp';
+        var q = document.createElement('img'); q.onload = function () { note('q-load'); }; q.src = '/later.png';
+        document.body.appendChild(q);
+      }, 200);`);
+    expect(fetched).toEqual(expect.arrayContaining(['https://www.bing.com/photo.webp', 'https://www.bing.com/later.png']));
+    expect(log).toContain('p-load');
+    expect(log).toContain('q-load');
+  });
+});
+
+describe("APIs NPR's scripts use", () => {
+  it('createEvent + initEvent / initCustomEvent, createAttribute + setAttributeNode', async () => {
+    const { log } = await run(`
+      o.addEventListener('ping', function (ev) { note('ping:' + ev.bubbles + ':' + ev.cancelable); });
+      var e = document.createEvent('Event'); e.initEvent('ping', true, false); o.dispatchEvent(e);
+      o.addEventListener('pong', function (ev) { note('pong:' + ev.detail); });
+      var c = document.createEvent('CustomEvent'); c.initCustomEvent('pong', false, true, 7); o.dispatchEvent(c);
+      var a = document.createAttribute('data-X'); a.value = 'v'; o.setAttributeNode(a); note(a.name + '=' + o.getAttribute('data-x'));`);
+    expect(log).toBe('ping:true:false;pong:7;data-x=v;');
+  });
+});
+
 describe('APIs Bing start-up scripts use', () => {
   it('PerformanceObserver.supportedEntryTypes, performance.timing / timeOrigin / navigation', async () => {
     const { log } = await run(`

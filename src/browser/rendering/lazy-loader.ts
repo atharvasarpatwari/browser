@@ -135,6 +135,17 @@ export class LazyLoader {
     this.observer.observe(el);
   }
 
+  /**
+   * A script pointed a connected image somewhere new: what was loaded (or failed for want of a src) no longer
+   * applies. NPR sets each photo's src after load; those images had failed with no src and stayed blank.
+   */
+  reload(el: DomElement): void {
+    if (this.disposed || el.tagName.toLowerCase() !== 'img') return;
+    el.loadingState = 'none';
+    if (this.observer && el.attributes.get('loading')?.toLowerCase() === 'lazy') this.observe(el);
+    else this.loadElement(el);
+  }
+
   /** Stop observing an element. */
   unobserve(el: DomElement): void {
     this.observer?.unobserve(el);
@@ -260,9 +271,12 @@ export class LazyLoader {
   }
 
   private async loadImageAsync(el: DomElement, src: string, fallbackW: number, fallbackH: number): Promise<void> {
+    // A later src replaced this request: its result must not overwrite the newer image.
+    const stale = (): boolean => (el.attributes.get('src') ?? el.attributes.get('data-src') ?? '') !== src;
     try {
       const resolvedUrl = this.resolveUrl(src);
       const result = await this.resourceLoader!.loadImage(resolvedUrl);
+      if (stale()) return;
 
       if (result.error || !result.bodyBinary) {
         this.fail(el);
@@ -278,6 +292,7 @@ export class LazyLoader {
         const size = box && box.width > 0 && box.height > 0
           ? { width: Math.round(box.width * dpr), height: Math.round(box.height * dpr) } : undefined;
         const decoded = await this.decoder!.decode(result.bodyBinary, result.contentType, size);
+        if (stale()) return;
         if (decoded) {
           el.imageData = { data: decoded.data as unknown as ImageDataArray, width: decoded.width, height: decoded.height, colorSpace: 'srgb' };
           el.naturalWidth = decoded.naturalWidth ?? decoded.width;
@@ -291,7 +306,7 @@ export class LazyLoader {
 
       this.fail(el); // unsupported format or decode failure
     } catch {
-      this.fail(el); // network or decode error
+      if (!stale()) this.fail(el); // network or decode error
     }
   }
 
