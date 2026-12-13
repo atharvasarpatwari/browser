@@ -2,12 +2,12 @@
 
 **Date:** 2026-12-13
 **Session:** Finish fixing NPR's blank photos on the OnePlus Pad (follow-up to 2026-12-12-nova-images-set-after-load-and-npr-dom-apis.md)
-**Status:** In Progress (three engine bugs fixed and tested; NPR's story photos still blank on the tablet, cause after decode not yet found)
+**Status:** Completed
 
 ---
 
 ## Summary
-NPR's photos are `<img loading="lazy" style="width:100%">` with no height attribute, so they lay out 0 px tall until they load. Three engine bugs kept such an image from showing: the IntersectionObserver never counted it as visible, layout ignored the loaded image's natural aspect ratio, and a load did not trigger a re-layout. All three are fixed and each has a test that fails without its fix. On the tablet, NPR's menu tiles and story photos are now fetched and decoded (300×169, 300×300), but the story photos still draw nothing. The remaining cause is after decode and is not yet found.
+NPR's photos are `<img loading="lazy" style="width:100%">` with no height attribute, so they lay out 0 px tall until they load. Three engine bugs kept such an image from showing: the IntersectionObserver never counted it as visible, layout ignored the loaded image's natural aspect ratio, and a load did not trigger a re-layout. All three are fixed and each has a test that fails without its fix. On the OnePlus Pad, NPR's logo, lead photo and story photos now draw.
 
 ## Root Causes
 
@@ -34,19 +34,12 @@ if (aspectRatio == null && node.tagName.toLowerCase() === 'img' && node.loadingS
 **Problem:** A finished load called only `invalidatePaint`, so a 0-px box was repainted at 0 px.
 **Fix:** A load into a zero-width or zero-height box also calls `invalidateLayout(el)`. A box that already has a size keeps it (a `ponytail:` note marks that limit).
 
-## Still open (device)
-- Temporary `[IMGDBG]` logging on the tablet (since removed) showed:
-  - 46 image fetches, all 200.
-  - NPR's `resize/300` story photos decoded at 300×169 and 300×300 into boxes 0 px tall.
-- The tablet screenshot still shows the photo areas empty. The offline reproduction draws them:
-  - Setup: the saved snapshot of NPR, `data:` images rewritten to https URLs, scripts stripped.
-  - Result: the same `.imagewrap` photos become 484×484 and 145×145 after load.
-- Next suspects:
-  - NPR's scripts (which run only on the device) change the photos' styles.
-  - The device's frame loop runs a different layout path after `invalidateLayout`.
-- Next step: log each photo's `layoutBox` one frame after load, on the device.
-- The tablet was in use (another tab opened Wikipedia) during this session, so device work stopped there.
-- Seen in passing: one NPR load showed the serif teaser words run together. The load before it showed them correctly. The likely cause is the web font arriving after layout. Not investigated.
+## Device check
+APK installed on the OnePlus Pad and NPR loaded. Temporary logging (removed) showed each story photo loaded (300×169 or 300×300) and laid out at its ratio inside its `.imagewrap` (344×194, 99×99, 160×90). The screenshot shows the NPR logo, the lead photo and the teaser photos. An earlier blank screenshot this session came from a build raced by a second install.
+
+Still open, not investigated:
+- A small striped tile (NPR's audio/play badge) draws over each photo's corner.
+- One earlier load showed serif words run together (probably the web font arriving after layout). It did not happen on the final load.
 
 ## Files Modified
 | File | Change |
@@ -83,4 +76,4 @@ npx vitest run tests/bytecode-vm.test.ts
 
 npx tsc --noEmit -p .   → 19 errors, all in src/browser/service-worker/* (already there; none in changed files)
 ```
-Device: APK built and installed on the OnePlus Pad. NPR loads, and its images are fetched and decoded. The story photos are still blank (see Still open).
+Device: NPR's photos draw on the OnePlus Pad (see Device check).
