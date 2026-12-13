@@ -87,6 +87,15 @@ describe('images a script points or inserts after load', () => {
     expect(log).toContain('p-load');
     expect(log).toContain('q-load');
   });
+
+  it('a block image laid out with no size (0 px tall) takes its size once it loads', async () => {
+    const { log } = await run(`
+      var i = document.createElement('img'); i.style.display = 'block'; i.style.width = '30px'; document.body.appendChild(i);
+      note('before:' + i.getBoundingClientRect().height);
+      i.onload = function () { setTimeout(function () { note('h:' + i.getBoundingClientRect().height); }, 300); };
+      i.src = '/square.png';`);
+    expect(log).toBe('before:0;h:30;');
+  });
 });
 
 describe("APIs NPR's scripts use", () => {

@@ -237,10 +237,14 @@ export class IntersectionObserver {
       const expandedRoot = expandRect(rootBounds, this.rootMargin);
       const intersection = intersectRects(targetRect, expandedRoot);
 
+      // A zero-area target touching the root intersects with ratio 1 (edge-inclusive, as in the spec). It counted as
+      // 0: an <img> with no size until it loads (NPR's photos, 0 px tall) was never "visible", so never loaded.
+      // No layout box (display: none) never intersects.
       const targetArea = rectArea(targetRect);
-      const intersectionRatio = targetArea > 0
-        ? rectArea(intersection) / targetArea
-        : targetArea === 0 && rectArea(intersection) === 0 ? 0 : 1;
+      const touches = !!target.layoutBox
+        && targetRect.x <= expandedRoot.x + expandedRoot.width && targetRect.x + targetRect.width >= expandedRoot.x
+        && targetRect.y <= expandedRoot.y + expandedRoot.height && targetRect.y + targetRect.height >= expandedRoot.y;
+      const intersectionRatio = targetArea > 0 ? rectArea(intersection) / targetArea : touches ? 1 : 0;
 
       const prevRatio = this.previousRatios.get(target) ?? 0;
 

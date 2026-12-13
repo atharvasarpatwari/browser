@@ -524,6 +524,10 @@ class LayoutEngine implements ILayoutEngine {
         if (n > 0) aspectRatio = n;
       }
     }
+    // A loaded image's own ratio is its natural aspect ratio (CSS Sizing 4 §7.3). It was never read, so an image sized
+    // only by `width` (NPR's `width: 100%` photos) stayed 0 px tall after it loaded.
+    if (aspectRatio == null && node.tagName.toLowerCase() === 'img' && node.loadingState === 'loaded'
+      && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0) aspectRatio = node.naturalWidth! / node.naturalHeight!;
 
     // Auto margins take no space while the width is worked out (CSS 2.2 §10.3.3).
     // In a `text-align: -webkit-center` parent (<center>, <td align=center>) a block child without
