@@ -101,3 +101,5 @@ function extractIndexableDocument(doc: DomDocument, url: string, visitedAt: numb
 }
 
 export { extractIndexableDocument };
+// Reused by the reader-mode extractor (same DOM-walk + boilerplate rules).
+export { SKIP_TAGS, isElement, isText, collapse, isHidden, textOf, MIN_USEFUL_CHARS };

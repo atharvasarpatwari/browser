@@ -71,6 +71,8 @@ declare global {
       clearFind: () => void;
       /** Save the page on screen for offline reading; the result goes to NovaSavedPages.onPageSaved/onPageSaveFailed. */
       savePage: () => void;
+      /** Toggle reader mode for the current page; returns the new active state. */
+      toggleReader: () => boolean;
     };
   }
 }
@@ -144,6 +146,7 @@ export function installAndroidNativeBridge(page: IBrowserWindowPage, loader?: Sn
         (err) => host.onPageSaveFailed(err instanceof Error ? err.message : String(err)),
       );
     },
+    toggleReader: () => page.toggleReaderExternal(),
   };
 
   wireContextMenuDetection(page);

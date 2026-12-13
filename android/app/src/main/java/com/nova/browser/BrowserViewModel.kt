@@ -89,6 +89,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var incognito = mutableStateOf(false)
         private set
 
+    /** The current page is an article: the reader-mode control can be shown. */
+    var readerAvailable = mutableStateOf(false)
+        private set
+
+    /** Reader mode is currently rendering the article view. */
+    var readerActive = mutableStateOf(false)
+        private set
+
     // ── Context menu (long-press, engine-resolved target) ────────────────────
 
     /** Non-null while a context menu is showing; dismissed via dismissContextMenu(). */
@@ -423,6 +431,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         searchTemplate.value = obj.optString("searchTemplate", "https://www.google.com/search?q=%s")
         incognito.value = obj.optBoolean("incognito", false)
         cookies.incognito = incognito.value
+        readerAvailable.value = obj.optBoolean("readerModeAvailable", false)
+        readerActive.value = obj.optBoolean("readerModeActive", false)
 
         engineReady = true
         pendingExternalUrl?.let { pendingExternalUrl = null; openInNewTab(it) }
@@ -666,6 +676,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setIncognito(enabled: Boolean) {
         incognito.value = enabled
         callEngine("window.novaNative && window.novaNative.setIncognito($enabled);")
+    }
+
+    /** Toggles reader mode for the current page. State is refreshed from the engine's snapshot push. */
+    fun toggleReader() {
+        callEngine("window.novaNative && window.novaNative.toggleReader();")
     }
 
     fun closeTab(id: String) {
