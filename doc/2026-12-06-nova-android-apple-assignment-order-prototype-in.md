@@ -15,6 +15,8 @@ Two interpreter bugs caused it:
 
 With both fixed, Apple loads on the emulator in 13.1 s with 0 errors.
 
+A follow-up sweep found a third cause, behind BBC's slow, script-less loads on a slow device. The engine's 15 s request timeout counted time its own thread was blocked by layout or scripts, so BBC's scripts were dropped as "timed out" although Android had fetched them in 2–3 s. The timeout now counts in ticks, so blocked time doesn't use up the budget.
+
 ## Merged into the live branch
 | Commit | Branch | Brings |
 |--------|--------|--------|
@@ -31,6 +33,14 @@ With both fixed, Apple loads on the emulator in 13.1 s with 0 errors.
 | www.google.com | a 5000 ms timeout on its `xjs` script | ready 21.8 s, 0 errors | (same re-sweep) |
 | Bing, DuckDuckGo, Yahoo, Wikipedia, HN, Microsoft, Guardian | 10.3, 11.0, 10.7, 11.7, 11.6, 27.1, 11.3 s; 0 errors each | — | (same re-sweep) |
 | MDN, GitHub, CNN | 0 errors after the todo-fixes merge (MDN was 22) | — | (same re-sweep) |
+
+**The 13-site re-sweep (fixes 1 and 2) did not complete usefully:**
+- Apple was not ready in 200 s (0 errors), BBC 87.6 s (0 errors), and Google was not ready in 200 s (7 errors).
+- Google's 7 included BBC's script timeouts, logged after the sweep had moved on.
+- Nova then stopped running, and the next 10 sites gave no result.
+- The emulator was overloaded: load average 38, system services (`com.android.phone`, GMS) hitting ANRs and being killed.
+
+These timings are not comparable with the runs above. The sweep script now waits for each page's `[render]` line before counting errors. The emulator was then shut down, so the sweep with fix 3 has not been run.
 
 ## Root Causes
 ### 1. Assignments evaluated the right side before the target
@@ -99,15 +109,47 @@ An assigned `f.prototype = …` on an arrow still counts, because it is an own p
 - with the fix: no error, and `#globalnav` grows from 178 to 356 nodes;
 - with only the old `in` line put back: "Cannot read properties of undefined (reading 'render')", and still 178 nodes.
 
+### 3. The request timeout counted time the engine's own thread was blocked
+**File:** `src/browser/networking/resource-loader.ts` (`load`)
+
+**Problem:** every request got one 15 s `setTimeout`. On Android the request goes out through the fetch shim (`nova-bridge.js`), which calls the native bridge in a promise continuation, and that can't run while the engine is busy. BBC's render log on the emulator showed `layout 9586 · scripts 10361 · layout2 8914 ms`. Timeline for five of BBC's scripts (`require.js`, `dotcom-bootstrap.js`, `bump-4.js`, two `_next` chunks), from logcat:
+
+| Time | Event |
+|------|-------|
+| ~14:59:01.5 | the engine starts the requests; the 15 s timers start |
+| 14:59:11.6 | the shim hands them to `NovaFetchBridge` (10 s late: the thread was busy) |
+| 14:59:13.8–14.4 | native results posted, status 200, 2–3 s each |
+| 14:59:16.5 | all five: `Request to "…" timed out after 15000ms` |
+
+So the page lost scripts it had already received. This is not a native queue problem: the bridge's 8 threads had at most 6 requests in flight.
+
+**Fix:**
+```ts
+// Counted in ticks worth at most `step` each, so time this thread spends blocked … doesn't use up the budget.
+let timedOut = false;
+const step = Math.min(1000, timeoutMs / 5);
+let left = timeoutMs;
+const tick = (): void => {
+  left -= step;
+  if (left > 0) { timeoutTimer = setTimeout(tick, Math.min(step, left)); return; }
+  timedOut = true;
+  timeoutController.abort();
+};
+let timeoutTimer = setTimeout(tick, step);
+```
+When the thread is free, the ticks fire on time and a dead host still times out after 15 s. A tick that fires late counts only `step` (1 s), so a 10 s block costs 1 s of budget.
+
 ## Not traced
 - **Apple's third error.** Before the fixes, Apple also logged `reading 'includes'` "at line 237:72523" while `endless-entertainment-gallery.built.js` ran. That file is one line long, so the position points into the page's inline scripts. The error did not come back after the fixes; its cause was not identified.
 - **Header error missing from one run.** The emulator run with fix 1 but not fix 2 did not log the header's `render` error, although the offline run shows the header still fails without fix 2. Why that page load did not reach the arrow components is not known.
-- **BBC's slow ready.** In that same run BBC took 172.3 s to be ready (10.6 s the run before), with 0 errors. The emulator then crashed with a segfault during a follow-up load and was restarted. The sweep above is the re-check.
+- **BBC's slow ready.** In that same run BBC took 172.3 s to be ready (10.6 s the run before), with 0 errors. The emulator then crashed with a segfault during a follow-up load. The re-sweep found root cause 3 (scripts dropped by the timeout) on an emulator that was itself overloaded. How much of the slow ready time was the emulator is not known.
 
 ## Files Modified
 | File | Change |
 |------|--------|
 | `src/browser/js/interpreter.ts` | `evalAssignment` evaluates the target before the right side; `logicalAssignmentDone` short-circuits `\|\|=` / `&&=` / `??=`; `hasPrototypeProperty` for `in` and both `.prototype` reads |
+| `src/browser/networking/resource-loader.ts` | request timeout counted in ticks, so time the thread is blocked doesn't use it up |
+| `tests/resource-loader.test.ts` | a response that comes back after a long block still loads (fails with the old timer: "timed out") |
 
 ## Files Created
 | File | Purpose |
@@ -130,4 +172,11 @@ Offline (npx jiti, scratch script): Apple's HTML without scripts + globalheader.
 npx vite build; node android/scripts/copy-web.mjs; gradlew :app:assembleDebug → app-debug.apk 16,752,192 B
 adb -s emulator-5554 install -r → Success
 mem-same-tab.mjs --loads 1 --settle 15 --url https://www.apple.com/ → ready 13.1 s; logcat engine:ERROR/Uncaught → 0
+
+Request timeout fix (section 3):
+npx vitest run tests/resource-loader.test.ts -t "does not count time the thread was blocked" → 1 passed
+  with the single 15 s timer restored (resource-loader.ts from HEAD) → 1 failed ("Request to … timed out")
+npx vitest run tests/resource-loader.test.ts + the two other timeout test files → 207 passed
+npx tsc --noEmit -p . → 0 errors outside src/browser/service-worker
+npx vitest run → Test Files 381 passed (381); Tests 11600 passed (11600)
 ```
