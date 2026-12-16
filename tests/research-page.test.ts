@@ -125,6 +125,27 @@ describe('ResearchPage', () => {
     expect(links.length).toBeGreaterThan(0);
   });
 
+  it('escapes ordered-list items in the report (stored XSS)', () => {
+    service.state = {
+      status: 'complete',
+      query: 'x',
+      progress: '',
+      result: {
+        report: '1. <img src=x onerror=alert(1)>',
+        citations: [],
+        searchLog: [],
+        usage: { inputTokens: 0, outputTokens: 0, maxSearches: 0, searchesUsed: 0 },
+        timestamp: new Date(),
+        query: 'x',
+      },
+      error: null,
+    };
+    service.emit('complete', service.state);
+    const reportEl = container.querySelector('.research-report')!;
+    expect(reportEl.querySelector('img')).toBeNull();
+    expect(reportEl.textContent).toContain('<img src=x onerror=alert(1)>');
+  });
+
   it('should show error message', () => {
     service.state = {
       status: 'error',
