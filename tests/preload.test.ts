@@ -1,10 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-  PreloadBridge,
-  createPreloadBridge,
-  BRIDGE_APIS,
-} from '../src/browser/security/preload';
-import type { PreloadCapabilityManifest, PreloadIPC, BridgeResponse } from '../src/browser/security/preload';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { PreloadBridge, createPreloadBridge, BRIDGE_APIS } from '../src/browser/security/preload';
+import type { PreloadCapabilityManifest, PreloadIPC } from '../src/browser/security/preload';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS

@@ -4,10 +4,7 @@
 // OriginIsolator tests
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-import {
-  OriginIsolator,
-  DEFAULT_ISOLATOR_CONFIG,
-} from '../src/browser/security/origin-isolator';
+import { OriginIsolator } from '../src/browser/security/origin-isolator';
 
 describe('OriginIsolator', () => {
   let isolator: OriginIsolator;
@@ -243,12 +240,7 @@ describe('OriginIsolator', () => {
 // CrossOriginGuard tests
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-import {
-  CrossOriginGuard,
-  DEFAULT_GUARD_CONFIG,
-  PREFLIGHT_METHODS,
-  PREFLIGHT_HEADERS,
-} from '../src/browser/security/cross-origin-guard';
+import { CrossOriginGuard } from '../src/browser/security/cross-origin-guard';
 
 describe('CrossOriginGuard', () => {
   let guard: CrossOriginGuard;
@@ -615,11 +607,7 @@ describe('CrossOriginGuard', () => {
 // PermissionManager tests
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-import {
-  PermissionManager,
-  ALL_PERMISSIONS,
-  DEFAULT_MANAGER_CONFIG,
-} from '../src/browser/security/permission-manager';
+import { PermissionManager } from '../src/browser/security/permission-manager';
 
 describe('PermissionManager', () => {
   let pm: PermissionManager;
@@ -838,10 +826,7 @@ describe('PermissionManager', () => {
 // ResourceQuotaManager tests
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-import {
-  ResourceQuotaManager,
-  DEFAULT_QUOTA_CONFIG,
-} from '../src/browser/security/resource-quota-manager';
+import { ResourceQuotaManager } from '../src/browser/security/resource-quota-manager';
 
 describe('ResourceQuotaManager', () => {
   let rqm: ResourceQuotaManager;

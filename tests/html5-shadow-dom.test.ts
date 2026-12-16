@@ -1,42 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import {
-  createMutableDocument,
-  createMutableElement,
-  createMutableTextNode,
-  createMutableComment,
-  appendChild,
-  removeChild,
-  insertBefore,
-  replaceChild,
-  elementSetAttribute,
-  elementGetAttribute,
-  getTextContent,
-  setTextContent,
-  NodeType,
-  MutationObserver,
-  cloneElement,
-  type HtmlNode,
-  type HtmlElement,
-  type MutableElement,
-} from '../src/browser/rendering/html5/dom';
-import {
-  attachShadow,
-  getRootNode,
-  isShadowRoot,
-  findShadowRoot,
-  assignSlots,
-  getAssignedNodes,
-  getSlotName,
-  DEFAULT_SLOT_NAME,
-  computeComposedPath,
-  retarget,
-  cloneShadowTree,
-  attachInternals,
-  type ShadowRoot,
-  type ShadowRootMode,
-  type MutableShadowRoot,
-  type EventPathItem,
-} from '../src/browser/rendering/html5/shadow';
+import { describe, it, expect } from 'vitest';
+import { createMutableDocument, createMutableElement, createMutableTextNode, appendChild, elementSetAttribute, NodeType, MutationObserver, cloneElement, type HtmlNode, type HtmlElement, type MutableElement } from '../src/browser/rendering/html5/dom';
+import { attachShadow, getRootNode, isShadowRoot, findShadowRoot, assignSlots, getAssignedNodes, getSlotName, DEFAULT_SLOT_NAME, computeComposedPath, retarget, cloneShadowTree, attachInternals, type MutableShadowRoot } from '../src/browser/rendering/html5/shadow';
 import { deliverRecordsSync } from '../src/browser/rendering/html5/mutation-observer';
 
 // ─────────────────────────────────────────────────────────────────────────────

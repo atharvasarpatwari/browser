@@ -1,29 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import {
-  createMessageId,
-  serializeError,
-  deserializeError,
-  createFireAndForget,
-  createRequest,
-  createResponse,
-  createErrorResponse,
-  createStreamRequest,
-  createStreamChunk,
-  isFireAndForget,
-  isRequest,
-  isResponse,
-  isStreamRequest,
-  isStreamChunk,
-  IPCChannels,
-} from '../src/common/ipc/message';
+import { createMessageId, createFireAndForget, createRequest, createResponse, createErrorResponse, createStreamRequest, createStreamChunk, isFireAndForget, isRequest, isResponse, isStreamRequest, isStreamChunk, IPCChannels } from '../src/common/ipc/message';
 import { JSONSerializer } from '../src/common/ipc/serializer';
-import {
-  InProcessTransport,
-  EventEmitterTransport,
-  createInProcessPair,
-} from '../src/common/ipc/transport';
+import { InProcessTransport, createInProcessPair } from '../src/common/ipc/transport';
 import { Channel, ChannelManager } from '../src/common/ipc/channel';
-import { ServiceProxy, ServiceStub, createTypedProxy } from '../src/common/ipc/service-proxy';
+import { ServiceProxy, ServiceStub } from '../src/common/ipc/service-proxy';
 import { ProcessManager, ProcessState, createInProcessManager } from '../src/common/ipc/process-manager';
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -166,10 +146,10 @@ describe('JSONSerializer', () => {
   });
 
   it('preserves BigInt through round-trip', () => {
-    const big = BigInt(9007199254740993);
+    const big = 9007199254740993n;
     const msg = createFireAndForget('ch', 'main-to-renderer', 'p1', { num: big });
     const decoded = serializer.decode(serializer.encode(msg));
-    expect((decoded as any).payload.num).toBe(BigInt(9007199254740993));
+    expect((decoded as any).payload.num).toBe(9007199254740993n);
   });
 
   it('preserves undefined through round-trip', () => {

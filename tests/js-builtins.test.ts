@@ -2,9 +2,9 @@
 import { Lexer } from '../src/browser/js/lexer';
 import { Parser } from '../src/browser/js/parser';
 import { Interpreter } from '../src/browser/js/interpreter';
-import { Environment, createObject, createArray, createNativeFunction, type JSValue, type JSObject, callJSFunction } from '../src/browser/js/values';
-import { EventLoop, bindTimers } from '../src/browser/js/event-loop';
-import { runJS, createGlobalEnv } from '../src/browser/js/index';
+import { Environment, type JSValue, type JSObject } from '../src/browser/js/values';
+import { EventLoop } from '../src/browser/js/event-loop';
+import { createGlobalEnv } from '../src/browser/js/index';
 
 function makeMinimalDoc() {
   return {
