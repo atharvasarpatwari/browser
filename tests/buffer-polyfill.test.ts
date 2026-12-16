@@ -81,6 +81,15 @@ describe('buffer-polyfill', () => {
     expect(Array.from(BufferShim.from([9, 8, 7]))).toEqual([9, 8, 7]);
   });
 
+  it('from(arrayBuffer, byteOffset, length) honors the window (Node signature)', () => {
+    // Regression: the image decoder passes view.buffer/byteOffset/byteLength;
+    // dropping the offset/length wrapped the whole buffer and corrupted PNG decode.
+    const ab = new Uint8Array([10, 11, 12, 13, 14, 15]).buffer;
+    expect(Array.from(BufferShim.from(ab, 2, 3))).toEqual([12, 13, 14]);
+    expect(Array.from(BufferShim.from(ab, 4))).toEqual([14, 15]);
+    expect(Array.from(BufferShim.from(ab))).toEqual([10, 11, 12, 13, 14, 15]);
+  });
+
   it('concat produces a full copy with correct total length', () => {
     const a = BufferShim.from('ab');
     const b = BufferShim.from('cde');

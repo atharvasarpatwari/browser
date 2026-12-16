@@ -4,12 +4,14 @@ interface SettingDefinition {
   readonly key: string;
   readonly label: string;
   readonly description: string;
-  readonly type: 'text' | 'number' | 'boolean' | 'select' | 'range';
+  readonly type: 'text' | 'password' | 'number' | 'boolean' | 'select' | 'range' | 'action';
   readonly defaultValue: unknown;
   readonly options?: readonly { readonly label: string; readonly value: string }[];
   readonly min?: number;
   readonly max?: number;
   readonly step?: number;
+  /** Button text for type 'action' (defaults to the setting's label). */
+  readonly actionLabel?: string;
 }
 
 interface SettingsSection {
@@ -17,9 +19,11 @@ interface SettingsSection {
   readonly title: string;
   readonly icon: string;
   readonly settings: readonly SettingDefinition[];
+  /** Renders additional, non-generic content after this section's setting rows (e.g. a management UI). */
+  readonly renderExtra?: (ctx: { container: HTMLElement; page: ISettingsPage }) => void;
 }
 
-type SettingsPageEventType = 'settingChanged' | 'sectionChanged';
+type SettingsPageEventType = 'settingChanged' | 'sectionChanged' | 'actionTriggered';
 
 interface SettingsPageEvent {
   readonly kind: SettingsPageEventType;
@@ -37,6 +41,7 @@ interface ISettingsPage extends IDisposable {
   resetToDefaults(): void;
   getActiveSection(): string;
   setActiveSection(sectionId: string): void;
+  updateSections(sections: readonly SettingsSection[]): void;
   on(type: SettingsPageEventType, handler: (event: SettingsPageEvent) => void): void;
   off(type: SettingsPageEventType, handler: (event: SettingsPageEvent) => void): void;
 }
@@ -48,7 +53,10 @@ const DEFAULT_SECTIONS: readonly SettingsSection[] = [
     id: 'general', title: 'General', icon: '⚙',
     settings: [
       { key: 'homePage', label: 'Home page', description: 'Page shown on new tab', type: 'text', defaultValue: 'about:newtab' },
-      { key: 'defaultSearchEngine', label: 'Search engine', description: 'Default search provider', type: 'select', defaultValue: 'google', options: [{ label: 'Google', value: 'google' }, { label: 'Bing', value: 'bing' }, { label: 'DuckDuckGo', value: 'duckduckgo' }] },
+      { key: 'defaultSearchEngine', label: 'Search engine', description: 'Default search provider', type: 'select', defaultValue: 'nova', options: [{ label: 'Nova', value: 'nova' }, { label: 'Google', value: 'google' }, { label: 'Bing', value: 'bing' }, { label: 'DuckDuckGo', value: 'duckduckgo' }] },
+      { key: 'enableSearchSuggestions', label: 'Search suggestions', description: 'Send what you type in the address bar to the suggestions provider below (never in private browsing)', type: 'boolean', defaultValue: true },
+      { key: 'suggestionsEngine', label: 'Suggestions provider', description: 'Who receives your typing for suggestions', type: 'select', defaultValue: 'duckduckgo', options: [{ label: 'DuckDuckGo', value: 'duckduckgo' }, { label: 'Google', value: 'google' }, { label: 'Bing', value: 'bing' }, { label: 'Brave', value: 'brave' }] },
+      { key: 'archiveEnabled', label: 'Personal search archive', description: 'Index the pages you visit on this device so you can search them later (private pages are never indexed)', type: 'boolean', defaultValue: false },
       { key: 'restoreSession', label: 'Restore last session', description: 'Reopen tabs from last session on startup', type: 'boolean', defaultValue: true },
     ],
   },
@@ -59,6 +67,10 @@ const DEFAULT_SECTIONS: readonly SettingsSection[] = [
       { key: 'blockPopups', label: 'Block pop-ups', description: 'Block automatic pop-up windows', type: 'boolean', defaultValue: true },
       { key: 'enableSafeBrowsing', label: 'Safe Browsing', description: 'Warn about dangerous sites', type: 'boolean', defaultValue: true },
       { key: 'doNotTrack', label: 'Send Do Not Track', description: 'Request sites not to track you', type: 'boolean', defaultValue: false },
+      { key: 'stripTrackingParams', label: 'Remove tracking parameters', description: 'Strip utm_*, fbclid and similar from the links you open', type: 'boolean', defaultValue: true },
+      { key: 'speculativeLoading', label: 'Prepare likely destinations', description: 'While you type, look up the address of the site you are very likely to open so it loads faster (this tells your DNS resolver the site name before you press Enter; never in private browsing)', type: 'boolean', defaultValue: true },
+      { key: 'openPrivacyPolicy', label: 'Privacy Policy', description: 'See what Nova stores on this device and what the AI Research feature sends to Anthropic', type: 'action', actionLabel: 'View', defaultValue: null },
+      { key: 'clearBrowsingData', label: 'Clear browsing data', description: 'Permanently delete your browsing history from this device', type: 'action', actionLabel: 'Clear now', defaultValue: null },
     ],
   },
   {
@@ -81,7 +93,7 @@ const DEFAULT_SECTIONS: readonly SettingsSection[] = [
     id: 'ai-research', title: 'AI Research', icon: '🔬',
     settings: [
       { key: 'researchEnabled', label: 'Enable AI Research', description: 'Show research panel in browser', type: 'boolean', defaultValue: true },
-      { key: 'anthropicApiKey', label: 'Anthropic API Key', description: 'API key for Claude web search', type: 'text', defaultValue: '' },
+      { key: 'anthropicApiKey', label: 'Anthropic API Key', description: 'API key for Claude web search. Your research queries are sent to Anthropic — see Privacy Policy. Encrypted on disk where supported.', type: 'password', defaultValue: '' },
       { key: 'researchMaxSearches', label: 'Max searches per query', description: 'Maximum web searches per research session', type: 'range', defaultValue: 10, min: 1, max: 30, step: 1 },
       { key: 'researchModel', label: 'Model', description: 'Claude model for research', type: 'select', defaultValue: 'claude-sonnet-4-5-20250929', options: [{ label: 'Sonnet 4.5', value: 'claude-sonnet-4-5-20250929' }, { label: 'Opus 4', value: 'claude-opus-4-20250514' }] },
     ],
@@ -117,6 +129,26 @@ const DEFAULT_SECTIONS: readonly SettingsSection[] = [
       { key: 'menuShowMoreTools', label: 'More tools', description: 'Show more tools submenu in menu', type: 'boolean', defaultValue: true },
       { key: 'menuShowHelp', label: 'Help', description: 'Show help in menu', type: 'boolean', defaultValue: true },
     ],
+    renderExtra: ({ container }) => {
+      const previewRow = document.createElement('div');
+      previewRow.style.cssText = 'margin-top:var(--sp-8);padding:var(--sp-8);border:1px solid var(--bd-accent);border-radius:var(--r-4);background:var(--accent-dim);';
+      const previewLabel = document.createElement('div');
+      previewLabel.style.cssText = 'font-size:var(--sz-base);color:var(--tx-primary);margin-bottom:var(--sp-4);font-weight:var(--w-semi);';
+      previewLabel.textContent = '☰  Preview Browser Menu';
+      previewRow.appendChild(previewLabel);
+      const previewDesc = document.createElement('div');
+      previewDesc.style.cssText = 'font-size:var(--sz-xs);color:var(--tx-tertiary);margin-bottom:var(--sp-6);';
+      previewDesc.textContent = 'See how the browser dropdown menu looks with your current settings. Click below to open the preview.';
+      previewRow.appendChild(previewDesc);
+      const previewBtn = document.createElement('button');
+      previewBtn.className = 'nova-btn nova-btn-primary';
+      previewBtn.textContent = 'Open Menu Preview';
+      previewBtn.addEventListener('click', () => {
+        window.open('../ui/browser-menu.html', '_blank', 'width=340,height=700');
+      });
+      previewRow.appendChild(previewBtn);
+      container.appendChild(previewRow);
+    },
   },
 ];
 
@@ -127,7 +159,7 @@ class SettingsPage implements ISettingsPage {
   private _activeSection = 'general';
   private _mounted = false;
 
-  readonly sections: readonly SettingsSection[];
+  sections: readonly SettingsSection[];
 
   constructor(sections?: readonly SettingsSection[]) {
     this.sections = sections ?? DEFAULT_SECTIONS;
@@ -200,6 +232,11 @@ class SettingsPage implements ISettingsPage {
     this._activeSection = sectionId;
   }
 
+  updateSections(sections: readonly SettingsSection[]): void {
+    this.sections = sections;
+    this.render();
+  }
+
   on(type: SettingsPageEventType, handler: (event: SettingsPageEvent) => void): void {
     this.bus.push(handler);
   }
@@ -220,7 +257,7 @@ class SettingsPage implements ISettingsPage {
   private render(): void {
     if (!this.container) return;
 
-    const content = this.container.querySelector('.nova-settings-content');
+    const content = this.container.querySelector<HTMLElement>('.nova-settings-content');
     if (!content) return;
 
     const section = this.sections.find(s => s.id === this._activeSection);
@@ -263,6 +300,27 @@ class SettingsPage implements ISettingsPage {
           input.value = String(currentValue);
           input.addEventListener('change', () => this.setSetting(setting.key, input.value));
           control.appendChild(input);
+          break;
+        }
+        case 'password': {
+          const input = document.createElement('input');
+          input.type = 'password';
+          input.autocomplete = 'off';
+          input.value = String(currentValue);
+          input.style.cssText = 'width:100%;padding:7px 10px;border:1px solid var(--border-default,rgba(255,255,255,.1));border-radius:var(--radius-sm,4px);font-size:13px;background:var(--bg-elevated,#1c1c1e);color:var(--text-primary,#e0e0e0);outline:none;transition:border .15s;';
+          input.addEventListener('focus', () => { input.style.borderColor = 'var(--border-accent,rgba(124,156,245,.4))'; });
+          input.addEventListener('blur', () => { input.style.borderColor = 'var(--border-default,rgba(255,255,255,.1))'; });
+          input.addEventListener('change', () => this.setSetting(setting.key, input.value));
+          row.appendChild(input);
+          break;
+        }
+        case 'action': {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = setting.actionLabel ?? setting.label;
+          button.style.cssText = 'padding:7px 14px;border:1px solid var(--border-default,rgba(255,255,255,.1));border-radius:var(--radius-sm,4px);font-size:13px;background:var(--bg-elevated,#1c1c1e);color:var(--text-primary,#e0e0e0);cursor:pointer;';
+          button.addEventListener('click', () => this.emit({ kind: 'actionTriggered', key: setting.key }));
+          row.appendChild(button);
           break;
         }
         case 'boolean': {
@@ -318,29 +376,8 @@ class SettingsPage implements ISettingsPage {
       sectionEl.appendChild(row);
     }
 
-    // Add preview button for the menu section
-    if (section.id === 'menu') {
-      const previewRow = document.createElement('div');
-      previewRow.style.cssText = 'margin-top:var(--sp-8);padding:var(--sp-8);border:1px solid var(--bd-accent);border-radius:var(--r-4);background:var(--accent-dim);';
-      const previewLabel = document.createElement('div');
-      previewLabel.style.cssText = 'font-size:var(--sz-base);color:var(--tx-primary);margin-bottom:var(--sp-4);font-weight:var(--w-semi);';
-      previewLabel.textContent = '☰  Preview Browser Menu';
-      previewRow.appendChild(previewLabel);
-      const previewDesc = document.createElement('div');
-      previewDesc.style.cssText = 'font-size:var(--sz-xs);color:var(--tx-tertiary);margin-bottom:var(--sp-6);';
-      previewDesc.textContent = 'See how the browser dropdown menu looks with your current settings. Click below to open the preview.';
-      previewRow.appendChild(previewDesc);
-      const previewBtn = document.createElement('button');
-      previewBtn.className = 'nova-btn nova-btn-primary';
-      previewBtn.textContent = 'Open Menu Preview';
-      previewBtn.addEventListener('click', () => {
-        window.open('../ui/browser-menu.html', '_blank', 'width=340,height=700');
-      });
-      previewRow.appendChild(previewBtn);
-      sectionEl.appendChild(previewRow);
-    }
-
     content.appendChild(sectionEl);
+    if (section.renderExtra) section.renderExtra({ container: sectionEl, page: this });
   }
 
   dispose(): void {

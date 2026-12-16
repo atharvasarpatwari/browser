@@ -80,10 +80,13 @@ import { ResourcePrioritizer } from '../browser/networking/resource-prioritizer'
 import { Firewall, applyBaselineRules } from '../browser/networking/firewall';
 import { createFirewallGuardedNetworking, type FirewallGuardedNetworking } from '../browser/networking/networking-setup';
 import { RawSocketHttpClient } from '../browser/networking/raw-socket-http-client';
+import { NativeHttpClient } from '../browser/networking/native-http-client';
 import { ProxyAwareHttpClient, createProxyConfigFromEnv } from '../browser/networking/request-manager';
 import type { IHttpClient } from '../browser/networking/request-manager';
+import { CookieAwareHttpClient, CookieService, setActiveCookieService, setScriptCookieProvider } from '../browser/networking/cookie-service';
 import { TlsHandler } from '../browser/networking/tls-handler';
 import type { ITlsHandler } from '../browser/networking/tls-handler';
+import { isNativeAvailable } from '../native/index';
 
 // Security
 import { CertificateValidator } from '../browser/security/certificate-validator';
@@ -97,6 +100,7 @@ import type { ITrackerBlocker } from '../browser/security/tracker-blocker';
 import { AdBlocker } from '../browser/security/ad-blocker';
 import type { IAdBlocker } from '../browser/security/ad-blocker';
 import { ThirdPartySecurityManager, extractOrigin } from '../browser/security/third-party-security';
+import { PrivacyGate } from '../browser/security/privacy-gate';
 import type { IThirdPartySecurityManager } from '../browser/security/third-party-security';
 import { createCspEnforcement, type CspEnforcement } from '../browser/security/csp-enforcement';
 import { HtmlSanitizer } from '../browser/security/html-sanitizer';
@@ -139,6 +143,10 @@ import { ResearchService } from '../browser/research/research-service';
 import type { IResearchService } from '../browser/research/research-types';
 import type { IBrowserName } from '../browser/config/browser-name';
 
+// Extensions
+import { ExtensionLoader } from '../browser/extensions/extension-loader';
+import { Permissions } from '../browser/extensions/permissions';
+
 // Platform
 import { RuntimeAdapter } from '../platform/shared/runtime-adapter';
 import type { IRuntimeAdapter } from '../platform/shared/runtime-adapter';
@@ -171,6 +179,33 @@ import type { ITokenStore } from '../browser/auth/token-store';
  * Well-known DI tokens.  Using const symbols prevents accidental token collision
  * if two modules happen to use the same string key.
  */
+/** Native cookie bridge exposed by the Android shell (NovaCookieHandler.kt). */
+interface NativeCookieBridge {
+  getForScript(url: string): string;
+  setFromScript(url: string, cookie: string): void;
+}
+
+/**
+ * Cookies. On Android, native HttpURLConnection owns them (NovaCookieHandler) and
+ * document.cookie goes through the NovaCookies bridge; elsewhere the engine's jar
+ * does both, persisted to localStorage. Returns the engine service, or null on Android.
+ */
+function installCookies(): CookieService | null {
+  const win = typeof window !== 'undefined' ? (window as unknown as { NovaCookies?: NativeCookieBridge }) : undefined;
+  const bridge = win?.NovaCookies;
+  if (bridge) {
+    setScriptCookieProvider({ get: (u) => bridge.getForScript(u), set: (u, c) => bridge.setFromScript(u, c) });
+    return null;
+  }
+  let storage: Storage | undefined;
+  try { storage = typeof window !== 'undefined' ? window.localStorage : undefined; } catch { storage = undefined; }
+  const service = new CookieService(storage);
+  setActiveCookieService(service);
+  setScriptCookieProvider(service);
+  if (typeof window !== 'undefined') window.addEventListener?.('pagehide', () => service.flush());
+  return service;
+}
+
 const Tokens = Object.freeze({
   AppConfig: Symbol('AppConfig'),
   AppShell: Symbol('AppShell'),
@@ -191,6 +226,7 @@ const Tokens = Object.freeze({
   TrackerBlocker: Symbol('TrackerBlocker'),
   AdBlocker: Symbol('AdBlocker'),
   ThirdPartySecurityManager: Symbol('ThirdPartySecurityManager'),
+  PrivacyGate: Symbol('PrivacyGate'),
   SecurityLayer: Symbol('SecurityLayer'),
   CorsService: Symbol('CorsService'),
   DomTree: Symbol('DomTree'),
@@ -228,6 +264,9 @@ const Tokens = Object.freeze({
   BrowserName: Symbol('BrowserName'),
   // AI Research
   ResearchService: Symbol('ResearchService'),
+  // Extensions
+  ExtensionLoader: Symbol('ExtensionLoader'),
+  ExtensionPermissions: Symbol('ExtensionPermissions'),
 } as const);
 
 // ── ConfigLoader ──────────────────────────────────────────────────────────────
@@ -428,20 +467,34 @@ class ApplicationBootstrap {
       () => new TlsHandler({ useRealTls: true, verifyCertificates: true }),
       ServiceLifetime.Singleton,
     );
+    const cookieService = installCookies();
     c.register<IResourceLoader>(
       Tokens.ResourceLoader,
       (ctx) => {
+        // A bridged Electron renderer (contextIsolation: true) never exposes a bare
+        // `process` global (electron/preload.cjs), so `window.nova.ipc` is the
+        // reliable signal that the socket proxy is usable here.
+        const hasNovaIpcBridge =
+          typeof (globalThis as { nova?: { ipc?: unknown } }).nova?.ipc !== 'undefined';
         const isNode =
-          typeof process !== 'undefined' &&
-          typeof (process as { versions?: { node?: string } }).versions?.node === 'string';
+          hasNovaIpcBridge ||
+          (typeof process !== 'undefined' &&
+            typeof (process as { versions?: { node?: string } }).versions?.node === 'string');
         const tlsHandler = ctx.resolve<ITlsHandler>(Tokens.TlsHandler);
         const proxyConfig = createProxyConfigFromEnv();
         let client: IHttpClient | undefined;
         if (proxyConfig.socksProxy || proxyConfig.httpProxy || proxyConfig.httpsProxy) {
+          // Native has no proxy support, so proxied requests always go
+          // through the socket-based client regardless of isNativeAvailable().
           client = new ProxyAwareHttpClient(proxyConfig, undefined, tlsHandler);
         } else if (isNode) {
-          client = new RawSocketHttpClient({ tlsHandler });
+          client = isNativeAvailable()
+            ? new NativeHttpClient()
+            : new RawSocketHttpClient({ tlsHandler });
         }
+        // Only where the engine owns the socket. Fetch-based transports (Android,
+        // plain browser) get cookies from the platform below the engine.
+        if (client && cookieService) client = new CookieAwareHttpClient(client, cookieService);
         const cache = ctx.resolve<ICacheManager>(Tokens.CacheManager);
         const loader = new ResourceLoader(
           client,
@@ -474,6 +527,11 @@ class ApplicationBootstrap {
     c.register<IPermissionManager>(
       Tokens.PermissionManager,
       () => new PermissionManager(),
+      ServiceLifetime.Singleton,
+    );
+    c.register<PrivacyGate>(
+      Tokens.PrivacyGate,
+      (ctx) => new PrivacyGate(ctx.resolve<IPermissionManager>(Tokens.PermissionManager)),
       ServiceLifetime.Singleton,
     );
     c.register<ITrackerBlocker>(
@@ -557,16 +615,28 @@ class ApplicationBootstrap {
     c.register<IResearchService>(
       Tokens.ResearchService,
       (ctx) => new ResearchService({
-        apiKeyProvider: () => {
+        apiKeyProvider: async () => {
           const envKey = typeof process !== 'undefined'
             ? (process.env as Record<string, string | undefined>).ANTHROPIC_API_KEY
             : undefined;
           if (envKey) return envKey;
           const svc = ctx.resolve<ISettingsService>(Tokens.SettingsService);
-          const stored = svc.getString('anthropicApiKey', '');
+          const stored = await svc.getSecretString('anthropicApiKey', '');
           return stored || null;
         },
       }),
+      ServiceLifetime.Singleton,
+    );
+
+    // 9d. Extensions
+    c.register<Permissions>(
+      Tokens.ExtensionPermissions,
+      () => new Permissions(),
+      ServiceLifetime.Singleton,
+    );
+    c.register<ExtensionLoader>(
+      Tokens.ExtensionLoader,
+      () => new ExtensionLoader(),
       ServiceLifetime.Singleton,
     );
 
@@ -851,24 +921,38 @@ class ApplicationBootstrap {
     });
 
     // Plug the rendering pipeline as the page renderer
+    const domTree = this.container.resolve<IDomTree>(Tokens.DomTree);
     const pageRenderer = new PageRenderer({
       htmlParser: new HtmlParser(),
-      domTree: this.container.resolve<IDomTree>(Tokens.DomTree),
+      domTree,
       cssParser: this.container.resolve<ICssParser>(Tokens.CssParser),
       layoutEngine: this.container.resolve<ILayoutEngine>(Tokens.LayoutEngine),
       paintEngine: this.container.resolve<IPaintEngine>(Tokens.PaintEngine),
       resourceLoader,
       prioritizer: new ResourcePrioritizer(),
       controller: this.container.resolve<INavigationController>(Tokens.NavigationController),
-      sanitizer: new HtmlSanitizer(),
+      // Page scripts are kept: the sanitizer runs before executeAllScripts, and
+      // stripping them disabled page JavaScript entirely. Scripts still pass CSP,
+      // SRI and the interpreter's time limits; on* handlers etc. stay stripped.
+      sanitizer: new HtmlSanitizer({ keepScriptElements: true }),
       scriptEnforcer: cspEnforcement.scriptEnforcer,
       resourceEnforcer: cspEnforcement.resourceEnforcer,
       policyStore: cspEnforcement.policyStore,
       corsEngine: this.container.resolve<ICorsService>(Tokens.CorsService),
       securityLayer,
       onFrameRendered: () => engine.notifyPageRepainted(),
+      onDocumentReady: (url, doc) => page.onPageDocumentReady(url, doc),
     });
     engine.setPageRenderer(pageRenderer);
+
+    // Android: lay pages out at the phone's size and density (see PageRenderer.setViewport);
+    // desktop keeps the 1920-wide layout scaled into the window.
+    if (isNativeHostPresent()) {
+      const fitViewport = (): void => pageRenderer.setViewport(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+      fitViewport();
+      window.addEventListener('resize', fitViewport);
+    }
+    page.setPageDocumentProvider(() => domTree.getDocument());
 
     this.log('Browser UI mounted');
 
@@ -892,10 +976,16 @@ class ApplicationBootstrap {
     // Wire SettingsService → BrowserWindowPage so nova://settings gets persistence
     const settingsService = this.container.resolve<ISettingsService>(Tokens.SettingsService);
     page.setSettingsService(settingsService);
+    settingsService.setHistoryService(historyServiceInstance);
 
     // Wire ResearchService → BrowserWindowPage so nova://research works
     const researchService = this.container.resolve<IResearchService>(Tokens.ResearchService);
     page.setResearchService(researchService);
+
+    // Wire extensions → BrowserWindowPage so nova://extensions works
+    const extensionLoader = this.container.resolve<ExtensionLoader>(Tokens.ExtensionLoader);
+    const extensionPermissions = this.container.resolve<Permissions>(Tokens.ExtensionPermissions);
+    page.setExtensions(extensionLoader, extensionPermissions);
 
     // Initialize BrowserName from settings
     const browserName = this.container.resolve<IBrowserName>(Tokens.BrowserName);
