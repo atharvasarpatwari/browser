@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-06
 **Session:** "do smoke test on the windows app"
-**Status:** Completed (testing only, no source changes). The downloads failure is diagnosed, not fixed.
+**Status:** Completed (testing only, no source changes). The downloads failure is diagnosed here and fixed the same day with option 1: `2026-12-06-nova-windows-downloads-engine-transport.md` (E2E 21/21).
 
 ---
 
