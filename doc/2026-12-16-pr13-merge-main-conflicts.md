@@ -47,7 +47,24 @@ The branch renamed chrome classes to `nova-*`. Main had refactored the same code
 ### PR #1 `claude/ponytail-folder-browser-8b310d`: closed as superseded
 Its fix (pngjs shims `buffer.cts`, `stream.cts`, `zlib.cts`) is byte-identical on main. The branch is 84 commits behind main and conflicts in 48 files, including 4 files main deleted as dead code. Closed with an explanatory comment; the branch was not deleted.
 
-Still conflicting: #6 (not examined).
+### PR #6 `claude/search-engine-requirements-ddef79`, merge commit 1b3dec8
+One commit adds an in-app web crawler. Main added a secure-store service at the same spots.
+- `electron/main.cjs`: both services are required, initialized and disposed.
+- `electron/preload.cjs`: both `crawlerBridge` and `secureStorageBridge` are kept (the conflict had split their shared closing lines).
+- `package-lock.json`: main's lock regenerated with `npm install --package-lock-only --ignore-scripts`; the only addition is `node-sqlite3-wasm`.
+
+## CI: why every PR was red (2026-12-17)
+Main itself fails CI (`CI Gate` failure on 3e5b22f), so every branch inherits it:
+1. **typecheck + vitest:** 19 tsc errors in the dead `src/browser/service-worker/` (phantom `idb` dependency). PR #17 deletes it (so does PR #14).
+2. **electron e2e:** `dropdown rows copy their link and remove history entries` failed on every main-based Windows CI run but never locally (16/16 green). Cause: `HistoryService` saves a visit with a fire-and-forget IndexedDB write (`void this.addVisit(...)`), and on the slower runner the omnibox query ran before it landed. Fix on PR #17 (commit 3ea5740): retype until the history row shows.
+```ts
+await expect(async () => {
+  await typeInOmnibox(page, 'quasar');
+  await expect(row).toBeVisible({ timeout: 2_000 });
+}).toPass({ timeout: 30_000 });
+```
+Once PR #17 lands on main, merging main into the other PRs clears both failures.
+
 
 ## Files Modified
 | File | Change |
@@ -77,6 +94,10 @@ PR #15 merge:  vitest tests/research-page.test.ts 7/7 passed; tsc 0 errors outsi
 PR #5 merge:   npx vitest run -> Test Files 261 passed (261), Tests 10257 passed (10257)
                (before test updates: 6 failed in search-integration, 3 in context-menu)
                tsc 0 errors outside service-worker
+PR #17 e2e:    local full config 16/16; CI electron e2e pass after 3ea5740
+PR #6 merge:   node --check electron/*.cjs ok; tsc 0 errors outside service-worker
+               except crawler-db.ts: node-sqlite3-wasm not in the shared local
+               node_modules (CI installs it); 184/184 tests in the 6 files that load
 ```
 
 ## Verification
