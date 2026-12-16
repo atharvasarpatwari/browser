@@ -26,8 +26,18 @@ expect(reportEl.textContent).toContain('<img src=x onerror="window.__xss=1">');
 expect(reportEl.innerHTML).toContain('<strong>bold</strong>');
 ```
 
-## Other open PRs conflicting with main (not touched)
-#15 `claude/todo-fixes`, #14 `claude/bold-haslett-4179a8`, #10 `claude/sleepy-roentgen-7a8d8e`: same doc-index conflicts (#15 also has this test). #5 `worktree-nova-ui-nova-classes`: docs + settings-page + e2e specs. #1 `claude/ponytail-folder-browser-8b310d`: 25+ files, very stale.
+## Follow-up: PRs #14, #10, #15 resolved the same way
+Each was merged with `origin/main` (3e5b22f) on a detached HEAD and pushed to its own branch:
+
+| PR | Branch | Merge commit | Conflicts resolved |
+|----|--------|--------------|--------------------|
+| #14 | `claude/bold-haslett-4179a8` | d96949b | README, analytics.html |
+| #10 | `claude/sleepy-roentgen-7a8d8e` | a8b189e | analytics.html |
+| #15 | `claude/todo-fixes` | 21df801 | README, analytics.html, research-page test (same fix as above), `2026-12-06-nova-windows-smoke-test.md` (main's newer status line; only line that differed) |
+
+Analytics `DOCS` hunks keep main's order and append branch-only entries (the page sorts at runtime), so the diff against main shows only each branch's own entries. Duplicate rows are removed by filename in both indexes.
+
+Still conflicting, not touched: #5 `worktree-nova-ui-nova-classes` (settings-page + e2e specs) and #1 `claude/ponytail-folder-browser-8b310d` (25+ files, very stale).
 
 ## Files Modified
 | File | Change |
@@ -49,6 +59,10 @@ npx vitest run tests/research-page.test.ts
 
 npx tsc --noEmit  -> 19 errors, all in src/browser/service-worker/
   (identical count on origin/main 3e5b22f: pre-existing, fixed by PR #17)
+
+PR #14 merge:  npx tsc --noEmit -> 0 errors (branch deletes service-worker)
+PR #10 merge:  npx tsc --noEmit -> 0 errors outside src/browser/service-worker/
+PR #15 merge:  vitest tests/research-page.test.ts 7/7 passed; tsc 0 errors outside service-worker
 ```
 
 ## Verification
