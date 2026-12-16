@@ -4,6 +4,7 @@
 
 | Date | File | Summary |
 |------|------|---------|
+| 2026-12-16 | [2026-12-16-nova-windows-exe-build.md](2026-12-16-nova-windows-exe-build.md) | Built Nova Browser 2.16.7 for Windows from claude/ecstatic-fermi-f08bd5: NSIS installer (97.9 MB, unsigned) + portable folder in release/2.16.7. Packaged app health log green (APP_READY, ALIVE). No source changes. |
 | 2026-12-15 | [2026-12-15-research-report-ordered-list-xss.md](2026-12-15-research-report-ordered-list-xss.md) | Gap-audit 6.4 closed on main: research report renderer wrote ordered-list items raw into innerHTML (stored XSS from fetched pages/model output); now routed through inlineMarkdown() like every other branch. All other renderer branches audited safe. +1 regression test (fails on revert); research-page suite 7/7. |
 | 2026-12-13 | [2026-12-13-nova-zero-height-images-load-and-size.md](2026-12-13-nova-zero-height-images-load-and-size.md) | Images with no size until they load (NPR's photos): a zero-area IntersectionObserver target touching the root now intersects; a loaded img uses its natural aspect ratio; a load into a zero-sized box re-lays it out. 2 tests, each failing on revert. Device: NPR's photos draw on the OnePlus Pad. |
 | 2026-12-12 | [2026-12-12-nova-android-dead-code-sweep.md](2026-12-12-nova-android-dead-code-sweep.md) | Android dead-code sweep (ponytail ultra): every Kotlin declaration and values resource checked for references; only NovaGoldMuted and WarningAmber (Color.kt) were unused and are deleted. compileDebugKotlin clean. |
