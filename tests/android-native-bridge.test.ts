@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { BrowserWindowPage } from '../src/ui/pages/browser-window';
 import type { IBrowserWindowPage } from '../src/ui/pages/browser-window';
 import type { DomElement } from '../src/browser/rendering/dom-tree';
@@ -116,6 +116,8 @@ describe('BrowserWindowPage — native chrome bridge', () => {
         return fallback;
       },
       getValue: () => undefined,
+      getBoolean: (_key: string, fallback = false) => fallback,
+      onChange: () => {},
     } as unknown as Parameters<typeof page.setSettingsService>[0]);
     await page.mount(container);
     const state = page.getChromeState();
@@ -444,6 +446,29 @@ describe('BrowserWindowPage — native chrome bridge', () => {
 
     await page.clearHistoryExternal();
     expect(await page.listHistoryExternal()).toHaveLength(0);
+  });
+
+  it('incognito pauses history recording, and leaving it resumes recording', async () => {
+    page = new BrowserWindowPage({ hideChromeUI: true });
+    await page.mount(container);
+    const historyService = new HistoryService();
+    page.setHistoryService(historyService);
+    // Fake controller: capture the listener HistoryService registers.
+    let commit: ((e: unknown) => void) | null = null;
+    historyService.connectController({ on: (_k: string, fn: (e: unknown) => void) => { commit = fn; } } as never);
+    const visit = (url: string) => commit!({ kind: 'navigationCommitted', entry: { url, title: url } });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+
+    page.setIncognitoExternal(true);
+    visit('https://secret.example/');
+    await flush();
+    page.setIncognitoExternal(false);
+    visit('https://public.example/');
+    await flush();
+
+    const urls = (await page.listHistoryExternal()).map((h) => h.url);
+    expect(urls).toContain('https://public.example/');
+    expect(urls).not.toContain('https://secret.example/');
   });
 
   it('setIncognitoExternal() toggles the incognito session and reflects in getChromeState()', async () => {
@@ -850,6 +875,38 @@ describe('android-native-bridge', () => {
     const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 });
     document.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('a long-press dwell and the contextmenu event that follows it open one menu, not two', () => {
+    const menuCalls: string[] = [];
+    (window as any).NovaStateBridge = {
+      onStateChanged: () => {},
+      onBookmarksChanged: () => {},
+      onHistoryChanged: () => {},
+      onContextMenuRequested: (json: string) => menuCalls.push(json),
+    };
+    installAndroidNativeBridge(makeFakePage());
+
+    vi.useFakeTimers();
+    try {
+      document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 30, clientY: 40 }));
+      vi.advanceTimersByTime(600); // dwell fires -> native sheet
+      expect(menuCalls.length).toBe(1);
+
+      // Chrome then fires its own contextmenu for the same press.
+      const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 });
+      document.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(menuCalls.length).toBe(1);
+
+      // A fresh press asks again.
+      document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 30, clientY: 40 }));
+      document.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 }));
+      expect(menuCalls.length).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('contextmenu push is robust when the page has no layout engine (null target)', () => {
