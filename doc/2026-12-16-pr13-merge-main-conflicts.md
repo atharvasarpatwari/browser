@@ -37,7 +37,17 @@ Each was merged with `origin/main` (3e5b22f) on a detached HEAD and pushed to it
 
 Analytics `DOCS` hunks keep main's order and append branch-only entries (the page sorts at runtime), so the diff against main shows only each branch's own entries. Duplicate rows are removed by filename in both indexes.
 
-Still conflicting, not touched: #5 `worktree-nova-ui-nova-classes` (settings-page + e2e specs) and #1 `claude/ponytail-folder-browser-8b310d` (25+ files, very stale).
+### PR #5 `worktree-nova-ui-nova-classes`, merge commit 660e48e
+The branch renamed chrome classes to `nova-*`. Main had refactored the same code and added tests that use the old markup.
+- `src/ui/pages/settings-page.ts`: kept main's `renderExtra` hook (the menu preview moved into the section definition). Carried the branch's token styling and `nova-btn` classes into it. Queries `.nova-settings-content`; `renderExtra` renders into the section element.
+- `tests/e2e/electron-smoke.spec.ts`, `fidelity-audit.spec.ts`: took main's versions. The branch only renamed class selectors, and main's helpers and role-based locators already match the branch's markup.
+- Semantic conflicts (no text conflict, but tests failed after the merge): main's tests used `.settings-page` (now `.nova-settings`), and `.nova-context-menu > div` (rows are now `<button>`s). Updated `tests/search-integration.test.ts`, `tests/e2e/search-electron.spec.ts`, `tests/context-menu.test.ts`.
+- `src/ui/components/context-menu/context-menu.ts`: `row.disabled = !!item.disabled;`. Main's version blocked disabled items with inline `pointer-events:none`; the branch moved that to CSS, so without the stylesheet a disabled item could still be clicked.
+
+### PR #1 `claude/ponytail-folder-browser-8b310d`: closed as superseded
+Its fix (pngjs shims `buffer.cts`, `stream.cts`, `zlib.cts`) is byte-identical on main. The branch is 84 commits behind main and conflicts in 48 files, including 4 files main deleted as dead code. Closed with an explanatory comment; the branch was not deleted.
+
+Still conflicting: #6 (not examined).
 
 ## Files Modified
 | File | Change |
@@ -45,6 +55,7 @@ Still conflicting, not touched: #5 `worktree-nova-ui-nova-classes` (settings-pag
 | doc/README.md | Union of both index tables + this doc |
 | doc/analytics.html | Union of DOCS, main's e2eData, recomputed seeds + this doc |
 | tests/research-page.test.ts | Deduplicated XSS test |
+| (PR #5) src/ui/pages/settings-page.ts, src/ui/components/context-menu/context-menu.ts, tests/search-integration.test.ts, tests/context-menu.test.ts, tests/e2e/search-electron.spec.ts | See PR #5 section |
 
 ## Files Created
 | File | Purpose |
@@ -63,6 +74,9 @@ npx tsc --noEmit  -> 19 errors, all in src/browser/service-worker/
 PR #14 merge:  npx tsc --noEmit -> 0 errors (branch deletes service-worker)
 PR #10 merge:  npx tsc --noEmit -> 0 errors outside src/browser/service-worker/
 PR #15 merge:  vitest tests/research-page.test.ts 7/7 passed; tsc 0 errors outside service-worker
+PR #5 merge:   npx vitest run -> Test Files 261 passed (261), Tests 10257 passed (10257)
+               (before test updates: 6 failed in search-integration, 3 in context-menu)
+               tsc 0 errors outside service-worker
 ```
 
 ## Verification
