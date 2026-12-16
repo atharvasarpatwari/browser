@@ -141,9 +141,10 @@ describe('ResearchPage', () => {
       error: null,
     };
     service.emit('complete', service.state);
-    expect(container.querySelector('.research-report img')).toBeNull();
-    expect(container.innerHTML).toContain('&lt;img');
-    expect(container.innerHTML).toContain('<strong>bold</strong>');
+    const reportEl = container.querySelector('.research-report')!;
+    expect(reportEl.querySelector('img')).toBeNull();
+    expect(reportEl.textContent).toContain('<img src=x onerror="window.__xss=1">');
+    expect(reportEl.innerHTML).toContain('<strong>bold</strong>');
   });
 
   it('should show error message', () => {
