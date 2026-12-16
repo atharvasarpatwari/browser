@@ -205,9 +205,18 @@ class Omnibox implements IOmnibox {
 
     if (!this.canonicalDedupe) return all.slice(0, maxResults);
 
+    // An archive row only stands in for a page no other row offers: the archive surfaces pages that would otherwise
+    // be missed, and the history/bookmark/tab row for the same page carries that page's actions (e.g. remove from
+    // history). Without this, a page indexed moments after the visit swaps its history row for an archive one.
+    const offeredElsewhere = new Set<string>();
+    for (const r of all) {
+      if (r.type !== 'archive' && r.url && NAVIGABLE.has(r.action)) offeredElsewhere.add(canonicalUrl(r.url));
+    }
+
     const pages = new Set<string>();
     const out: OmniboxResult[] = [];
     for (const r of all) {
+      if (r.type === 'archive' && r.url && offeredElsewhere.has(canonicalUrl(r.url))) continue;
       if (r.url && NAVIGABLE.has(r.action)) {
         const page = canonicalUrl(r.url);
         if (pages.has(page)) continue;

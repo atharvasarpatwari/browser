@@ -66,3 +66,13 @@ After (local, this branch):
 1. Read the failing check annotations on the PR #16 run; matched them to the 2026-12-01 `main` failure.
 2. Confirmed nothing imports `src/browser/service-worker/*` (grep over `src`, `tests`, `electron`, `vite.config.ts`, `public`).
 3. Ran the CI steps (`typecheck`, `lint --max-warnings 1000`, `npm test`) locally after each change.
+
+## Follow-up: flaky `electron e2e` (dropdown rows copy their link and remove history entries)
+This e2e test also failed on main in runs 44437951883, 46219264354 and 46571197604, and failed again on this PR.
+The cause was not timing in the test. The omnibox keeps one row per page (`canonicalDedupe`). A page indexed by the archive right after the visit
+gets an archive row scored 74, which beats a one-visit history row (~62), so the history row, and with it the
+"Remove from history" action, vanished whenever indexing finished before the user typed (or re-rendered it away mid-hover).
+
+Fix (`src/browser/omnibox/omnibox.ts`, `merge`): an archive row is dropped when any other navigable row
+(history, bookmark, tab, URL) offers the same page; archive rows for pages nothing else offers are unchanged.
+Unit test added in `tests/omnibox-async.test.ts`. Local: typecheck exit 0, vitest 261 files / 10258 tests passed.
