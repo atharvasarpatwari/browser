@@ -42,7 +42,8 @@ export type Expression =
   | YieldExpression
   | ClassExpression
   | ImportExpression
-  | ImportMeta;
+  | ImportMeta
+  | NewTarget;
 
 export interface Identifier {
   type: 'Identifier';
@@ -342,6 +343,12 @@ export interface ExportAllDeclaration {
 export interface ImportExpression {
   type: 'ImportExpression';
   source: Expression;
+  loc?: SourceLocation;
+}
+
+/** `new.target`: the constructor `new` was applied to, undefined in a plain call. */
+export interface NewTarget {
+  type: 'NewTarget';
   loc?: SourceLocation;
 }
 

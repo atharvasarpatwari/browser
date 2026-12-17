@@ -411,6 +411,32 @@ export function createDocumentBinding(
     value: createNativeFunction('createDocumentFragment', () => wrapElement(makeElement(FRAGMENT_TAG, null), domTree)),
     writable: true, enumerable: true, configurable: true,
   });
+  // document.implementation: hasFeature is always true per the DOM spec (picturefill on Microsoft reads it).
+  const implementation = createObject(null);
+  implementation.properties.set('hasFeature', { value: createNativeFunction('hasFeature', () => true), writable: true, enumerable: true, configurable: true });
+  // createHTMLDocument: jQuery runs it at load (support.createHTMLDocument) and for $.parseHTML.
+  // ponytail: a detached <html><head><body> that borrows this document's methods; no separate ownerDocument.
+  implementation.properties.set('createHTMLDocument', {
+    value: createNativeFunction('createHTMLDocument', (_t, args) => {
+      const html = makeElement('html', null);
+      const head = makeElement('head', html);
+      const body = makeElement('body', html);
+      html.children.push(head, body);
+      if (args[0] !== undefined) {
+        const title = makeElement('title', head);
+        title.children.push(makeTextNode(toString(args[0]), title));
+        head.children.push(title);
+      }
+      const d = createObject(docObj);
+      const set = (k: string, v: JSValue) => d.properties.set(k, { value: v, writable: true, enumerable: true, configurable: true });
+      set('documentElement', wrapElement(html, domTree));
+      set('head', wrapElement(head, domTree));
+      set('body', wrapElement(body, domTree));
+      return d;
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+  docObj.properties.set('implementation', { value: implementation, writable: false, enumerable: true, configurable: true });
   docObj.properties.set('createComment', {
     // ponytail: a comment is an empty text node (nothing renders either way).
     value: createNativeFunction('createComment', () => wrapTextNode(makeTextNode('', null), domTree)),
@@ -512,6 +538,23 @@ export function createDocumentBinding(
       const head = doc.htmlElement?.children.find((c) => c.nodeType === 'element' && (c as DomElement).tagName.toLowerCase() === 'head');
       return head ? wrapElement(head as DomElement, domTree) : null;
     }),
+  });
+  // document.styleSheets: Google's _F_installCss counts it before and after adding a <style> (reading 'length' of undefined).
+  // ponytail: ownerNode/href/media only; cssRules is empty until a page needs CSSOM rules.
+  docObj.properties.set('styleSheets', {
+    value: undefined, enumerable: true, configurable: true, writable: false,
+    getter: createNativeFunction('get styleSheets', () => createArray(domTree.querySelectorAll('style, link').filter((e) => e.tagName === 'style' || /(^|\s)stylesheet(\s|$)/i.test(e.attributes.get('rel') ?? '')).map((e) => {
+      const sheet = createObject(null);
+      const set = (k: string, v: JSValue) => sheet.properties.set(k, { value: v, writable: false, enumerable: true, configurable: true });
+      set('ownerNode', wrapElement(e, domTree));
+      set('href', e.tagName === 'link' ? e.attributes.get('href') ?? null : null);
+      set('media', e.attributes.get('media') ?? '');
+      set('type', 'text/css');
+      set('disabled', false);
+      set('cssRules', createArray([]));
+      set('rules', createArray([]));
+      return sheet as JSValue;
+    }))),
   });
   live('forms', 'form');
   live('images', 'img');

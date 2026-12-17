@@ -1011,19 +1011,11 @@ export function snapshotSharedPrototypes(): () => void {
 }
 
 /** Array.prototype: every array links to it, so `Array.prototype.slice.call(x)`, `[] instanceof Array`
- *  and polyfills (`Array.prototype.foo = …`) work. Arrays also keep their own method copies. */
+ *  and polyfills (`Array.prototype.foo = …`) work. Arrays have no own method copies: ~40 new functions per array
+ *  were 1.6 s of Google's xjs (and made `[].hasOwnProperty('map')` true). */
 export const ARRAY_PROTOTYPE: JSObject = sharedPrototype(createObject(null));
 for (const [name, fn] of Object.entries(arrayNativeMethods)) {
   ARRAY_PROTOTYPE.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
-}
-
-function attachArrayMethods(arr: JSObject): void {
-  for (const [name, fn] of Object.entries(arrayNativeMethods)) {
-    arr.properties.set(name, {
-      value: createNativeFunction(name, fn),
-      writable: true, enumerable: false, configurable: true,
-    });
-  }
 }
 
 export function createArray(elements: JSValue[] = []): JSObject {
@@ -1033,7 +1025,6 @@ export function createArray(elements: JSValue[] = []): JSObject {
     arr.properties.set(String(i), { value: elements[i], writable: true, enumerable: true, configurable: true });
   }
   arr.properties.set('length', { value: elements.length, writable: true, enumerable: false, configurable: false });
-  attachArrayMethods(arr);
   return arr;
 }
 
@@ -1119,7 +1110,8 @@ export function setGlobalCaller(caller: JSFunctionCaller | null): void {
 
 export function callJSFunction(fn: JSFunction, thisArg: JSValue, args: JSValue[]): JSValue {
   // Fast path: native functions can be called directly
-  if (fn.isNative && fn.nativeFn) {
+  // A callable object (Object, Array, Function…) carries nativeFn without isNative; it went to the closure path and crashed.
+  if ((fn.isNative || (fn as unknown as JSObject).callable) && fn.nativeFn) {
     try {
       return fn.nativeFn(thisArg, args) as JSValue;
     } catch (err) {
@@ -1185,8 +1177,14 @@ const BUILTIN_TAGS: Record<string, string> = {
 };
 {
   const data = (value: JSValue) => ({ value, writable: true, enumerable: false, configurable: true });
-  const own = (o: JSValue, key: JSValue): PropertyDescriptor | undefined =>
-    o && typeof o === 'object' ? (o as JSObject).properties?.get(toPropertyKey(key)) : undefined;
+  // A function's lazy `prototype` is its own too: dynamicproto-js (Microsoft's 1DS) checks hasOwnProperty(theClass, 'prototype').
+  const own = (o: JSValue, key: JSValue): PropertyDescriptor | undefined => {
+    if (!o || typeof o !== 'object') return undefined;
+    const k = toPropertyKey(key);
+    const d = (o as JSObject).properties?.get(k);
+    if (d || k !== 'prototype' || !('closure' in o) || (o as JSFunction).isArrow || (o as JSFunction).isNative) return d;
+    return { value: functionPrototypeObject(o as JSFunction), writable: true, enumerable: false, configurable: false };
+  };
   OBJECT_PROTOTYPE.properties.set('hasOwnProperty', data(createNativeFunction('hasOwnProperty', (t, a) => own(t, a[0]) !== undefined)));
   OBJECT_PROTOTYPE.properties.set('propertyIsEnumerable', data(createNativeFunction('propertyIsEnumerable', (t, a) => own(t, a[0])?.enumerable === true)));
   OBJECT_PROTOTYPE.properties.set('isPrototypeOf', data(createNativeFunction('isPrototypeOf', (t, a) => {
@@ -1333,7 +1331,7 @@ export function reflectSet(o: JSObject, key: string, value: JSValue, receiver: J
   if (r.target.type === 'array') { // an index past the end grows the array; a shorter length drops the tail
     const len = Number(props.get('length')?.value ?? 0);
     if (key === 'length') for (let i = toNumber(value); i < len; i++) props.delete(String(i));
-    else if (/^(0|[1-9]\d*)$/.test(key) && Number(key) >= len) props.set('length', { ...props.get('length')!, value: Number(key) + 1 });
+    else growArrayLength(r.target, key);
   }
   const old = props.get(key);
   props.set(key, old ? { ...old, value } : { value, writable: true, enumerable: true, configurable: true });
@@ -1388,4 +1386,12 @@ export function getOwnProperty(o: JSObject, key: string): PropertyDescriptor | u
 /** Own enumerable string keys (Object.keys, for-in), through a proxy's ownKeys and getOwnPropertyDescriptor traps. */
 export function enumerableOwnKeys(o: JSObject): string[] {
   return ownPropertyKeys(o).filter((k) => !isSymbolKey(k) && getOwnProperty(o, k)?.enumerable);
+}
+
+/** An index write at or past an array's `length` grows it (§10.4.2.1): `a = []; a[2] = 1` makes length 3. */
+export function growArrayLength(o: JSObject, key: string): void {
+  if (o.type !== 'array' || (o as { __type_override?: unknown }).__type_override || !/^(0|[1-9]\d*)$/.test(key)) return;
+  const d = o.properties.get('length');
+  const i = Number(key);
+  if (i < 4294967295 && i >= Number(d?.value ?? 0)) o.properties.set('length', d ? { ...d, value: i + 1 } : { value: i + 1, writable: true, enumerable: false, configurable: false });
 }

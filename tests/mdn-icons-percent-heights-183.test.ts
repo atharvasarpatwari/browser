@@ -117,3 +117,18 @@ describe('MDN "HTML" reference (saved 2026)', () => {
     }
   }, 120000);
 });
+
+describe('CRLF input (an autocrlf checkout of the MDN fixture)', () => {
+  it('a CR is a line break, not text: whitespace before <!doctype> keeps <html> at the top', () => {
+    const tree = (src: string) => {
+      const out: string[] = [];
+      const walk = (n: { tagName?: string; children?: unknown[] }, d: number) => { if (n.tagName) out.push(d + n.tagName.toLowerCase()); for (const c of n.children ?? []) walk(c as never, d + 1); };
+      walk((new HtmlParser().parse(src) as unknown as { document: never }).document, 0);
+      return out.join(' ');
+    };
+    const lf = '\n  <!doctype html>\n  <html\n lang="en">\n<head>\n<link rel="a">\n</head><body><p>x</p></body></html>';
+    expect(tree(lf.replace(/\n/g, '\r\n'))).toBe(tree(lf));
+    expect(tree(lf.replace(/\n/g, '\r'))).toBe(tree(lf));
+    expect(tree(lf)).toBe('1html 2head 3link 2body 3p');
+  });
+});

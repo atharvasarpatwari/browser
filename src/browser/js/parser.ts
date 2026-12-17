@@ -495,6 +495,10 @@ export class Parser {
   private parseNewExpression(): AST.NewExpression {
     const tok = this.peek();
     this.advance();
+    if (this.is(TokenType.Dot) && this.peek(1)?.value === 'target') { // new.target
+      this.advance(); this.advance();
+      return { type: 'NewTarget', loc: { line: tok.line, column: tok.column } } as unknown as AST.NewExpression;
+    }
     // The callee is a MemberExpression: a primary plus `.name` / `[expr]`, and the first `(…)` is
     // the constructor's arguments. parseExpression(18) stopped before `.`, so `new o.C(3)` was
     // `(new o).C(3)`: every `new Intl.NumberFormat()`, `new google.maps.Map()` failed.

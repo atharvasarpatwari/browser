@@ -10,6 +10,15 @@ export class Lexer {
   private line = 1;
   private column = 1;
   private lastTokenType: TokenType = TokenType.EOF;
+  /** One entry per open `(`: whether it opened an if/while/for/with condition. */
+  private parens: boolean[] = [];
+  /** The last `)` closed such a condition: `if (x) /re/.test(s)` starts a regex there (Microsoft's storeassistant). */
+  private closedCondition = false;
+  private track(type: TokenType): void {
+    if (type === TokenType.LParen) { const t = this.lastTokenType; this.parens.push(t === TokenType.If || t === TokenType.While || t === TokenType.For || t === TokenType.With); }
+    else if (type === TokenType.RParen) this.closedCondition = this.parens.pop() ?? false;
+    this.lastTokenType = type;
+  }
 
   constructor(source: string) {
     this.source = source;
@@ -25,7 +34,7 @@ export class Lexer {
       if (tok.type === TokenType.TemplateHead) {
         this.templateDepth++;
         tokens.push(tok);
-        this.lastTokenType = tok.type;
+        this.track(tok.type);
         continue;
       }
 
@@ -35,7 +44,7 @@ export class Lexer {
         if (seg.type === TokenType.TemplateTail) {
           this.templateDepth--;
         }
-        this.lastTokenType = seg.type;
+        this.track(seg.type);
         continue;
       }
 
@@ -43,7 +52,7 @@ export class Lexer {
         continue;
       }
       tokens.push(tok);
-      this.lastTokenType = tok.type;
+      this.track(tok.type);
       if (tok.type === TokenType.EOF) break;
     }
     if (tokens.length === 0 || tokens[tokens.length - 1]!.type !== TokenType.EOF) {
@@ -62,7 +71,7 @@ export class Lexer {
     for (;;) {
       const tok = this.readToken();
       if (tok.type === TokenType.Whitespace || tok.type === TokenType.Comment) continue;
-      this.lastTokenType = tok.type;
+      this.track(tok.type);
       return tok;
     }
   }
@@ -365,7 +374,7 @@ export class Lexer {
   /** The rest of a template literal after a `${...}` part; records its type like nextToken(). */
   readTemplatePart(line: number, col: number): Token {
     const tok = this.readTemplatePartRaw(line, col);
-    this.lastTokenType = tok.type;
+    this.track(tok.type);
     return tok;
   }
 
@@ -536,6 +545,8 @@ export class Lexer {
       case TokenType.Async:
       case TokenType.Generator:
         return true;
+      case TokenType.RParen:
+        return this.closedCondition;
       default:
         return false;
     }

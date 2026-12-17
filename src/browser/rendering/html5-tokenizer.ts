@@ -297,8 +297,8 @@ class Html5Tokenizer {
   // ──────────────────────────────────────────────────────────────────
 
   tokenize(input: string): Token[] {
-    // Spec input-stream preprocessing: CRLF and lone CR become LF, so `<link\r\n rel=…>` parses
-    // like `<link\n rel=…>` (no state below treats \r as whitespace).
+    // Input stream preprocessing (§13.2.3.5): CRLF and lone CR become LF. A CR was text, so a
+    // CRLF page with whitespace before <!doctype> built an implied <head>/<body> around <html>.
     this.input  = input.replace(/\r\n?/g, '\n');
     this.pos    = 0;
     this.tokens = [];
