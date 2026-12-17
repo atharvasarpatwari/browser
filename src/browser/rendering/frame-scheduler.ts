@@ -21,6 +21,7 @@ export class FrameScheduler {
   private pending = false;
   private callback: FrameCallback | null = null;
   private frameCount = 0;
+  private flushing = false;
 
   /**
    * Schedule a callback for the next frame.
@@ -58,6 +59,10 @@ export class FrameScheduler {
   private requestFrame(): void {
     if (typeof requestAnimationFrame !== 'undefined') {
       requestAnimationFrame(() => this.flush());
+    } else if (this.flushing) {
+      // A frame asked for by a frame (an animation keeping the loop alive) waits a frame's time. As a microtask it
+      // chained forever and nothing else ever ran: rendering GitHub outside a WebView never returned.
+      setTimeout(() => this.flush(), 16);
     } else {
       queueMicrotask(() => this.flush());
     }
@@ -69,7 +74,12 @@ export class FrameScheduler {
     this.callback = null;
     if (cb) {
       this.frameCount++;
-      cb(typeof performance !== 'undefined' ? performance.now() : Date.now());
+      this.flushing = true;
+      try {
+        cb(typeof performance !== 'undefined' ? performance.now() : Date.now());
+      } finally {
+        this.flushing = false;
+      }
     }
   }
 

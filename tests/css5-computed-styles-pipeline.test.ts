@@ -389,8 +389,9 @@ describe('computeComputedStyles — Custom Properties', () => {
     const child = el('div', {}, [], root);
     const rc = computeComputedStyles(root, sheet);
     const cc = computeComputedStyles(child, sheet, undefined, rc);
-    // var() is resolved before calc() — the result is calc(10px + 5px)
-    expect(cc.get('padding-top')).toContain('calc');
+    // var() is resolved before calc(), then calc(10px + 5px) computes to 15px. (This used to
+    // "contain calc" only because the padding shorthand split it into "calc(10px", "+", "5px)".)
+    expect(cc.get('padding-top')).toBe('15px');
   });
 
   // ── var() fallback with quoted string ──
@@ -408,10 +409,10 @@ describe('computeComputedStyles — Custom Properties', () => {
   });
 
   // ── var() with empty fallback ──
-  it('var() with empty fallback string', () => {
+  it('var() with empty fallback string acts as unset (invalid at computed-value time)', () => {
     const sheet = parse('div { color: var(--x, ); }');
     const c = computeComputedStyles(el('div'), sheet);
-    expect(c.get('color')).toBe('');
+    expect(c.get('color')).toBe('canvastext'); // inherited initial colour, not an empty value
   });
 
   // ── !important custom properties ──
@@ -889,7 +890,8 @@ describe('computeComputedStyles — UA Defaults', () => {
 
   it('applies h1 font-size and font-weight', () => {
     const c = computeComputedStyles(el('h1'), parse(''));
-    expect(c.get('font-size')).toBe('2em');
+    // CSS Fonts 4 §2.5: the computed font-size is an absolute length (relative values compounded when inherited raw).
+    expect(c.get('font-size')).toBe('32px');
     // font-weight 'bold' is resolved to '700' by computed value resolver
     expect(c.get('font-weight')).toBe('700');
   });

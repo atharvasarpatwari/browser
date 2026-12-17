@@ -20,7 +20,7 @@ import com.nova.browser.SearchEngine
 fun SettingsScreen(
     searchEngine: SearchEngine,
     onSearchEngine: (SearchEngine) -> Unit,
-    onClearData: (history: Boolean, cookies: Boolean, downloads: Boolean) -> Unit,
+    onClearData: (history: Boolean, cookies: Boolean, downloads: Boolean, savedPages: Boolean) -> Unit,
     version: String,
     onDismiss: () -> Unit,
 ) {
@@ -28,6 +28,7 @@ fun SettingsScreen(
     var clearHistory by remember { mutableStateOf(true) }
     var clearCookies by remember { mutableStateOf(true) }
     var clearDownloads by remember { mutableStateOf(false) }
+    var clearSaved by remember { mutableStateOf(false) }
     var cleared by remember { mutableStateOf(false) }
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
@@ -52,10 +53,11 @@ fun SettingsScreen(
             CheckRow("Browsing history", clearHistory) { clearHistory = it; cleared = false }
             CheckRow("Cookies and site data (signs you out of sites)", clearCookies) { clearCookies = it; cleared = false }
             CheckRow("Downloads list (files stay on the device)", clearDownloads) { clearDownloads = it; cleared = false }
+            CheckRow("Saved pages", clearSaved) { clearSaved = it; cleared = false }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Button(
-                    onClick = { onClearData(clearHistory, clearCookies, clearDownloads); cleared = true },
-                    enabled = clearHistory || clearCookies || clearDownloads,
+                    onClick = { onClearData(clearHistory, clearCookies, clearDownloads, clearSaved); cleared = true },
+                    enabled = clearHistory || clearCookies || clearDownloads || clearSaved,
                 ) { Text("Clear data") }
                 if (cleared) {
                     Spacer(Modifier.width(12.dp))

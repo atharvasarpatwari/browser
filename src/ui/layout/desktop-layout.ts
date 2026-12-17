@@ -187,9 +187,9 @@ class DesktopLayout implements IDesktopLayout {
     const chrome = document.createElement('div');
     chrome.className = 'nova-chrome';
 
-    this._titleBar = this.createChildSection('nova-titlebar', chrome);
-    this.buildTitleBar(this._titleBar);
-
+    // No title bar of our own: the window's frame provides one. On Windows the system's minimize / maximize / close
+    // sit over the right end of the tab row (electron/main.cjs, titleBarOverlay). The old in-page bar had macOS-style
+    // coloured dots that did nothing, under the real Windows title bar.
     this._tabBar = this.createChildSection('nova-tabbar tab-strip', chrome);
 
     this._toolbar = this.createChildSection('nova-navbar toolbar', chrome);
@@ -222,25 +222,6 @@ class DesktopLayout implements IDesktopLayout {
     if (this.config.showStatusBar) {
       this._statusBar = this.createSection('nova-statusbar');
     }
-  }
-
-  /** Window chrome (title bar) built by the layout — no view model needed. */
-  private buildTitleBar(el: HTMLElement): void {
-    const wc = document.createElement('div');
-    wc.className = 'nova-wc';
-    for (const name of ['close', 'minimize', 'maximize']) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `nova-wc-btn nova-wc-${name}`;
-      btn.title = name === 'close' ? 'Close' : name === 'minimize' ? 'Minimize' : 'Maximize';
-      wc.appendChild(btn);
-    }
-    el.appendChild(wc);
-
-    const label = document.createElement('div');
-    label.className = 'nova-titlebar-label';
-    label.textContent = this.config.brandName ?? 'Nova Browser';
-    el.appendChild(label);
   }
 
   private createSection(className: string): HTMLElement {

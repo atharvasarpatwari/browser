@@ -112,6 +112,13 @@ describe('NavigationFetcher: the page bitmap never replaces a built-in page', ()
     expect(renderer.renderHtml).not.toHaveBeenCalled();
   });
 
+  it('paints nova://devtools: the engine renders it (it showed the window\'s "Nova Browser" placeholder)', () => {
+    const { renderer, handlers } = setup();
+    const session = { entry: { url: 'nova://devtools' }, finalUrl: undefined, routeResult: { type: RouteType.InternalPage, pageId: 'devtools', title: 'Developer tools' } };
+    for (const h of handlers.pageLoadReady ?? []) h({ kind: 'pageLoadReady', session, elapsedMs: 1 });
+    expect(renderer.renderFromImageData).toHaveBeenCalledTimes(1);
+  });
+
   it('still paints when the session has no route yet (older engines)', () => {
     const { renderer, emit } = setup();
     emit('pageLoadReady', null);

@@ -210,37 +210,9 @@ export class GpuRasterizer {
   // ── Public API ──────────────────────────────────────────────────
 
   rasterize(commands: readonly PaintCommand[]): ImageData {
-    // Sync path: GPU-to-CPU readback requires awaiting mapAsync, which cannot
-    // be done here. Always render synchronously via the software fallback so
-    // the returned ImageData reflects the actual frame (never a stale buffer).
-    if (this.useGpu && this.device && this.computeOps && this.doubleBuffer) {
-      try {
-        const buf = this.doubleBuffer.getCurrentBuffer();
-        if (buf) {
-          const encoder = this.device.createCommandEncoder();
-
-          for (const cmd of commands) {
-            this.execGpu(cmd, buf, encoder);
-          }
-
-          // Copy current frame to staging buffer, then swap
-          this.doubleBuffer.copyToStaging(encoder);
-          this.submitEncoder(encoder);
-
-          // Swap first so next frame writes to the other buffer
-          this.doubleBuffer.swap();
-        }
-      } catch (error) {
-        // GPU compute is opportunistic in the sync path (the software fallback
-        // below is what produces the returned pixels). Any encoding error must
-        // not break rendering — disable GPU and continue with software.
-        console.warn('GPU rasterize failed, falling back to software:', error);
-        this.useGpu = false;
-      }
-    }
-
-    // Render synchronously into the software fallback so sync callers receive
-    // correct pixels (mapAsync can't be awaited in the sync path).
+    // Sync path: GPU-to-CPU readback requires awaiting mapAsync, which cannot be done here, so the pixels come
+    // from the software fallback. The frame used to be encoded on the GPU as well and the result thrown away:
+    // its per-frame buffers held ~800 MB of GL memory on the OnePlus Pad (Wikipedia + BBC) for nothing.
     return this.softwareFallback.rasterize(commands);
   }
 

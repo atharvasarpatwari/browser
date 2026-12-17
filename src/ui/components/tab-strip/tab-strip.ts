@@ -1,5 +1,6 @@
 import type { IDisposable } from '../../../app/dependency-container';
 import type { ITabManager, TabManagerEventUnion } from '../../../browser/tabs/tab-manager';
+import { internalPageTitle } from '../../../browser/omnibox/omnibox';
 
 type TabStripEventType =
   | 'tabSelected' | 'tabClosed' | 'newTabRequested'
@@ -125,7 +126,7 @@ class TabStrip implements ITabStrip {
       const s = tab.getState();
       return {
         id: s.id,
-        title: s.title || s.url || 'New Tab',
+        title: s.title || internalPageTitle(s.url) || s.url || 'New Tab', // the new-tab page said "about:blank"
         favicon: s.favicon,
         loading: s.loading,
         pinned: s.pinned,

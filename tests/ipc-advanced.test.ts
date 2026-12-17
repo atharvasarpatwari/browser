@@ -12,9 +12,28 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createInProcessPair } from '../src/common/ipc/transport';
-import { Channel, ChannelManager } from '../src/common/ipc/channel';
-import { ProcessState, createInProcessManager } from '../src/common/ipc/process-manager';
+import {
+  InProcessTransport,
+  createInProcessPair,
+  DEFAULT_TRANSPORT_CONFIG,
+} from '../src/common/ipc/transport';
+import {
+  Channel,
+  ChannelManager,
+  DEFAULT_CHANNEL_CONFIG,
+} from '../src/common/ipc/channel';
+import {
+  ProcessManager,
+  ProcessState,
+  createInProcessManager,
+  DEFAULT_PROCESS_MANAGER_CONFIG,
+} from '../src/common/ipc/process-manager';
+import {
+  createFireAndForget,
+  createStreamChunk,
+  createStreamRequest,
+  isStreamChunk,
+} from '../src/common/ipc/message';
 import { EventEmitterTransport } from '../src/common/ipc/transport';
 import { ChildProcessTransport } from '../src/common/ipc/child-process-transport';
 import { WorkerParentTransport, WorkerSideTransport } from '../src/common/ipc/worker-transport';
@@ -210,7 +229,7 @@ describe('Channel streaming', () => {
   });
 
   it('stream error in handler sends done', async () => {
-    // eslint-disable-next-line require-yield -- handler throws before yielding on purpose
+    // eslint-disable-next-line require-yield -- the handler fails before producing anything
     pair.chB.onStream(async function* () {
       throw new Error('handler error');
     });

@@ -5,11 +5,13 @@ import { renderBoxShadow, renderTextShadow } from './shadows';
 import type { BoxShadow, TextShadow } from './shadows';
 import { applyFilters } from './css-filters';
 import type { FilterList } from './css-filters';
-import { applyClipBuffer } from './clip-mask';
+import { isInsideClip } from './clip-mask';
 import type { ClipShape, MaskInfo } from './clip-mask';
 import { compositeBuffer } from './blend-modes';
 import type { BlendMode } from './blend-modes';
 import type { BorderRadius } from './borders-enhanced';
+import { rasterizeTextRun } from './text-raster';
+import type { TextMask } from './text-raster';
 
 // ???????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
 // RGBA COLOR
@@ -111,12 +113,14 @@ export function parseColor(color: string): RGBA {
 
   if (lower.startsWith('#')) {
     const hex = lower.slice(1);
-    if (hex.length === 3) {
+    // #rgb and #rgba (CSS Color 4 §5.2). #rgba used to fall through to black, so MDN's
+    // `border: 1px solid #0000` (transparent) drew black outlines.
+    if (hex.length === 3 || hex.length === 4) {
       return {
         r: clamp255(hexChar(hex.charCodeAt(0)) * 17),
         g: clamp255(hexChar(hex.charCodeAt(1)) * 17),
         b: clamp255(hexChar(hex.charCodeAt(2)) * 17),
-        a: 1,
+        a: hex.length === 4 ? hexChar(hex.charCodeAt(3)) * 17 / 255 : 1,
       };
     }
     if (hex.length === 6) {
@@ -149,7 +153,131 @@ export function parseColor(color: string): RGBA {
     };
   }
 
+  // hsl()/hsla(), comma or space syntax, optional deg and "/ alpha". Used to fall through to BLACK.
+  const hslMatch = lower.match(/^hsla?\(\s*([\d.]+)(?:deg)?[\s,]+([\d.]+)%[\s,]+([\d.]+)%(?:[\s,\/]+([\d.]+%?))?\s*\)$/);
+  if (hslMatch) {
+    const h = (parseFloat(hslMatch[1]) % 360) / 360;
+    const s = clamp01(parseFloat(hslMatch[2]) / 100);
+    const l = clamp01(parseFloat(hslMatch[3]) / 100);
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    const hue = (t: number): number => {
+      const u = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
+      if (u < 1 / 6) return p + (q - p) * 6 * u;
+      if (u < 1 / 2) return q;
+      if (u < 2 / 3) return p + (q - p) * (2 / 3 - u) * 6;
+      return p;
+    };
+    const a = hslMatch[4];
+    return {
+      r: clamp255(Math.round(hue(h + 1 / 3) * 255)),
+      g: clamp255(Math.round(hue(h) * 255)),
+      b: clamp255(Math.round(hue(h - 1 / 3) * 255)),
+      a: a !== undefined ? clamp01(a.endsWith('%') ? parseFloat(a) / 100 : parseFloat(a)) : 1,
+    };
+  }
+
+  // CSS Color 4: oklch()/oklab()/lab()/lch()/hwb()/color(srgb …). They used to fall through to
+  // BLACK, so a site styled with oklch() (iana.org's footer) drew black text on black.
+  const modern = parseModernColor(lower);
+  if (modern) return modern;
+
   return BLACK;
+}
+
+/** One numeric component: `50%` scaled to `percentOf`, `none` = 0, `deg`/`turn`/`rad` for hues. */
+function colorComponent(raw: string, percentOf: number): number {
+  if (raw === 'none') return 0;
+  if (raw.endsWith('%')) return (parseFloat(raw) / 100) * percentOf;
+  if (raw.endsWith('turn')) return parseFloat(raw) * 360;
+  if (raw.endsWith('rad')) return (parseFloat(raw) * 180) / Math.PI;
+  if (raw.endsWith('grad')) return parseFloat(raw) * 0.9;
+  return parseFloat(raw);
+}
+
+/** Linear-light sRGB (0..1) → 8-bit sRGB with the sRGB transfer curve. */
+function encodeSrgb(r: number, g: number, b: number, alpha: number): RGBA {
+  const enc = (c: number): number => {
+    const x = Math.min(1, Math.max(0, c));
+    return clamp255(Math.round((x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055) * 255));
+  };
+  return { r: enc(r), g: enc(g), b: enc(b), a: clamp01(alpha) };
+}
+
+function oklabToRgba(L: number, a: number, b: number, alpha: number): RGBA {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3;
+  return encodeSrgb(
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    alpha,
+  );
+}
+
+/** CIE Lab (D50) → XYZ D50 → Bradford to D65 → linear sRGB. */
+function labToRgba(L: number, a: number, b: number, alpha: number): RGBA {
+  const fy = (L + 16) / 116, fx = fy + a / 500, fz = fy - b / 200;
+  const e = 216 / 24389, k = 24389 / 27;
+  const inv = (f: number): number => (f ** 3 > e ? f ** 3 : (116 * f - 16) / k);
+  const X = 0.3457 / 0.3585 * inv(fx), Y = L > k * e ? fy ** 3 : L / k, Z = (1 - 0.3457 - 0.3585) / 0.3585 * inv(fz);
+  const x = 0.9554734527042182 * X - 0.023098536874261423 * Y + 0.0632593086610217 * Z;
+  const y = -0.028369706963208136 * X + 1.0099954580058226 * Y + 0.021041398966943008 * Z;
+  const z = 0.012314001688319899 * X - 0.020507696433477912 * Y + 1.3303659366080753 * Z;
+  return encodeSrgb(
+    3.2409699419045226 * x - 1.537383177570094 * y - 0.4986107602930034 * z,
+    -0.9692436362808796 * x + 1.8759675015077202 * y + 0.04155505740717559 * z,
+    0.05563007969699366 * x - 0.20397695888897652 * y + 1.0569715142428786 * z,
+    alpha,
+  );
+}
+
+function parseModernColor(value: string): RGBA | null {
+  const m = /^(oklch|oklab|lab|lch|hwb|color)\(\s*(.*?)\s*\)$/.exec(value);
+  if (!m) return null;
+  const fn = m[1]!;
+  const [main, alphaRaw] = m[2]!.split('/').map((p) => p.trim());
+  const parts = main!.split(/[\s,]+/).filter(Boolean);
+  const alpha = alphaRaw ? colorComponent(alphaRaw, 1) : 1;
+  if (fn === 'color') {
+    // color(srgb r g b) and color(srgb-linear r g b); other spaces are rare enough to skip.
+    const space = parts.shift();
+    if (parts.length < 3 || (space !== 'srgb' && space !== 'srgb-linear')) return null;
+    const [r, g, b] = parts.map((p) => colorComponent(p, 1));
+    if (space === 'srgb-linear') return encodeSrgb(r!, g!, b!, alpha);
+    return { r: clamp255(Math.round(r! * 255)), g: clamp255(Math.round(g! * 255)), b: clamp255(Math.round(b! * 255)), a: clamp01(alpha) };
+  }
+  if (parts.length < 3 || parts.some((p) => !/^(-?[\d.]+(%|deg|turn|rad|grad)?|none)$/.test(p))) return null;
+  const [p0, p1, p2] = parts as [string, string, string];
+  switch (fn) {
+    case 'oklab': return oklabToRgba(colorComponent(p0, 1), colorComponent(p1, 0.4), colorComponent(p2, 0.4), alpha);
+    case 'oklch': {
+      const L = colorComponent(p0, 1), C = colorComponent(p1, 0.4), h = (colorComponent(p2, 360) * Math.PI) / 180;
+      return oklabToRgba(L, C * Math.cos(h), C * Math.sin(h), alpha);
+    }
+    case 'lab': return labToRgba(colorComponent(p0, 100), colorComponent(p1, 125), colorComponent(p2, 125), alpha);
+    case 'lch': {
+      const L = colorComponent(p0, 100), C = colorComponent(p1, 150), h = (colorComponent(p2, 360) * Math.PI) / 180;
+      return labToRgba(L, C * Math.cos(h), C * Math.sin(h), alpha);
+    }
+    case 'hwb': {
+      // hwb(h w b): an hsl colour mixed with white and black.
+      const w = colorComponent(p1, 1), bl = colorComponent(p2, 1);
+      if (w + bl >= 1) { const g = w / (w + bl); return { r: clamp255(Math.round(g * 255)), g: clamp255(Math.round(g * 255)), b: clamp255(Math.round(g * 255)), a: clamp01(alpha) }; }
+      const base = parseColor(`hsl(${((colorComponent(p0, 360) % 360) + 360) % 360} 100% 50%)`);
+      const mix = (c: number): number => clamp255(Math.round((c / 255) * (1 - w - bl) * 255 + w * 255));
+      return { r: mix(base.r), g: mix(base.g), b: mix(base.b), a: clamp01(alpha) };
+    }
+  }
+  return null;
+}
+
+/** True when parseColor understands the value (it falls back to black otherwise). */
+export function isParsableColor(color: string): boolean {
+  const lower = color.toLowerCase().trim();
+  return lower === 'transparent' || !!NAMED_COLORS[lower] || /^#([\da-f]{3}|[\da-f]{6}|[\da-f]{8})$/.test(lower) ||
+    /^rgba?\(/.test(lower) || /^hsla?\(/.test(lower) || parseModernColor(lower) !== null;
 }
 
 function clamp01(n: number): number {
@@ -387,6 +515,8 @@ interface RasterState {
   borderRadius: BorderRadius | null;
   borderBox: { x: number; y: number; w: number; h: number } | null;
   clipRect: ClipRect | null;
+  /** A rounded `overflow:hidden` box: pixels in its corners get its coverage (applied in setPixelRaw). */
+  clipRound: { box: ClipRect; rr: Radii } | null;
   translateX: number;
   translateY: number;
 }
@@ -405,6 +535,7 @@ function defaultState(): RasterState {
     borderRadius: null,
     borderBox: null,
     clipRect: null,
+    clipRound: null,
     translateX: 0,
     translateY: 0,
   };
@@ -424,6 +555,7 @@ function cloneState(s: RasterState): RasterState {
     borderRadius: s.borderRadius,
     borderBox: s.borderBox ? { ...s.borderBox } : null,
     clipRect: s.clipRect ? { ...s.clipRect } : null,
+    clipRound: s.clipRound,
     translateX: s.translateX,
     translateY: s.translateY,
   };
@@ -584,9 +716,19 @@ export class Rasterizer {
         applyFiltersToBuffer(this.pixels, this.width, this.height, filters, fx, fy, fw, fh);
         break;
       }
+      case 'beginClipShape': {
+        const [bx, by, bw, bh] = cmd.params as [number, number, number, number];
+        this.clipSnapshots.push(this.snapshotRegion(bx, by, bw, bh));
+        break;
+      }
       case 'applyClipShape': {
+        // Restores, inside the element's box but outside its shape, what was there before it was
+        // painted. This ran over the whole page buffer from (0,0) with the element's width as the
+        // row stride: it blanked a sheared strip at the top of the page (httpforever's white streaks)
+        // and never shaped the element (its hero wave stayed a rectangle).
         const [shape, cx, cy, cw, ch] = cmd.params as [ClipShape, number, number, number, number];
-        applyClipShapeToPixels(this.pixels, this.width, this.height, shape, cx, cy, cw, ch);
+        const snap = this.clipSnapshots.pop();
+        if (snap) this.restoreOutsideShape(snap, shape, cx, cy, cw, ch);
         break;
       }
       case 'applyMask': {
@@ -594,10 +736,16 @@ export class Rasterizer {
         applyMaskToPixels(this.pixels, this.width, this.height, maskInfo, mx, my, mw, mh);
         break;
       }
+      case 'fillRoundedRing': {
+        const [radius, rx, ry, rw, rh, bt, br, bb, bl] = cmd.params as [BorderRadius, number, number, number, number, number, number, number, number];
+        this.fillRoundedRing(radius, { x: rx, y: ry, w: rw, h: rh }, bt, br, bb, bl);
+        break;
+      }
       case 'clip': {
-        const [cx, cy, cw, ch] = cmd.params as [number, number, number, number];
+        const [cx, cy, cw, ch, cr] = cmd.params as [number, number, number, number, BorderRadius | undefined];
         if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cw) || !Number.isFinite(ch)) break;
         const newCr: ClipRect = { x: cx, y: cy, w: cw, h: ch };
+        if (cr) this.state.clipRound = { box: newCr, rr: scaledRadii(newCr, cr) }; // ponytail: innermost rounded clip only
         const cur = this.state.clipRect;
         if (cur) {
           const ix = Math.max(cur.x, newCr.x);
@@ -632,7 +780,38 @@ export class Rasterizer {
     return x >= 0 && x < this.width && y >= 0 && y < this.height;
   }
 
+  /** Pixel copies taken at beginClipShape, consumed by applyClipShape. */
+  private readonly clipSnapshots: { x0: number; y0: number; w: number; h: number; data: Uint8ClampedArray }[] = [];
+
+  private snapshotRegion(x: number, y: number, w: number, h: number): { x0: number; y0: number; w: number; h: number; data: Uint8ClampedArray } {
+    const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
+    const x1 = Math.min(this.width, Math.ceil(x + w)), y1 = Math.min(this.height, Math.ceil(y + h));
+    const rw = Math.max(0, x1 - x0), rh = Math.max(0, y1 - y0);
+    const data = new Uint8ClampedArray(rw * rh * 4);
+    for (let row = 0; row < rh; row++) {
+      const from = ((y0 + row) * this.width + x0) * 4;
+      data.set(this.pixels.subarray(from, from + rw * 4), row * rw * 4);
+    }
+    return { x0, y0, w: rw, h: rh, data };
+  }
+
+  private restoreOutsideShape(snap: { x0: number; y0: number; w: number; h: number; data: Uint8ClampedArray }, shape: ClipShape, cx: number, cy: number, cw: number, ch: number): void {
+    if (shape.type === 'none') return;
+    for (let row = 0; row < snap.h; row++) {
+      const py = snap.y0 + row;
+      for (let col = 0; col < snap.w; col++) {
+        const px = snap.x0 + col;
+        if (isInsideClip(px + 0.5 - cx, py + 0.5 - cy, shape, cw, ch)) continue;
+        const d = (py * this.width + px) * 4, s = (row * snap.w + col) * 4;
+        this.pixels[d] = snap.data[s]!; this.pixels[d + 1] = snap.data[s + 1]!;
+        this.pixels[d + 2] = snap.data[s + 2]!; this.pixels[d + 3] = snap.data[s + 3]!;
+      }
+    }
+  }
+
   private setPixelRaw(x: number, y: number, r: number, g: number, b: number, a: number): void {
+    const round = this.state.clipRound;
+    if (round) a *= roundedCoverage(x + 0.5, y + 0.5, round.box, round.rr, 0);
     if (a <= 0) return;
     const idx = (y * this.width + x) * 4;
     if (a >= 1) {
@@ -669,7 +848,36 @@ export class Rasterizer {
     }
     if (x0 >= x1 || y0 >= y1) return;
 
-    if (a >= 1) {
+    const radius = this.state.borderRadius;
+    const box = this.state.borderBox;
+    if (radius && box) {
+      // Only pixels in the corner zones need coverage; rows between the corners and the middle of
+      // every row are plain fills. Computing coverage for every pixel of big rounded cards made the
+      // first frame of a page take 33 s on the phone.
+      const rr = scaledRadii(box, radius);
+      const top = box.y + Math.max(rr.tl.h, rr.tr.h), bottom = box.y + box.h - Math.max(rr.bl.h, rr.br.h);
+      for (let row = y0; row < y1; row++) {
+        const py = row + 0.5;
+        if (py < box.y - 0.5 || py > box.y + box.h + 0.5) continue;
+        const inBand = py >= top && py <= bottom;
+        const left = inBand ? -Infinity : box.x + Math.max(rr.tl.w, rr.bl.w);
+        const right = inBand ? Infinity : box.x + box.w - Math.max(rr.tr.w, rr.br.w);
+        for (let col = x0; col < x1; col++) {
+          const px = col + 0.5;
+          if (px < box.x - 0.5 || px > box.x + box.w + 0.5) continue;
+          const cover = px >= left && px <= right ? 1 : roundedCoverage(px, py, box, rr);
+          if (cover >= 1 && a >= 1 && !this.state.clipRound) {
+            const idx = (row * this.width + col) * 4;
+            this.pixels[idx] = r; this.pixels[idx + 1] = g; this.pixels[idx + 2] = b; this.pixels[idx + 3] = 255;
+          } else if (cover > 0) {
+            this.setPixelRaw(col, row, r, g, b, a * cover);
+          }
+        }
+      }
+      return;
+    }
+
+    if (a >= 1 && !this.state.clipRound) {
       for (let row = y0; row < y1; row++) {
         const base = row * this.width * 4;
         for (let col = x0; col < x1; col++) {
@@ -734,6 +942,48 @@ export class Rasterizer {
     }
   }
 
+  /** A rounded border: the outer rounded box minus the inner (padding) one, anti-aliased. */
+  private fillRoundedRing(radius: BorderRadius, box: { x: number; y: number; w: number; h: number }, bt: number, br: number, bb: number, bl: number): void {
+    const c = this.state.fillStyle;
+    const a = c.a * this.state.globalAlpha;
+    if (a <= 0) return;
+    const inner = { x: box.x + bl, y: box.y + bt, w: box.w - bl - br, h: box.h - bt - bb };
+    const shrink = (r: { w: number; h: number }, dw: number, dh: number) => ({ w: Math.max(0, r.w - dw), h: Math.max(0, r.h - dh) });
+    const innerRadius: BorderRadius = {
+      topLeft: shrink(radius.topLeft, bl, bt), topRight: shrink(radius.topRight, br, bt),
+      bottomRight: shrink(radius.bottomRight, br, bb), bottomLeft: shrink(radius.bottomLeft, bl, bb),
+    };
+    let x0 = Math.max(0, Math.floor(box.x)), y0 = Math.max(0, Math.floor(box.y));
+    let x1 = Math.min(this.width, Math.ceil(box.x + box.w)), y1 = Math.min(this.height, Math.ceil(box.y + box.h));
+    if (this.state.clipRect) {
+      const cr = this.state.clipRect;
+      x0 = Math.max(x0, cr.x | 0); y0 = Math.max(y0, cr.y | 0);
+      x1 = Math.min(x1, (cr.x + cr.w) | 0); y1 = Math.min(y1, (cr.y + cr.h) | 0);
+    }
+    const outerR = scaledRadii(box, radius);
+    const hasHole = inner.w > 0 && inner.h > 0;
+    const innerR = hasHole ? scaledRadii(inner, innerRadius) : null;
+    // Columns strictly inside the hole on rows clear of the inner corners: skipped (it used to
+    // compute both coverages for every pixel of the box).
+    const holeTop = inner.y + Math.max(innerR?.tl.h ?? 0, innerR?.tr.h ?? 0);
+    const holeBottom = inner.y + inner.h - Math.max(innerR?.bl.h ?? 0, innerR?.br.h ?? 0);
+    for (let row = y0; row < y1; row++) {
+      const py = row + 0.5;
+      const skipFrom = hasHole && py > holeTop && py < holeBottom ? Math.ceil(inner.x + 0.5) : Infinity;
+      const skipTo = hasHole && py > holeTop && py < holeBottom ? Math.floor(inner.x + inner.w - 0.5) : -Infinity;
+      for (let col = x0; col < x1; col++) {
+        if (col >= skipFrom && col < skipTo) { col = skipTo - 1; continue; }
+        // The ring is exact: no edge slack (that is only for straight fills snapped to whole pixels).
+        const outer = roundedCoverage(col + 0.5, py, box, outerR, 0);
+        if (outer <= 0) continue;
+        // No slack for the hole: it would swallow a 1px outline.
+        const hole = innerR ? roundedCoverage(col + 0.5, py, inner, innerR, 0) : 0;
+        const cover = Math.max(0, outer - hole);
+        if (cover > 0) this.setPixelRaw(col, row, c.r, c.g, c.b, a * cover);
+      }
+    }
+  }
+
   private fillRect(params: [number, number, number, number]): void {
     const [x, y, w, h] = params;
     const c = this.state.fillStyle;
@@ -756,6 +1006,10 @@ export class Rasterizer {
     const [text, x, y, width] = params;
     const c = this.state.fillStyle;
     const a = c.a * this.state.globalAlpha;
+    // Real device font where a 2D canvas exists (any script, layout-exact widths); the 8x8
+    // ASCII bitmap below is only the fallback for headless/Node runs.
+    const mask = rasterizeTextRun(text, this.state.font, width);
+    if (mask) { this.blendTextMask(mask, x, y, c.r, c.g, c.b, a); return; }
     const scale = this.state.fontSize / FONT_H;
     // Layout measured this run with real font advances (~0.5 em per character); the 8x8 bitmap font is 1 em wide.
     // Fit the glyphs into the laid-out width, or neighbouring words are painted over each other.
@@ -785,6 +1039,9 @@ export class Rasterizer {
     const [text, x, y] = params;
     const c = this.state.strokeStyle;
     const a = c.a * this.state.globalAlpha;
+    // ponytail: stroked text is drawn filled with the real font (outline-only glyphs are rare on pages).
+    const mask = rasterizeTextRun(text, this.state.font);
+    if (mask) { this.blendTextMask(mask, x, y, c.r, c.g, c.b, a); return; }
     const scale = this.state.fontSize / FONT_H;
     const charW = FONT_W * scale;
     let startX = x;
@@ -802,6 +1059,30 @@ export class Rasterizer {
       if (bitmap) {
         const chX = Math.round(startX + i * charW);
         this.strokeCharBitmap(bitmap, chX, baseY, scale, c.r, c.g, c.b, a);
+      }
+    }
+  }
+
+  /** Blends a glyph coverage mask at pen position (x, baseline y), honouring text-align and the clip. */
+  private blendTextMask(mask: TextMask, x: number, y: number, r: number, g: number, b: number, a: number): void {
+    if (a <= 0) return;
+    let penX = x;
+    if (this.state.textAlign === 'center') penX -= mask.advance / 2;
+    else if (this.state.textAlign === 'right' || this.state.textAlign === 'end') penX -= mask.advance;
+    const ox = Math.round(penX + mask.left);
+    const oy = Math.round(y + mask.top);
+    let x0 = Math.max(0, ox), y0 = Math.max(0, oy);
+    let x1 = Math.min(this.width, ox + mask.width), y1 = Math.min(this.height, oy + mask.height);
+    const clip = this.state.clipRect;
+    if (clip) {
+      x0 = Math.max(x0, clip.x | 0); y0 = Math.max(y0, clip.y | 0);
+      x1 = Math.min(x1, (clip.x + clip.w) | 0); y1 = Math.min(y1, (clip.y + clip.h) | 0);
+    }
+    for (let py = y0; py < y1; py++) {
+      const row = (py - oy) * mask.width - ox;
+      for (let px = x0; px < x1; px++) {
+        const coverage = mask.alpha[row + px]!;
+        if (coverage > 0) this.setPixelRaw(px, py, r, g, b, (coverage / 255) * a);
       }
     }
   }
@@ -903,33 +1184,244 @@ export class Rasterizer {
     }
     if (x0 >= x1 || y0 >= y1) return;
 
-    const scaleX = src.width / dw;
-    const scaleY = src.height / dh;
+    // Draw from a copy resampled to the destination size (cached per image and size). Sampling the
+    // source with nearest-neighbour aliased shrunk images into stripes and checkerboards (RC-14:
+    // Wikipedia's wordmark, the IANA logo).
+    const tw = Math.max(1, Math.round(dw));
+    const th = Math.max(1, Math.round(dh));
+    // ponytail: past 4 MP the resampled copy would cost too much memory; sample directly instead.
+    const img = (src.width === tw && src.height === th) || tw * th > 4_000_000 ? src : resampled(src, tw, th);
+    const exact = img.width === tw && img.height === th;
+    const ox = Math.round(dx);
+    const oy = Math.round(dy);
+    const scaleX = img.width / dw;
+    const scaleY = img.height / dh;
 
     for (let py = y0; py < y1; py++) {
-      const srcY = Math.min(src.height - 1, Math.max(0, Math.floor((py - dy) * scaleY)));
+      const srcY = Math.min(img.height - 1, Math.max(0, exact ? py - oy : Math.floor((py - dy) * scaleY)));
       for (let px = x0; px < x1; px++) {
-        const srcX = Math.min(src.width - 1, Math.max(0, Math.floor((px - dx) * scaleX)));
-        const srcIdx = (srcY * src.width + srcX) * 4;
-        const r = src.data[srcIdx]!;
-        const g = src.data[srcIdx + 1]!;
-        const b = src.data[srcIdx + 2]!;
-        const a = (src.data[srcIdx + 3]! / 255) * alpha;
+        const srcX = Math.min(img.width - 1, Math.max(0, exact ? px - ox : Math.floor((px - dx) * scaleX)));
+        const srcIdx = (srcY * img.width + srcX) * 4;
+        const r = img.data[srcIdx]!;
+        const g = img.data[srcIdx + 1]!;
+        const b = img.data[srcIdx + 2]!;
+        const a = (img.data[srcIdx + 3]! / 255) * alpha;
         this.setPixelRaw(px, py, r, g, b, a);
       }
     }
   }
 }
 
+/**
+ * How much of the pixel centred at (px, py) lies inside the rounded box: 1 inside, 0 outside,
+ * anti-aliased across the curved corners (elliptical, as border-radius w/h allow).
+ */
+type Corner = { w: number; h: number };
+type Radii = { tl: Corner; tr: Corner; br: Corner; bl: Corner };
+
+/** Corner radii scaled down together when they would overlap (CSS Backgrounds §5.5). Once per fill. */
+function scaledRadii(box: { w: number; h: number }, r: BorderRadius): Radii {
+  const f = Math.min(1,
+    box.w / Math.max(1e-6, r.topLeft.w + r.topRight.w), box.w / Math.max(1e-6, r.bottomLeft.w + r.bottomRight.w),
+    box.h / Math.max(1e-6, r.topLeft.h + r.bottomLeft.h), box.h / Math.max(1e-6, r.topRight.h + r.bottomRight.h));
+  const s = (c: Corner): Corner => ({ w: c.w * f, h: c.h * f });
+  return { tl: s(r.topLeft), tr: s(r.topRight), br: s(r.bottomRight), bl: s(r.bottomLeft) };
+}
+
+/** Coverage of one corner ellipse centred at (cx, cy); 1 when the corner is square. */
+function cornerCoverage(px: number, py: number, rw: number, rh: number, cx: number, cy: number): number {
+  if (rw <= 0 || rh <= 0) return 1;
+  const dx = (px - cx) / rw, dy = (py - cy) / rh;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  const c = 0.5 - (d - 1) * Math.min(rw, rh);
+  return c <= 0 ? 0 : c >= 1 ? 1 : c;
+}
+
+/**
+ * How much of the pixel centred at (px, py) lies inside the rounded box: 1 inside, 0 outside,
+ * anti-aliased across the curved corners (elliptical, as border-radius w/h allow).
+ */
+function roundedCoverage(px: number, py: number, box: { x: number; y: number; w: number; h: number }, r: Radii, slack = 0.5): number {
+  // Half a pixel of slack: a 1px border at a fractional x (160.9) has its pixel centre (160.5)
+  // just outside the box, which erased whole border sides on the phone.
+  if (px < box.x - slack || py < box.y - slack || px > box.x + box.w + slack || py > box.y + box.h + slack) return 0;
+  const l = box.x, t = box.y, rgt = box.x + box.w, btm = box.y + box.h;
+  if (px < l + r.tl.w && py < t + r.tl.h) return cornerCoverage(px, py, r.tl.w, r.tl.h, l + r.tl.w, t + r.tl.h);
+  if (px > rgt - r.tr.w && py < t + r.tr.h) return cornerCoverage(px, py, r.tr.w, r.tr.h, rgt - r.tr.w, t + r.tr.h);
+  if (px > rgt - r.br.w && py > btm - r.br.h) return cornerCoverage(px, py, r.br.w, r.br.h, rgt - r.br.w, btm - r.br.h);
+  if (px < l + r.bl.w && py > btm - r.bl.h) return cornerCoverage(px, py, r.bl.w, r.bl.h, l + r.bl.w, btm - r.bl.h);
+  return 1;
+}
+
+type Pixels = { data: Uint8ClampedArray; width: number; height: number };
+const resampleCache = new WeakMap<Uint8ClampedArray, Pixels>();
+
+/**
+ * `src` resampled to tw×th: an area average (box filter) when shrinking, bilinear when enlarging,
+ * both on premultiplied alpha so transparent edges don't darken. Cached per source, last size.
+ */
+function resampled(src: Pixels, tw: number, th: number): Pixels {
+  const cached = resampleCache.get(src.data);
+  if (cached && cached.width === tw && cached.height === th) return cached;
+  const out = new Uint8ClampedArray(tw * th * 4);
+  const sw = src.width, sh = src.height, sd = src.data;
+  const sx = sw / tw, sy = sh / th;
+  const shrink = sx > 1 || sy > 1;
+  for (let y = 0; y < th; y++) {
+    for (let x = 0; x < tw; x++) {
+      let r = 0, g = 0, b = 0, a = 0, n = 0;
+      if (shrink) {
+        const xs = Math.floor(x * sx), xe = Math.min(sw, Math.max(xs + 1, Math.ceil((x + 1) * sx)));
+        const ys = Math.floor(y * sy), ye = Math.min(sh, Math.max(ys + 1, Math.ceil((y + 1) * sy)));
+        for (let yy = ys; yy < ye; yy++) {
+          for (let xx = xs; xx < xe; xx++) {
+            const i = (yy * sw + xx) * 4;
+            const pa = sd[i + 3]!;
+            r += sd[i]! * pa; g += sd[i + 1]! * pa; b += sd[i + 2]! * pa; a += pa; n++;
+          }
+        }
+      } else {
+        const fx = Math.max(0, (x + 0.5) * sx - 0.5), fy = Math.max(0, (y + 0.5) * sy - 0.5);
+        const x0 = Math.min(sw - 1, Math.floor(fx)), y0 = Math.min(sh - 1, Math.floor(fy));
+        const x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1);
+        const wx = fx - x0, wy = fy - y0;
+        for (const [xx, yy, w] of [[x0, y0, (1 - wx) * (1 - wy)], [x1, y0, wx * (1 - wy)], [x0, y1, (1 - wx) * wy], [x1, y1, wx * wy]] as const) {
+          const i = (yy * sw + xx) * 4;
+          const pa = sd[i + 3]! * w;
+          r += sd[i]! * pa; g += sd[i + 1]! * pa; b += sd[i + 2]! * pa; a += pa; n += w;
+        }
+      }
+      const o = (y * tw + x) * 4;
+      if (a > 0) { out[o] = r / a; out[o + 1] = g / a; out[o + 2] = b / a; }
+      out[o + 3] = n > 0 ? a / n : 0;
+    }
+  }
+  const result = { data: out, width: tw, height: th };
+  resampleCache.set(src.data, result);
+  return result;
+}
+
 // ?????? Adapter functions for new rendering modules ??????????????????????????????????????????????????????????????????????????????
 
+/**
+ * An outer box-shadow, drawn straight into the page pixels: an alpha mask of the (spread) box,
+ * blurred with three separable running-sum box blurs (≈ the Gaussian CSS specifies, σ = blur/2),
+ * composited outside the element's own border box (outer shadows never show under the element).
+ * It used to copy the whole page buffer twice per shadow, blur with an O(w·h·r²) kernel (a 20px
+ * shadow on a big card took seconds; httpforever.com's first frame took 33 s on the phone) and
+ * paint over the element itself, greying every card.
+ */
 function applyBoxShadowToPixels(
   pixels: Uint8ClampedArray, pw: number, ph: number,
   shadow: BoxShadow, x: number, y: number, w: number, h: number,
 ): void {
-  const buffer = new ImageData(new Uint8ClampedArray(pixels), pw, ph);
-  renderBoxShadowOnImageData(buffer, shadow, x, y, w, h);
-  for (let i = 0; i < pixels.length; i++) pixels[i] = buffer.data[i];
+  if (w <= 0 || h <= 0 || shadow.color.a <= 0) return;
+  if (shadow.inset) { applyInsetShadowToPixels(pixels, pw, ph, shadow, x, y, w, h); return; }
+  const sigma = Math.max(0, shadow.blur) / 2;
+  const r = Math.round(sigma); // each of the three box passes
+  const pad = 3 * r + 1;
+  const ox = Math.round(x + shadow.offsetX - shadow.spread) - pad;
+  const oy = Math.round(y + shadow.offsetY - shadow.spread) - pad;
+  const sw = Math.max(1, Math.round(w + shadow.spread * 2));
+  const sh = Math.max(1, Math.round(h + shadow.spread * 2));
+  const mw = sw + pad * 2, mh = sh + pad * 2;
+  const mask = new Float32Array(mw * mh);
+  for (let yy = pad; yy < pad + sh; yy++) mask.fill(1, yy * mw + pad, yy * mw + pad + sw);
+  if (r > 0) {
+    const tmp = new Float32Array(Math.max(mw, mh));
+    const pass = (len: number, lines: number, at: (line: number, i: number) => number) => {
+      for (let line = 0; line < lines; line++) {
+        for (let i = 0; i < len; i++) tmp[i] = mask[at(line, i)]!;
+        let sum = 0;
+        for (let i = -r; i <= r; i++) if (i >= 0 && i < len) sum += tmp[i]!;
+        for (let i = 0; i < len; i++) {
+          mask[at(line, i)] = sum / (2 * r + 1);
+          const add = i + r + 1, drop = i - r;
+          if (add < len) sum += tmp[add]!;
+          if (drop >= 0) sum -= tmp[drop]!;
+        }
+      }
+    };
+    for (let k = 0; k < 3; k++) {
+      pass(mw, mh, (line, i) => line * mw + i);
+      pass(mh, mw, (line, i) => i * mw + line);
+    }
+  }
+  const { r: cr, g: cg, b: cb, a: ca } = shadow.color;
+  const bx0 = x, by0 = y, bx1 = x + w, by1 = y + h;
+  for (let my = 0; my < mh; my++) {
+    const py = oy + my;
+    if (py < 0 || py >= ph) continue;
+    for (let mx = 0; mx < mw; mx++) {
+      const px = ox + mx;
+      if (px < 0 || px >= pw) continue;
+      if (px + 0.5 > bx0 && px + 0.5 < bx1 && py + 0.5 > by0 && py + 0.5 < by1) continue; // under the element
+      const alpha = mask[my * mw + mx]! * ca;
+      if (alpha <= 0.002) continue;
+      const di = (py * pw + px) * 4;
+      pixels[di] = pixels[di]! * (1 - alpha) + cr * alpha;
+      pixels[di + 1] = pixels[di + 1]! * (1 - alpha) + cg * alpha;
+      pixels[di + 2] = pixels[di + 2]! * (1 - alpha) + cb * alpha;
+      pixels[di + 3] = Math.max(pixels[di + 3]!, alpha * 255);
+    }
+  }
+}
+
+/**
+ * An inset shadow (CSS Backgrounds §7.1.1): inside the box, everywhere except a "hole" (the box
+ * shrunk by the spread and moved by the offset), with the hole's edge blurred. Inset shadows went
+ * through the outer path, which skips every pixel under the element, so they never showed.
+ */
+function applyInsetShadowToPixels(
+  pixels: Uint8ClampedArray, pw: number, ph: number,
+  shadow: BoxShadow, x: number, y: number, w: number, h: number,
+): void {
+  const r = Math.round(Math.max(0, shadow.blur) / 2);
+  const x0 = Math.round(x), y0 = Math.round(y), bw = Math.round(w), bh = Math.round(h);
+  const mw = bw, mh = bh;
+  // 1 inside the hole, 0 elsewhere (including beyond the box, so the blur darkens the edges).
+  const hole = new Float32Array(mw * mh);
+  const hx0 = Math.round(shadow.offsetX + shadow.spread), hy0 = Math.round(shadow.offsetY + shadow.spread);
+  const hx1 = Math.round(bw + shadow.offsetX - shadow.spread), hy1 = Math.round(bh + shadow.offsetY - shadow.spread);
+  for (let yy = Math.max(0, hy0); yy < Math.min(mh, hy1); yy++) {
+    for (let xx = Math.max(0, hx0); xx < Math.min(mw, hx1); xx++) hole[yy * mw + xx] = 1;
+  }
+  if (r > 0) {
+    const tmp = new Float32Array(Math.max(mw, mh));
+    const pass = (len: number, lines: number, at: (line: number, i: number) => number) => {
+      for (let line = 0; line < lines; line++) {
+        for (let i = 0; i < len; i++) tmp[i] = hole[at(line, i)]!;
+        let sum = 0;
+        for (let i = 0; i <= r && i < len; i++) sum += tmp[i]!;
+        for (let i = 0; i < len; i++) {
+          hole[at(line, i)] = sum / (2 * r + 1);
+          const add = i + r + 1, drop = i - r;
+          if (add < len) sum += tmp[add]!;
+          if (drop >= 0) sum -= tmp[drop]!;
+        }
+      }
+    };
+    for (let k = 0; k < 3; k++) {
+      pass(mw, mh, (line, i) => line * mw + i);
+      pass(mh, mw, (line, i) => i * mw + line);
+    }
+  }
+  const { r: cr, g: cg, b: cb, a: ca } = shadow.color;
+  for (let my = 0; my < mh; my++) {
+    const py = y0 + my;
+    if (py < 0 || py >= ph) continue;
+    for (let mx = 0; mx < mw; mx++) {
+      const px = x0 + mx;
+      if (px < 0 || px >= pw) continue;
+      const alpha = (1 - hole[my * mw + mx]!) * ca;
+      if (alpha <= 0.002) continue;
+      const di = (py * pw + px) * 4;
+      pixels[di] = pixels[di]! * (1 - alpha) + cr * alpha;
+      pixels[di + 1] = pixels[di + 1]! * (1 - alpha) + cg * alpha;
+      pixels[di + 2] = pixels[di + 2]! * (1 - alpha) + cb * alpha;
+      pixels[di + 3] = Math.max(pixels[di + 3]!, alpha * 255);
+    }
+  }
 }
 
 function applyTextShadowToPixels(
@@ -1057,24 +1549,27 @@ function applyBoxBlurRaw(buffer: ImageData, radius: number): ImageData {
   return result;
 }
 
+/**
+ * A CSS `filter` on one element: applied to that element's rectangle only. It was applied to the
+ * whole page buffer, so a logo's `filter: drop-shadow(…)` shadowed and greyed the entire page and
+ * took 7 s per frame (httpforever.com).
+ * ponytail: drop-shadow is skipped (it needs the element's own pixels as a separate layer;
+ * drawn over the rectangle it would cast a box-shaped shadow).
+ */
 function applyFiltersToBuffer(
   pixels: Uint8ClampedArray, pw: number, ph: number,
   filters: FilterList, fx: number, fy: number, fw: number, fh: number,
 ): void {
-  if (filters.length === 0) return;
-  const buffer = new ImageData(new Uint8ClampedArray(pixels), pw, ph);
-  const filtered = applyFilters(buffer, filters);
-  for (let i = 0; i < pixels.length; i++) pixels[i] = filtered.data[i];
-}
-
-function applyClipShapeToPixels(
-  pixels: Uint8ClampedArray, pw: number, ph: number,
-  shape: ClipShape, cx: number, cy: number, cw: number, ch: number,
-): void {
-  if (shape.type === 'none') return;
-  const buffer = new ImageData(new Uint8ClampedArray(pixels), pw, ph);
-  applyClipBuffer(buffer, shape, cw, ch);
-  for (let i = 0; i < pixels.length; i++) pixels[i] = buffer.data[i];
+  const list = filters.filter((f) => (f as { name?: string }).name !== 'drop-shadow') as FilterList;
+  if (list.length === 0) return;
+  const x0 = Math.max(0, Math.floor(fx)), y0 = Math.max(0, Math.floor(fy));
+  const x1 = Math.min(pw, Math.ceil(fx + fw)), y1 = Math.min(ph, Math.ceil(fy + fh));
+  const rw = x1 - x0, rh = y1 - y0;
+  if (rw <= 0 || rh <= 0) return;
+  const region = new Uint8ClampedArray(rw * rh * 4);
+  for (let y = 0; y < rh; y++) region.set(pixels.subarray(((y0 + y) * pw + x0) * 4, ((y0 + y) * pw + x1) * 4), y * rw * 4);
+  const filtered = applyFilters(new ImageData(region, rw, rh), list).data;
+  for (let y = 0; y < rh; y++) pixels.set(filtered.subarray(y * rw * 4, (y + 1) * rw * 4), ((y0 + y) * pw + x0) * 4);
 }
 
 function applyMaskToPixels(

@@ -7,6 +7,7 @@ import {
   createObject, createNativeFunction, createArray,
   toNumber, toBoolean, toString, getType, callJSFunction,
   isJSObjectWithMeta,
+  sharedPrototype,
 } from './values';
 import type { JSValue, JSObject, JSFunction, JSObjectWithMeta } from './values';
 import { JSError } from './values';
@@ -172,7 +173,7 @@ function getArrayBuffer(obj: JSValue, method: string): ArrayBuffer {
   return native;
 }
 
-const arrayBufferProto = createObject(null);
+const arrayBufferProto = sharedPrototype(createObject(null));
 arrayBufferProto.properties.set('byteLength', {
   value: undefined, getter: createNativeFunction('byteLength', (_this, _args) => {
     const native = getArrayBuffer(_this, 'get ArrayBuffer.prototype.byteLength');
@@ -298,7 +299,7 @@ function dvSetter(
   });
 }
 
-const dataViewProto = createObject(null);
+const dataViewProto = sharedPrototype(createObject(null));
 dataViewProto.properties.set('buffer', {
   value: undefined, getter: createNativeFunction('buffer', (_this, _args) => {
     const meta = _this as JSObjectWithMeta;
@@ -369,7 +370,7 @@ function createTypedArrayProto(meta: TypedArrayMeta): JSObject {
 }
 
 // Base TypedArray prototype shared by all
-const typedArrayBaseProto = createObject(null);
+const typedArrayBaseProto = sharedPrototype(createObject(null));
 typedArrayBaseProto.properties.set('buffer', {
   value: undefined, getter: createNativeFunction('buffer', (_this, _args) => {
     const meta = _this as JSObjectWithMeta;
@@ -780,6 +781,17 @@ function wrapTypedArray(buf: ArrayBuffer, offset: number, length: number, meta: 
   return ta;
 }
 
+/**
+ * A page typed array over an existing native view (same memory): a host API's bytes, such as a
+ * canvas ImageData, as something page scripts can index. Writes through either side are shared.
+ */
+export function wrapNativeTypedArray(view: ArrayBufferView & { length: number }): JSObject {
+  const name = view.constructor.name;
+  const meta = (TYPED_ARRAY_META as Record<string, TypedArrayMeta | undefined>)[name];
+  if (!meta) throw new Error('Not a typed array: ' + name);
+  return wrapTypedArray(view.buffer as ArrayBuffer, view.byteOffset, view.length, meta);
+}
+
 // Create prototypes per typed array name
 const typedArrayProtos: Record<string, JSObject> = {};
 for (const name of TYPED_ARRAY_NAMES) {
@@ -1079,7 +1091,7 @@ function createWeakRefConstructor(): JSFunction {
   });
 }
 
-const weakRefProto = createObject(null);
+const weakRefProto = sharedPrototype(createObject(null));
 weakRefProto.properties.set('deref', {
   value: createNativeFunction('deref', (_this, _args) => {
     return (_this as JSObjectWithMeta).__weakTarget as JSValue | undefined;
@@ -1110,7 +1122,7 @@ function createFinalizationRegistryConstructor(): JSFunction {
   });
 }
 
-const finalizationRegistryProto = createObject(null);
+const finalizationRegistryProto = sharedPrototype(createObject(null));
 finalizationRegistryProto.properties.set('register', {
   value: createNativeFunction('register', (_this, args) => {
     const target = args[0];

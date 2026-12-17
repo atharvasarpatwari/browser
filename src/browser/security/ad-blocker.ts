@@ -117,6 +117,9 @@ type AdBlockerEventHandler = (event: AdBlockerEvent) => void;
 const AD_FILTER_RULES: AdFilterRule[] = [
   // ── Google Ads ecosystem ──
   { pattern: 'doubleclick.net', category: 'banner', description: 'Google DoubleClick' },
+  { pattern: 'google.com/aclk', category: 'banner', description: 'Google search ad click' },
+  { pattern: 'bing.com/aclk', category: 'banner', description: 'Bing search ad click' },
+  { pattern: 'duckduckgo.com/y.js', category: 'banner', description: 'DuckDuckGo search ad click' },
   { pattern: 'googlesyndication.com', category: 'banner', description: 'Google Syndication' },
   { pattern: 'googleadservices.com', category: 'banner', description: 'Google Ad Services' },
   { pattern: 'pagead2.googlesyndication.com', category: 'banner', description: 'Google AdSense' },
@@ -870,7 +873,8 @@ interface IAdBlocker extends IDisposable {
   readonly enabledCategories: ReadonlySet<AdCategory>;
   setEnabled(enabled: boolean): void;
   setCategoryEnabled(category: AdCategory, enabled: boolean): void;
-  shouldBlock(url: string, resourceKind?: string): { blocked: boolean; match?: AdBlockMatch };
+  /** `pageUrl`: the page the request is for. Generic path rules (`/banner/`, `/ads/`…) then skip the page's own site. */
+  shouldBlock(url: string, resourceKind?: string, pageUrl?: string): { blocked: boolean; match?: AdBlockMatch };
   shouldBlockPopup(openerUrl: string, popupUrl: string): boolean;
   shouldRedirect(url: string): string | null;
   detectAntiAdblock(pageSource: string): { detected: boolean; patterns: string[] };
@@ -893,6 +897,13 @@ function extractAdHostname(url: string): string {
   } catch {
     return url.toLowerCase();
   }
+}
+
+/** The registrable domain, roughly. ponytail: last two labels, three under a short second level (co.uk, com.au); use a public suffix list if this misjudges a site. */
+function siteOf(host: string): string {
+  const labels = host.split('.');
+  const n = labels.length >= 3 && labels[labels.length - 1]!.length === 2 && labels[labels.length - 2]!.length <= 3 ? 3 : 2;
+  return labels.slice(-n).join('.');
 }
 
 function extractAdPath(url: string): string {
@@ -999,8 +1010,12 @@ class AdBlocker implements IAdBlocker {
     this.emit({ kind: 'categoryToggled', category, enabled });
   }
 
-  shouldBlock(url: string, resourceKind?: string): { blocked: boolean; match?: AdBlockMatch } {
+  shouldBlock(url: string, resourceKind?: string, pageUrl?: string): { blocked: boolean; match?: AdBlockMatch } {
     if (!this._enabled) return { blocked: false };
+    // A generic path rule is for ad servers' paths, not a site's own files: microsoft.com's
+    // /clientlib-web-components/banner/ scripts were blocked and its page broke (13 errors).
+    // Compatibility mode (AdHosts.kt) has no path rules at all.
+    const firstParty = pageUrl !== undefined && siteOf(extractAdHostname(url)) === siteOf(extractAdHostname(pageUrl));
 
     const allRules = [...AD_FILTER_RULES, ...this.customRules];
 
@@ -1008,6 +1023,7 @@ class AdBlocker implements IAdBlocker {
       // Skip rules for disabled categories
       if (!this._enabledCategories.has(rule.category)) continue;
 
+      if (firstParty && rule.pattern.startsWith('/')) continue;
       if (matchesAdPattern(url, rule.pattern)) {
         // Validate not a first-party request to the page's own domain
         if (resourceKind === 'script' && this.isFirstPartyToPage(url)) {
@@ -1017,6 +1033,13 @@ class AdBlocker implements IAdBlocker {
         const match: AdBlockMatch = { rule, matchedPattern: rule.pattern, url };
         return { blocked: true, match };
       }
+    }
+
+    // Ad scripts by file name on any host: the filter lists' generic rule, as AdHosts.classify does
+    // in compatibility mode. A site's own /ads.js is still an ad script.
+    if (this._enabledCategories.has('banner') && /[/](ads|pagead)[.]js([?#]|$)/i.test(url)) {
+      const rule: AdFilterRule = { pattern: '/ads.js', category: 'banner', description: 'Ad script by file name' };
+      return { blocked: true, match: { rule, matchedPattern: 'ad-script-name', url } };
     }
 
     // Check for crypto mining script patterns
@@ -1240,7 +1263,108 @@ class AdBlocker implements IAdBlocker {
   }
 }
 
+/**
+ * Element-hiding selectors safe to apply to every page: each matches only ad markup (AdSense,
+ * Google Publisher Tags, ad-network iframes, content-recommendation widgets). AD_ELEMENT_SELECTORS
+ * is far broader (`[class*="banner"]`, `[id*="ad_"]` matches "thread_", `[id*="cookie"]`…) and
+ * would hide real page content.
+ */
+const SAFE_HIDING_SELECTORS: readonly string[] = [
+  'ins.adsbygoogle', '.adsbygoogle', '[data-ad-client]', '[data-ad-slot]', '[data-ad-layout-key]',
+  'div[data-google-query-id]', '[id^="google_ads_iframe"]', '[id^="aswift_"]', '.google-auto-placed',
+  'amp-ad', 'amp-embed[type="ad"]', 'div[data-dfp-id]',
+  'iframe[src*="doubleclick.net"]', 'iframe[src*="googlesyndication.com"]', 'iframe[src*="adnxs.com"]',
+  'iframe[src*="amazon-adsystem.com"]', 'iframe[src*="taboola.com"]', 'iframe[src*="outbrain.com"]',
+  'iframe[src*="criteo."]', 'iframe[src*="pubmatic.com"]', 'iframe[src*="rubiconproject.com"]',
+  '[id^="taboola-"]', '.trc_related_container', '.OUTBRAIN', '[data-widget-id^="AR_"]',
+];
+
+/**
+ * Sponsored results on search pages. Search engines serve these from their own servers inside the
+ * results, so no network rule removes them; each site's selectors only apply on that site (Bing's
+ * `.ads` would be far too broad elsewhere).
+ */
+const SITE_HIDING_SELECTORS: ReadonlyArray<readonly [site: string, selectors: readonly string[]]> = [
+  ['google.', ['#tads', '#tadsb', '#bottomads', 'div[data-text-ad]', '.uEierd', 'div[aria-label="Ads"]',
+    '.commercial-unit-mobile-top', '.commercial-unit-mobile-bottom', '.cu-container', '.pla-unit-container', '#atvcap']],
+  ['bing.com', ['li.b_ad', '.b_adTop', '.b_adBottom', '.b_adLastChild', '#b_ads_magazine_container', '.sb_adsWv2', '#b_results .ads']],
+  ['duckduckgo.com', ['.result--ad', '[data-testid="ad"]', 'li[data-layout="ad"]', '.badge--ad', '#ads']],
+  ['search.yahoo.com', ['.searchCenterTopAds', '.searchCenterBottomAds', '.searchRightTopAds', '.searchRightBottomAds']],
+  ['youtube.com', ['ytm-promoted-sparkles-web-renderer', 'ytm-promoted-video-renderer', 'ytm-companion-ad-renderer',
+    'ad-slot-renderer', 'ytm-ad-slot-renderer', '.ytp-ad-overlay-container']],
+];
+
+function hostMatches(host: string, site: string): boolean {
+  // "google." matches every Google country domain (google.com, google.co.in…).
+  if (site.endsWith('.')) return host === site.slice(0, -1) || host.startsWith(site) || host.includes(`.${site}`);
+  return host === site || host.endsWith(`.${site}`);
+}
+
+/** The CSS that hides ad elements on [pageUrl] while the blocker is on ('' when it is off). */
+function adHidingCss(blocker: Pick<IAdBlocker, 'enabled'>, pageUrl?: string): string {
+  if (!blocker.enabled) return '';
+  let host = '';
+  try { host = pageUrl ? new URL(pageUrl).hostname.toLowerCase() : ''; } catch { /* not a URL */ }
+  const selectors = [...SAFE_HIDING_SELECTORS];
+  for (const [site, list] of SITE_HIDING_SELECTORS) if (host && hostMatches(host, site)) selectors.push(...list);
+  return `${selectors.join(',')}{display:none !important}`;
+}
+
+/** What a blocked request was: an ad, or a tracker (analytics, social widgets, fingerprinting…). */
+type BlockedKind = 'ad' | 'tracker';
+
+interface NetworkBlockingOptions {
+  /** The tracker list, checked after the ad rules (the ResourceLoader used to be its only user). */
+  readonly trackers?: { shouldBlock(url: string): { blocked: boolean; category?: string } };
+  /**
+   * Called for every request stopped, with what it was and whether the tracker list stopped it
+   * (that list reports its own stops as 'requestBlocked' events, so a counter skips those).
+   */
+  readonly onBlocked?: (kind: BlockedKind, url: string, byTrackerList: boolean) => void;
+  /** The page on screen, so generic path rules spare its own site's files. */
+  readonly pageUrl?: () => string | undefined;
+}
+
+/**
+ * Puts the ad blocker in front of every request the engine makes. It used to check only the
+ * address of the page being opened (a navigation middleware), so the ads inside pages (their
+ * scripts, images and iframes, and the page's own fetch/XHR calls) always loaded.
+ * Wraps `fetch` (FetchHttpClient and XHR call it per request) and hands the same wrapper to the
+ * page fetch() binding via `setPageFetch`. A blocked request fails like a network error, as it
+ * does in other browsers. With `trackers` the tracker list is checked too, and `onBlocked` hears
+ * of every stop. Returns a function that removes the wrapper.
+ */
+function installNetworkAdBlocking(
+  blocker: Pick<IAdBlocker, 'shouldBlock'>,
+  setPageFetch?: (fn: typeof fetch) => void,
+  target: { fetch: typeof fetch } = globalThis,
+  options: NetworkBlockingOptions = {},
+): () => void {
+  const base = target.fetch;
+  const blocking = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    let kind: BlockedKind | null = blocker.shouldBlock(url, undefined, options.pageUrl?.()).blocked ? 'ad' : null;
+    let byTrackerList = false;
+    if (!kind && options.trackers) {
+      const t = options.trackers.shouldBlock(url);
+      if (t.blocked) { kind = t.category === 'ad' ? 'ad' : 'tracker'; byTrackerList = true; }
+    }
+    if (kind) {
+      options.onBlocked?.(kind, url, byTrackerList);
+      return Promise.reject(new TypeError(`Blocked by the ${kind === 'ad' ? 'ad' : 'tracker'} blocker: ${url}`));
+    }
+    return base.call(target, input, init);
+  }) as typeof fetch;
+  target.fetch = blocking;
+  setPageFetch?.(blocking);
+  return () => { if (target.fetch === blocking) target.fetch = base; setPageFetch?.(base.bind(target)); };
+}
+
 export {
+  installNetworkAdBlocking,
+  adHidingCss,
+  SAFE_HIDING_SELECTORS,
+  SITE_HIDING_SELECTORS,
   AdBlocker,
   AD_FILTER_RULES,
   AD_ELEMENT_SELECTORS,
@@ -1250,6 +1374,8 @@ export {
   ALL_AD_CATEGORIES,
 };
 export type {
+  BlockedKind,
+  NetworkBlockingOptions,
   IAdBlocker,
   AdCategory,
   AdFilterRule,

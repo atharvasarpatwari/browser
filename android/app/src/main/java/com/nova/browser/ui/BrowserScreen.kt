@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nova.browser.BrowserViewModel
 import com.nova.browser.ui.components.*
@@ -23,11 +24,17 @@ private enum class Overlay { NONE, TABS, SETTINGS }
 @Composable
 fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
     var overlay by remember { mutableStateOf(Overlay.NONE) }
+    var showBlocked by remember { mutableStateOf(false) }
     var libraryTab by remember { mutableStateOf<LibraryTab?>(null) }
     var showDownloads by remember { mutableStateOf(false) }
     val activeTab = viewModel.activeTab
     val context = LocalContext.current
-    val onNewTabPage = activeTab == null || (activeTab.error == null && viewModel.isNewTabUrl(activeTab.url))
+    val compat = viewModel.compat.value
+    val compatActive = viewModel.compatActive
+    val onNewTabPage = !compatActive && (activeTab == null || (activeTab.error == null && viewModel.isNewTabUrl(activeTab.url)))
+    // The page actually on screen: the compatibility-mode page, or the engine tab.
+    val pageUrl = if (compatActive) compat!!.url else activeTab?.url
+    val pageTitle = if (compatActive) compat!!.title.ifBlank { compat.url } else activeTab?.title ?: ""
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -68,11 +75,12 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
     fun openShortcut(s: NewTabShortcut) = when (s) {
         NewTabShortcut.BOOKMARKS -> libraryTab = LibraryTab.BOOKMARKS
         NewTabShortcut.HISTORY -> libraryTab = LibraryTab.HISTORY
+        NewTabShortcut.SAVED -> libraryTab = LibraryTab.SAVED
         NewTabShortcut.DOWNLOADS -> openDownloads()
         NewTabShortcut.SETTINGS -> overlay = Overlay.SETTINGS
     }
 
-    BackHandler(enabled = overlay == Overlay.NONE && viewModel.canGoBack.value) {
+    BackHandler(enabled = overlay == Overlay.NONE && viewModel.backEnabled) {
         viewModel.goBack()
     }
 
@@ -90,12 +98,16 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
                     )
                 }
                 BottomChrome(
-                    url = activeTab?.url ?: "",
-                    showUrl = !onNewTabPage,
-                    isLoading = activeTab?.loading ?: false,
+                    // After pressing Go the typed address shows at once; after redirects, the final one.
+                    url = if (compatActive) compat!!.url else viewModel.navigatingTo.value ?: activeTab?.url ?: "",
+                    showUrl = !onNewTabPage || viewModel.navigatingTo.value != null,
+                    isLoading = if (compatActive) compat!!.progress < 100 else (activeTab?.loading ?: false) || viewModel.navigatingTo.value != null,
                     incognito = viewModel.incognito.value,
                     tabCount = viewModel.tabs.size,
-                    canGoBack = viewModel.canGoBack.value,
+                    canGoBack = viewModel.backEnabled,
+                    suggestions = viewModel::suggestionsFor,
+                    blockedCount = viewModel.blockedFor(viewModel.activeTabId.value).total,
+                    onShowBlocked = { showBlocked = true },
                     onBack = { viewModel.goBack() },
                     onSubmit = { viewModel.navigate(it) },
                     onReload = { viewModel.reload() },
@@ -103,10 +115,12 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
                     onShowTabs = { overlay = Overlay.TABS },
                     menuContent = { close ->
                         MenuEntry("Forward", Icons.AutoMirrored.Filled.ArrowForward, enabled = viewModel.canGoForward.value) { close(); viewModel.goForward() }
+                        val blocked = viewModel.blockedFor(viewModel.activeTabId.value)
+                        MenuEntry("Blocked here: ${blocked.ads} ads · ${blocked.trackers} trackers", Icons.Filled.Shield) { close(); showBlocked = true }
                         MenuEntry("New tab", Icons.Filled.Add) { close(); viewModel.setIncognito(false); viewModel.newTab() }
                         MenuEntry("New incognito tab", Icons.Filled.VisibilityOff) { close(); viewModel.setIncognito(true); viewModel.newTab() }
-                        if (!onNewTabPage && activeTab != null) {
-                            val bookmarked = viewModel.isBookmarked(activeTab.url)
+                        if (!onNewTabPage && pageUrl != null) {
+                            val bookmarked = viewModel.isBookmarked(pageUrl)
                             MenuEntry(if (bookmarked) "Remove bookmark" else "Add bookmark", if (bookmarked) Icons.Filled.Star else Icons.Filled.StarBorder) {
                                 close(); viewModel.toggleBookmark()
                             }
@@ -114,12 +128,27 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
                         HorizontalDivider()
                         MenuEntry("Bookmarks", Icons.Filled.Star) { close(); libraryTab = LibraryTab.BOOKMARKS }
                         MenuEntry("History", Icons.Filled.History) { close(); libraryTab = LibraryTab.HISTORY }
+                        MenuEntry("Saved pages", Icons.Filled.OfflinePin) { close(); libraryTab = LibraryTab.SAVED }
                         MenuEntry("Downloads", Icons.Filled.Download) { close(); openDownloads() }
-                        if (!onNewTabPage && activeTab != null) {
+                        if (!onNewTabPage && pageUrl != null) {
                             HorizontalDivider()
                             MenuEntry("Find in page", Icons.Filled.Search) { close(); viewModel.openFind() }
-                            MenuEntry("Share page", Icons.Filled.Share) { close(); viewModel.shareUrl(activeTab.title, activeTab.url) }
-                            MenuEntry("Copy link", Icons.Filled.ContentCopy) { close(); viewModel.copyToClipboard("URL", activeTab.url) }
+                            // Offline copy of the engine page (not compatibility mode, nova:// pages or incognito).
+                            if (!compatActive && pageUrl.startsWith("http")) {
+                                MenuEntry("Save page", Icons.Filled.SaveAlt, enabled = !viewModel.incognito.value) { close(); viewModel.savePage() }
+                            }
+                            MenuEntry("Share page", Icons.Filled.Share) { close(); viewModel.shareUrl(pageTitle, pageUrl) }
+                            MenuEntry("Copy link", Icons.Filled.ContentCopy) { close(); viewModel.copyToClipboard("URL", pageUrl) }
+                            // Nova's inspector: the page's element tree and console log (the engine's nova://devtools snapshot).
+                            if (!compatActive) MenuEntry("Developer tools", Icons.Filled.Code) { close(); viewModel.navigate("nova://devtools") }
+                            // Sites Nova's engine can't run (Gmail…) open in the system WebView; this moves
+                            // the current site in or out of that mode, and remembers the choice.
+                            if (!viewModel.incognito.value && (compatActive || pageUrl.startsWith("http"))) {
+                                MenuEntry(
+                                    if (compatActive) "Compatibility mode: on" else "Compatibility mode: off",
+                                    if (compatActive) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
+                                ) { close(); viewModel.toggleCompatForCurrentSite() }
+                            }
                         }
                         HorizontalDivider()
                         MenuEntry("Settings", Icons.Filled.Settings) { close(); overlay = Overlay.SETTINGS }
@@ -134,6 +163,17 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
                 key(viewModel.engineGeneration.value) {
                     EngineWebView(viewModel = viewModel, modifier = Modifier.fillMaxSize())
                 }
+                // Compatibility mode covers the engine while its tab is active; on other tabs it is
+                // kept (hidden, zero-size) so switching back doesn't reload Gmail.
+                if (compat != null) {
+                    key(viewModel.compatGeneration.value) {
+                        CompatWebView(
+                            viewModel = viewModel,
+                            visible = compatActive,
+                            modifier = if (compatActive) Modifier.fillMaxSize() else Modifier.size(0.dp),
+                        )
+                    }
+                }
                 if (onNewTabPage) {
                     NewTabPage(
                         history = viewModel.history,
@@ -143,15 +183,35 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
                         onShortcut = ::openShortcut,
                     )
                 }
-                activeTab?.error?.let { error ->
+                if (!compatActive) activeTab?.error?.let { error ->
                     ErrorPage(error = error, onRetry = { viewModel.reload() })
                 }
             }
         }
 
+        if (showBlocked) {
+            val blocked = viewModel.blockedFor(viewModel.activeTabId.value)
+            AlertDialog(
+                onDismissRequest = { showBlocked = false },
+                icon = { Icon(Icons.Filled.Shield, contentDescription = null) },
+                title = { Text("Blocked in this tab") },
+                text = {
+                    Text(
+                        "Ads: ${blocked.ads}\nTrackers: ${blocked.trackers}\n\n" +
+                            "Counted since this tab was opened. Ads are ad networks and ad slots; trackers are " +
+                            "analytics, session recording and social pixels."
+                    )
+                },
+                confirmButton = { TextButton(onClick = { showBlocked = false }) { Text("OK") } },
+            )
+        }
+
         when (overlay) {
             Overlay.TABS -> TabSwitcher(
-                tabs = viewModel.tabs,
+                // A tab in compatibility mode shows that page's title and address.
+                tabs = viewModel.tabs.map { t ->
+                    compat?.takeIf { it.tabId == t.id }?.let { c -> t.copy(title = c.title.ifBlank { c.url }, url = c.url) } ?: t
+                },
                 activeTabId = viewModel.activeTabId.value,
                 incognito = viewModel.incognito.value,
                 onSelect = viewModel::selectTab,
@@ -196,6 +256,12 @@ fun BrowserScreen(viewModel: BrowserViewModel = viewModel()) {
             onRemoveBookmark = viewModel::removeBookmark,
             onRemoveHistory = viewModel::removeHistoryEntry,
             onClearHistory = viewModel::clearHistory,
+            savedPages = viewModel.savedPages,
+            onOpenSaved = { id ->
+                viewModel.openSavedPage(id)
+                libraryTab = null
+            },
+            onRemoveSaved = viewModel::removeSavedPage,
             onDismiss = { libraryTab = null },
             initialTab = initial,
         )

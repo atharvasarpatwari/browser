@@ -1,4 +1,6 @@
 import type { IDisposable } from '../../app/dependency-container';
+import { ARCHIVE_ON_BY_DEFAULT } from '../components/search-subsystem';
+import { addSeed, startCrawl, stopCrawl, getStats, isCrawlerAvailable } from '../../browser/crawler/crawler-client';
 
 interface SettingDefinition {
   readonly key: string;
@@ -56,7 +58,7 @@ const DEFAULT_SECTIONS: readonly SettingsSection[] = [
       { key: 'defaultSearchEngine', label: 'Search engine', description: 'Default search provider', type: 'select', defaultValue: 'nova', options: [{ label: 'Nova', value: 'nova' }, { label: 'Google', value: 'google' }, { label: 'Bing', value: 'bing' }, { label: 'DuckDuckGo', value: 'duckduckgo' }] },
       { key: 'enableSearchSuggestions', label: 'Search suggestions', description: 'Send what you type in the address bar to the suggestions provider below (never in private browsing)', type: 'boolean', defaultValue: true },
       { key: 'suggestionsEngine', label: 'Suggestions provider', description: 'Who receives your typing for suggestions', type: 'select', defaultValue: 'duckduckgo', options: [{ label: 'DuckDuckGo', value: 'duckduckgo' }, { label: 'Google', value: 'google' }, { label: 'Bing', value: 'bing' }, { label: 'Brave', value: 'brave' }] },
-      { key: 'archiveEnabled', label: 'Personal search archive', description: 'Index the pages you visit on this device so you can search them later (private pages are never indexed)', type: 'boolean', defaultValue: false },
+      { key: 'archiveEnabled', label: 'Personal search archive', description: 'Index the pages you visit, your history and your bookmarks on this device so Nova Search can find them (private pages and login pages are never indexed)', type: 'boolean', defaultValue: ARCHIVE_ON_BY_DEFAULT },
       { key: 'restoreSession', label: 'Restore last session', description: 'Reopen tabs from last session on startup', type: 'boolean', defaultValue: true },
     ],
   },
@@ -131,25 +133,104 @@ const DEFAULT_SECTIONS: readonly SettingsSection[] = [
     ],
     renderExtra: ({ container }) => {
       const previewRow = document.createElement('div');
-      previewRow.style.cssText = 'margin-top:20px;padding:16px;border:1px solid var(--border-accent,rgba(124,156,245,.3));border-radius:var(--radius-md,6px);background:var(--accent-dim,rgba(124,156,245,.08));';
+      previewRow.style.cssText = 'margin-top:var(--sp-8);padding:var(--sp-8);border:1px solid var(--bd-accent);border-radius:var(--r-4);background:var(--accent-dim);';
       const previewLabel = document.createElement('div');
-      previewLabel.style.cssText = 'font-size:13px;color:var(--text-primary,#e0e0e0);margin-bottom:8px;font-weight:600;';
+      previewLabel.style.cssText = 'font-size:var(--sz-base);color:var(--tx-primary);margin-bottom:var(--sp-4);font-weight:var(--w-semi);';
       previewLabel.textContent = '☰  Preview Browser Menu';
       previewRow.appendChild(previewLabel);
       const previewDesc = document.createElement('div');
-      previewDesc.style.cssText = 'font-size:11.5px;color:var(--text-tertiary,#6a6a68);margin-bottom:12px;';
+      previewDesc.style.cssText = 'font-size:var(--sz-xs);color:var(--tx-tertiary);margin-bottom:var(--sp-6);';
       previewDesc.textContent = 'See how the browser dropdown menu looks with your current settings. Click below to open the preview.';
       previewRow.appendChild(previewDesc);
       const previewBtn = document.createElement('button');
+      previewBtn.className = 'nova-btn nova-btn-primary';
       previewBtn.textContent = 'Open Menu Preview';
-      previewBtn.style.cssText = 'padding:8px 20px;border:1px solid var(--border-accent,rgba(124,156,245,.4));border-radius:var(--radius-sm,4px);background:var(--accent,#7c9cf5);color:#fff;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .15s;';
-      previewBtn.addEventListener('mouseenter', () => { previewBtn.style.background = 'var(--accent-hover,#9bb5ff)'; });
-      previewBtn.addEventListener('mouseleave', () => { previewBtn.style.background = 'var(--accent,#7c9cf5)'; });
       previewBtn.addEventListener('click', () => {
         window.open('../ui/browser-menu.html', '_blank', 'width=340,height=700');
       });
       previewRow.appendChild(previewBtn);
       container.appendChild(previewRow);
+    },
+  },
+  {
+    id: 'web-index', title: 'Web Index', icon: '🕸',
+    settings: [
+      { key: 'webIndexMaxPages', label: 'Page cap per crawl', description: 'Stop once this many pages have been fetched', type: 'range', defaultValue: 500, min: 50, max: 5000, step: 50 },
+      { key: 'webIndexConcurrency', label: 'Concurrent fetches', description: 'How many pages to fetch at once, across different sites', type: 'range', defaultValue: 4, min: 1, max: 16, step: 1 },
+    ],
+    renderExtra: ({ container }) => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'margin-top:20px;';
+
+      if (!isCrawlerAvailable()) {
+        const unavailable = document.createElement('p');
+        unavailable.style.cssText = 'font-size:12px;color:var(--text-tertiary,#6a6a68);';
+        unavailable.textContent = 'The web crawler is only available when running inside the Nova Browser app.';
+        wrap.appendChild(unavailable);
+        container.appendChild(wrap);
+        return;
+      }
+
+      const note = document.createElement('p');
+      note.style.cssText = 'font-size:11.5px;color:var(--text-tertiary,#6a6a68);margin:0 0 14px;';
+      note.textContent = 'Nova only crawls the sites you add below (and the links it finds on them) — never the open web. '
+        + 'You are responsible for only adding sites you have the right to crawl. Each request identifies itself as NovaCrawler/1.0.';
+      wrap.appendChild(note);
+
+      const addRow = document.createElement('div');
+      addRow.style.cssText = 'display:flex;gap:8px;margin-bottom:12px;';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.placeholder = 'https://example.com';
+      input.style.cssText = 'flex:1;padding:8px 10px;border:1px solid var(--border-subtle,rgba(255,255,255,.1));border-radius:var(--radius-sm,4px);background:var(--bg-body,#0f0f0f);color:var(--text-primary,#e0e0e0);font-size:13px;';
+      const addBtn = document.createElement('button');
+      addBtn.textContent = 'Add site';
+      addBtn.style.cssText = 'padding:8px 16px;border:1px solid var(--border-subtle,rgba(255,255,255,.12));border-radius:var(--radius-sm,4px);background:var(--bg-surface,#161618);color:var(--text-primary,#e0e0e0);font-size:13px;cursor:pointer;';
+      const statusLine = document.createElement('div');
+      statusLine.style.cssText = 'font-size:11.5px;color:var(--text-tertiary,#6a6a68);margin-bottom:14px;min-height:14px;';
+
+      addBtn.addEventListener('click', () => {
+        const raw = input.value.trim();
+        if (!raw) return;
+        void addSeed(raw).then(() => {
+          input.value = '';
+          statusLine.textContent = `Added ${raw} — start the crawl below to index it.`;
+          refreshStats();
+        }, (err: unknown) => {
+          statusLine.textContent = `Could not add that site: ${err instanceof Error ? err.message : String(err)}`;
+        });
+      });
+      addRow.append(input, addBtn);
+      wrap.append(addRow, statusLine);
+
+      const controlRow = document.createElement('div');
+      controlRow.style.cssText = 'display:flex;gap:8px;margin-bottom:14px;';
+      const startBtn = document.createElement('button');
+      startBtn.textContent = 'Start crawl';
+      startBtn.style.cssText = addBtn.style.cssText;
+      const stopBtn = document.createElement('button');
+      stopBtn.textContent = 'Stop crawl';
+      stopBtn.style.cssText = addBtn.style.cssText;
+      startBtn.addEventListener('click', () => { void startCrawl().then(refreshStats); });
+      stopBtn.addEventListener('click', () => { void stopCrawl().then(refreshStats); });
+      controlRow.append(startBtn, stopBtn);
+      wrap.appendChild(controlRow);
+
+      const statsBox = document.createElement('div');
+      statsBox.style.cssText = 'font-size:12.5px;color:var(--text-secondary,#a0a098);padding:10px 12px;border:1px solid var(--border-subtle,rgba(255,255,255,.06));border-radius:var(--radius-sm,4px);background:var(--bg-surface,#161618);';
+      statsBox.textContent = 'Loading…';
+      wrap.appendChild(statsBox);
+
+      function refreshStats(): void {
+        void getStats().then((stats) => {
+          const domains = stats.allowedDomains.length > 0 ? stats.allowedDomains.join(', ') : 'none yet';
+          statsBox.textContent = `${stats.running ? 'Crawling' : 'Idle'} · ${stats.documentCount} pages indexed · `
+            + `${stats.frontierSize} queued · sites: ${domains}`;
+        }, () => { statsBox.textContent = 'Could not reach the crawler.'; });
+      }
+      refreshStats();
+
+      container.appendChild(wrap);
     },
   },
 ];
@@ -176,30 +257,15 @@ class SettingsPage implements ISettingsPage {
 
   mount(container: HTMLElement): void {
     this.container = container;
-    this.container.className = 'settings-page';
-    this.container.style.cssText = 'display:flex;height:100%;font-family:system-ui,-apple-system,sans-serif;background:var(--bg-body,#0f0f0f);color:var(--text-primary,#e0e0e0);';
+    this.container.className = 'nova-settings';
 
     const sidebar = document.createElement('nav');
-    sidebar.className = 'settings-sidebar';
-    sidebar.style.cssText = 'width:210px;border-right:1px solid var(--border-subtle,rgba(255,255,255,.06));padding:12px 0;overflow-y:auto;flex-shrink:0;background:var(--bg-surface,#161618);';
+    sidebar.className = 'nova-settings-nav';
 
     for (const section of this.sections) {
       const item = document.createElement('div');
-      item.className = `settings-nav-item${section.id === this._activeSection ? ' active' : ''}`;
+      item.className = `nova-settings-nav-item${section.id === this._activeSection ? ' active' : ''}`;
       item.textContent = `${section.icon}  ${section.title}`;
-      item.style.cssText = 'padding:9px 16px;cursor:pointer;font-size:13px;border-left:3px solid transparent;color:var(--text-secondary,#a0a098);transition:all .12s;';
-      if (section.id === this._activeSection) {
-        item.style.borderLeftColor = 'var(--accent,#7c9cf5)';
-        item.style.background = 'var(--bg-overlay,rgba(255,255,255,.04))';
-        item.style.color = 'var(--text-primary,#e0e0e0)';
-        item.style.fontWeight = '600';
-      }
-      item.addEventListener('mouseenter', () => {
-        if (section.id !== this._activeSection) item.style.background = 'var(--bg-overlay,rgba(255,255,255,.03))';
-      });
-      item.addEventListener('mouseleave', () => {
-        if (section.id !== this._activeSection) item.style.background = 'none';
-      });
       item.addEventListener('click', () => {
         this.setActiveSection(section.id);
         this.render();
@@ -209,8 +275,7 @@ class SettingsPage implements ISettingsPage {
     this.container.appendChild(sidebar);
 
     const content = document.createElement('div');
-    content.className = 'settings-content';
-    content.style.cssText = 'flex:1;padding:24px 32px;overflow-y:auto;';
+    content.className = 'nova-settings-content';
     this.container.appendChild(content);
 
     this._mounted = true;
@@ -275,7 +340,7 @@ class SettingsPage implements ISettingsPage {
   private render(): void {
     if (!this.container) return;
 
-    const content = this.container.querySelector<HTMLElement>('.settings-content');
+    const content = this.container.querySelector<HTMLElement>('.nova-settings-content');
     if (!content) return;
 
     const section = this.sections.find(s => s.id === this._activeSection);
@@ -283,24 +348,30 @@ class SettingsPage implements ISettingsPage {
 
     content.innerHTML = '';
 
+    const sectionEl = document.createElement('div');
+    sectionEl.className = 'nova-settings-section';
+
     const title = document.createElement('h2');
+    title.className = 'nova-settings-section-title';
     title.textContent = `${section.icon}  ${section.title}`;
-    title.style.cssText = 'margin:0 0 20px;font-size:20px;font-weight:600;color:var(--text-primary,#e0e0e0);';
-    content.appendChild(title);
+    sectionEl.appendChild(title);
 
     for (const setting of section.settings) {
       const row = document.createElement('div');
-      row.style.cssText = 'margin-bottom:12px;padding:12px 14px;border:1px solid var(--border-subtle,rgba(255,255,255,.06));border-radius:var(--radius-md,6px);background:var(--bg-surface,#161618);';
+      row.className = 'nova-settings-row';
 
       const label = document.createElement('div');
-      label.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:2px;color:var(--text-primary,#e0e0e0);';
-      label.textContent = setting.label;
+      label.className = 'nova-settings-label';
+      const labelStrong = document.createElement('strong');
+      labelStrong.textContent = setting.label;
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = setting.description;
+      label.appendChild(labelStrong);
+      label.appendChild(labelSpan);
       row.appendChild(label);
 
-      const desc = document.createElement('div');
-      desc.style.cssText = 'font-size:11.5px;color:var(--text-tertiary,#6a6a68);margin-bottom:8px;';
-      desc.textContent = setting.description;
-      row.appendChild(desc);
+      const control = document.createElement('div');
+      control.className = 'nova-settings-control';
 
       const currentValue = this.values.get(setting.key) ?? setting.defaultValue;
 
@@ -308,12 +379,10 @@ class SettingsPage implements ISettingsPage {
         case 'text': {
           const input = document.createElement('input');
           input.type = 'text';
+          input.className = 'nova-input';
           input.value = String(currentValue);
-          input.style.cssText = 'width:100%;padding:7px 10px;border:1px solid var(--border-default,rgba(255,255,255,.1));border-radius:var(--radius-sm,4px);font-size:13px;background:var(--bg-elevated,#1c1c1e);color:var(--text-primary,#e0e0e0);outline:none;transition:border .15s;';
-          input.addEventListener('focus', () => { input.style.borderColor = 'var(--border-accent,rgba(124,156,245,.4))'; });
-          input.addEventListener('blur', () => { input.style.borderColor = 'var(--border-default,rgba(255,255,255,.1))'; });
           input.addEventListener('change', () => this.setSetting(setting.key, input.value));
-          row.appendChild(input);
+          control.appendChild(input);
           break;
         }
         case 'password': {
@@ -338,30 +407,22 @@ class SettingsPage implements ISettingsPage {
           break;
         }
         case 'boolean': {
-          const toggleWrap = document.createElement('div');
-          toggleWrap.style.cssText = 'display:flex;align-items:center;gap:8px;cursor:pointer;';
-          const toggle = document.createElement('div');
-          const isOn = currentValue === true;
-          toggle.style.cssText = `width:36px;height:20px;border-radius:10px;position:relative;transition:background .2s;cursor:pointer;background:${isOn ? 'var(--toggle-on-bg,#3a7afd)' : 'var(--toggle-off-bg,#555568)'};`;
-          const knob = document.createElement('div');
-          knob.style.cssText = `width:16px;height:16px;border-radius:50%;background:#fff;position:absolute;top:2px;transition:left .2s;left:${isOn ? '18px' : '2px'};`;
-          toggle.appendChild(knob);
-          const toggleLabel = document.createElement('span');
-          toggleLabel.style.cssText = 'font-size:12px;';
-          toggleLabel.textContent = isOn ? 'On' : 'Off';
-          toggleLabel.style.color = isOn ? 'var(--toggle-on-bg,#3a7afd)' : 'var(--text-tertiary,#6a6a68)';
-          toggleWrap.appendChild(toggle);
-          toggleWrap.appendChild(toggleLabel);
-          toggleWrap.addEventListener('click', () => {
-            const newVal = !(this.values.get(setting.key) ?? setting.defaultValue);
-            this.setSetting(setting.key, newVal);
-          });
-          row.appendChild(toggleWrap);
+          const toggle = document.createElement('label');
+          toggle.className = 'nova-toggle';
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox';
+          checkbox.checked = currentValue === true;
+          checkbox.addEventListener('change', () => this.setSetting(setting.key, checkbox.checked));
+          toggle.appendChild(checkbox);
+          const track = document.createElement('span');
+          track.className = 'nova-toggle-track';
+          toggle.appendChild(track);
+          control.appendChild(toggle);
           break;
         }
         case 'select': {
           const select = document.createElement('select');
-          select.style.cssText = 'padding:7px 10px;border:1px solid var(--border-default,rgba(255,255,255,.1));border-radius:var(--radius-sm,4px);font-size:13px;background:var(--bg-elevated,#1c1c1e);color:var(--text-primary,#e0e0e0);outline:none;cursor:pointer;';
+          select.className = 'nova-select';
           for (const opt of setting.options ?? []) {
             const option = document.createElement('option');
             option.value = opt.value;
@@ -370,7 +431,7 @@ class SettingsPage implements ISettingsPage {
             select.appendChild(option);
           }
           select.addEventListener('change', () => this.setSetting(setting.key, select.value));
-          row.appendChild(select);
+          control.appendChild(select);
           break;
         }
         case 'range': {
@@ -382,22 +443,24 @@ class SettingsPage implements ISettingsPage {
           slider.max = String(setting.max ?? 100);
           slider.step = String(setting.step ?? 1);
           slider.value = String(currentValue);
-          slider.style.cssText = 'flex:1;accent-color:var(--accent,#7c9cf5);';
+          slider.style.cssText = 'flex:1;accent-color:var(--accent);';
           slider.addEventListener('input', () => this.setSetting(setting.key, Number(slider.value)));
           rangeContainer.appendChild(slider);
           const valueLabel = document.createElement('span');
-          valueLabel.style.cssText = 'font-size:12px;min-width:30px;color:var(--text-secondary,#a0a098);';
+          valueLabel.style.cssText = 'font-size:var(--sz-sm);min-width:30px;color:var(--tx-secondary);';
           valueLabel.textContent = String(currentValue);
           rangeContainer.appendChild(valueLabel);
-          row.appendChild(rangeContainer);
+          control.appendChild(rangeContainer);
           break;
         }
       }
 
-      content.appendChild(row);
+      row.appendChild(control);
+      sectionEl.appendChild(row);
     }
 
-    if (section.renderExtra) section.renderExtra({ container: content, page: this });
+    content.appendChild(sectionEl);
+    if (section.renderExtra) section.renderExtra({ container: sectionEl, page: this });
   }
 
   dispose(): void {

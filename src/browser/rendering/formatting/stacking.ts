@@ -1,4 +1,5 @@
 import type { DomElement, DomNode } from '../dom-tree';
+import { boxChildren } from '../dom-tree';
 import { classifyDisplay } from './types';
 import { parseTransform, isPureTranslation4x4 } from '../transform-parser';
 
@@ -45,6 +46,12 @@ export interface StackingContext {
   readonly positionedAutoEntries: DomElement[];
   /** Whether this context has opacity < 1 (needs group compositing). */
   readonly isGrouped: boolean;
+  /**
+   * A positioned box with z-index:auto: painted as if it made a stacking context (its in-flow
+   * descendants paint with it, CSS 2.1 Appendix E step 8) but its z-indexed descendants belong to
+   * the real parent context. Its own commands come from the paint callback at render time.
+   */
+  pseudo?: boolean;
   /** The resolved opacity for group compositing. */
   readonly groupOpacity: number;
   /** Pure-translation overlay (e.g. animated transform) to apply at paint time. */
@@ -76,7 +83,14 @@ function getZIndexRaw(style: ReadonlyMap<string, string>): string | undefined {
 }
 
 function getOpacity(style: ReadonlyMap<string, string>): number {
-  return parseFloat(style.get('opacity') ?? '1') || 1;
+  return cssOpacity(style.get('opacity'));
+}
+
+/** Computed opacity in [0, 1]; `parseFloat(v) || 1` used to turn opacity:0 into fully opaque. */
+export function cssOpacity(value: string | undefined): number {
+  if (!value) return 1;
+  const v = parseFloat(value) / (value.trim().endsWith('%') ? 100 : 1);
+  return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
 }
 
 function getTransform(style: ReadonlyMap<string, string>): string | undefined {
@@ -209,7 +223,9 @@ function createContext(el: DomElement, isRoot: boolean, options?: StackingBuildO
   if (animatedTransform && animatedTransform !== 'none') {
     const parsed = parseTransform(animatedTransform);
     if (parsed && isPureTranslation4x4(parsed.matrix)) {
-      translate = { x: parsed.matrix.m41, y: parsed.matrix.m42 };
+      // Layout already moved the box by its static translation: paint only the difference.
+      const baked = (el as { _staticTranslate?: { x: number; y: number } })._staticTranslate;
+      translate = { x: parsed.matrix.m41 - (baked?.x ?? 0), y: parsed.matrix.m42 - (baked?.y ?? 0) };
     }
   }
 
@@ -241,13 +257,17 @@ function createContext(el: DomElement, isRoot: boolean, options?: StackingBuildO
  * - If a child does NOT create a stacking context → classify it into one of the
  *   parent context's sub-layers
  */
+const ATOMIC_INLINE = new Set(['inline-block', 'inline-flex', 'inline-grid', 'inline-table']);
+
 function classifyChildrenIntoContext(
   ctx: StackingContext,
   el: DomElement,
   _isRootCtx: boolean,
   options?: StackingBuildOptions,
+  /** Inside an inline-block: in-flow descendants paint with it, in tree order (level 4). */
+  atomic = false,
 ): void {
-  for (const child of el.children) {
+  for (const child of boxChildren(el)) {
     if (!child || child.nodeType !== 'element') continue;
     const childEl = child as DomElement;
     const childStyle = getStyle(childEl);
@@ -264,11 +284,23 @@ function classifyChildrenIntoContext(
         childCtx.zIndex = 0;
       }
       ctx.children.push(childCtx);
+    } else if (isPositionedElement(childStyle)) {
+      // Positioned, z-index:auto. Its descendants used to be spread over the parent's layers, so
+      // a relative button's label (an inline, layer 4) painted *before* the button's own
+      // background (layer 5) and vanished under it (Wikipedia's blue "Search" button).
+      const pseudo = createContext(childEl, false, options);
+      pseudo.pseudo = true;
+      pseudo.zIndex = 0;
+      const hoisted = pseudo.children.filter((c) => c.zIndex !== 0);
+      pseudo.children.splice(0, pseudo.children.length, ...pseudo.children.filter((c) => c.zIndex === 0));
+      ctx.children.push(pseudo, ...hoisted);
     } else {
-      // Child participates in parent context — classify into sub-layer
-      classifyElementIntoLayer(ctx, childEl);
-      // Also recurse into this child's descendants
-      classifyChildrenIntoContext(ctx, childEl, false, options);
+      // Child participates in parent context — classify into sub-layer. An inline-block paints
+      // atomically (Appendix E step 7.2.1.4): its block children were level-2 entries painted
+      // before its own level-4 background, which covered them (a <button> with a <div> label).
+      if (atomic) ctx.inlineEntries.push(childEl);
+      else classifyElementIntoLayer(ctx, childEl);
+      classifyChildrenIntoContext(ctx, childEl, false, options, atomic || ATOMIC_INLINE.has(display));
     }
   }
 }
@@ -305,8 +337,9 @@ function classifyElementIntoLayer(
   if (isFloat) {
     // Level 3: floats
     ctx.floatEntries.push(el);
-  } else if (classified === 'block') {
-    // Level 2: blocks
+  } else if (classified === 'block' || classified === 'flex' || classified === 'grid' || (classified === 'table' && display !== 'inline-table')) {
+    // Level 2: block-level boxes. A display:grid button was an "inline" (level 4), so its
+    // blockified children (httpforever's theme icon, a label span) painted under its background.
     ctx.blockEntries.push(el);
   } else {
     // Level 4: inlines and everything else
@@ -346,8 +379,12 @@ function sortChildContexts(ctx: StackingContext): void {
 export function renderStackingContext(
   ctx: StackingContext,
   paintElement: (el: DomElement) => PaintCmd[],
+  /** Paint only these elements: `paintElement` filters the rest, this covers bgCommands too. */
+  include?: (el: DomElement) => boolean,
 ): PaintCmd[] {
   const commands: PaintCmd[] = [];
+  // An opacity:0 group (fade-in overlays, closed menus' masks) paints nothing.
+  if (ctx.isGrouped && ctx.groupOpacity <= 0) return commands;
 
   const hasTranslate = ctx.translate && (ctx.translate.x !== 0 || ctx.translate.y !== 0);
   const groupOpened = ctx.isGrouped || hasTranslate;
@@ -363,12 +400,12 @@ export function renderStackingContext(
 
   // ── Layer 0: Background/borders of the context-forming element ─────
   // (bgCommands are populated externally by the paint engine)
-  commands.push(...ctx.bgCommands);
+  if (!include || include(ctx.element)) commands.push(...(ctx.pseudo ? paintElement(ctx.element) : ctx.bgCommands));
 
   // ── Layer 1: Child contexts with negative z-index ──────────────────
   for (const child of ctx.children) {
     if (child.zIndex < 0) {
-      commands.push(...renderStackingContext(child, paintElement));
+      commands.push(...renderStackingContext(child, paintElement, include));
     }
   }
 
@@ -394,14 +431,14 @@ export function renderStackingContext(
   }
   for (const child of ctx.children) {
     if (child.zIndex === 0) {
-      commands.push(...renderStackingContext(child, paintElement));
+      commands.push(...renderStackingContext(child, paintElement, include));
     }
   }
 
   // ── Layer 6: Child contexts with positive z-index ──────────────────
   for (const child of ctx.children) {
     if (child.zIndex > 0) {
-      commands.push(...renderStackingContext(child, paintElement));
+      commands.push(...renderStackingContext(child, paintElement, include));
     }
   }
 

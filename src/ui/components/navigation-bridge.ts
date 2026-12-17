@@ -32,13 +32,15 @@
  */
 
 import type { IDisposable } from '../../app/dependency-container';
-import type { INavigationController, NavigationEvent } from '../../browser/navigation/navigation-controller';
+import type { INavigationController, NavigationEvent, PostData } from '../../browser/navigation/navigation-controller';
+import { NavigationType } from '../../browser/navigation/navigation-controller';
 import type { ITabManager } from '../../browser/tabs/tab-manager';
 import type { ITabSession } from '../../browser/tabs/tab-session';
 import type { IAddressBar, AddressBarEventUnion } from './address-bar/address-bar';
 import type { IToolbar, ToolbarEventUnion } from './toolbar/toolbar';
 import type { IStatusBar } from './status-bar/status-bar';
 import type { ISearchEngineManager } from '../../browser/omnibox/search-engine';
+import { internalPageTitle } from '../../browser/omnibox/omnibox';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -161,7 +163,7 @@ interface INavigationBridge extends IDisposable {
   readonly canGoForward: boolean;
 
   /** Navigate to a URL. Handles search query detection, normalization, and validation. */
-  navigate(url: string): Promise<void>;
+  navigate(url: string, postData?: PostData): Promise<void>;
   /** Go back in history. */
   goBack(): void;
   /** Go forward in history. */
@@ -272,12 +274,19 @@ class NavigationBridge implements INavigationBridge {
           // navigate()'s own result path used to clear it, so after a reload the tab
           // (and the Android chrome, which reads it) stayed "loading" forever.
           this.tabs.activeTab?.setLoading(false);
+          // The tab keeps the final address (after redirects), the one its history entry holds.
+          // It kept the typed one (iana.org for www.iana.org): the Android address bar showed the
+          // wrong host, and switching back to the tab pushed it again, so Back reloaded the page.
+          if (this.tabs.activeTab && /^https?:/i.test(e.entry.url)) this.tabs.activeTab.setUrl(e.entry.url);
+          // The page's <title> arrives with completion; tabs used to keep the host name.
+          if (this.tabs.activeTab && /^https?:/i.test(e.entry.url)) this.tabs.activeTab.setTitle(this._titleFor(e.entry));
           this._syncToolbarState();
           this.bus.emit({ kind: 'navigationCompleted', url: e.entry.url, elapsedMs: e.elapsedMs });
           break;
 
         case 'urlRedirected':
           this._currentUrl = e.url;
+          if (this.tabs.activeTab && /^https?:/i.test(e.url)) this.tabs.activeTab.setUrl(e.url);
           const wasNavigating = this._navigating;
           this._navigating = true;
           this.addressBar.setValue(e.url);
@@ -331,14 +340,14 @@ class NavigationBridge implements INavigationBridge {
 
   // ── Actions ────────────────────────────────────────────────────────────────
 
-  async navigate(url: string): Promise<void> {
+  async navigate(url: string, postData?: PostData): Promise<void> {
     const trimmed = url.trim();
     if (trimmed.length === 0) return;
     if (this._navigating) return; // re-entrancy guard
     this._navigating = true;
 
     // Search query detection: if the input is not a valid URL, treat as search.
-    const isSearch = this._isSearchQuery(trimmed);
+    const isSearch = !postData && this._isSearchQuery(trimmed);
 
     if (isSearch) {
       this._searchMode = true;
@@ -407,7 +416,10 @@ class NavigationBridge implements INavigationBridge {
     this.toolbar.setLoading(true);
     this._setLoading(true);
 
-    const result = await this.nav.navigate(trimmed);
+    // A form POST carries its body on the navigation request (submitForm in browser-window.ts).
+    const result = postData
+      ? await this.nav.navigateTo({ url: trimmed, type: NavigationType.Push, userInitiated: true, postData })
+      : await this.nav.navigate(trimmed);
 
     if (result.success && result.entry) {
       this._currentUrl = result.entry.url;
@@ -416,8 +428,14 @@ class NavigationBridge implements INavigationBridge {
 
       const tab = this.tabs.activeTab;
       if (tab) {
+        const before = { url: tab.url, title: tab.title };
         tab.setUrl(result.entry.url);
-        tab.setTitle(result.entry.parsedUrl.hostname || result.entry.url);
+        // The host-name fallback never replaces a real title the tab already has for this page: compatibility
+        // mode stops Nova's own load (2.16.5), which then completes here with no title and named the tab
+        // "127.0.0.1" over the title the compatibility view had just set.
+        const title = this._titleFor(result.entry);
+        const fallback = title === (result.entry.parsedUrl?.hostname || result.entry.url);
+        if (!(fallback && before.url === result.entry.url && before.title)) tab.setTitle(title);
         tab.setLoading(false);
       }
 
@@ -458,7 +476,7 @@ class NavigationBridge implements INavigationBridge {
       const tab = this.tabs.activeTab;
       if (tab) {
         tab.setUrl(result.entry.url);
-        tab.setTitle(result.entry.parsedUrl.hostname || result.entry.url);
+        tab.setTitle(this._titleFor(result.entry));
       }
 
       if (this.config.updateStatusBar) {
@@ -485,7 +503,7 @@ class NavigationBridge implements INavigationBridge {
       const tab = this.tabs.activeTab;
       if (tab) {
         tab.setUrl(result.entry.url);
-        tab.setTitle(result.entry.parsedUrl.hostname || result.entry.url);
+        tab.setTitle(this._titleFor(result.entry));
       }
 
       if (this.config.updateStatusBar) {
@@ -542,10 +560,25 @@ class NavigationBridge implements INavigationBridge {
       return;
     }
 
+    // Each tab keeps its own back/forward history. There is one NavigationController for the
+    // window, so its stack is saved for the tab being left and the incoming tab's is loaded.
+    // Without this, switching tabs pushed the new tab's page onto the one shared stack, and Back
+    // then went to the other tab's page (an outside Gmail link's tab showed the previous tab).
+    const switched = this.historyTabId !== tab.id;
+    // The first tab synced keeps the stack the controller already holds.
+    if (switched && this.historyTabId !== null && this.nav.exportHistory && this.nav.importHistory) {
+      this.tabStacks.set(this.historyTabId, this.nav.exportHistory());
+      const open = new Set(this.tabs.tabs.map((t) => t.id));
+      for (const id of [...this.tabStacks.keys()]) if (!open.has(id)) this.tabStacks.delete(id); // closed tabs
+      this.nav.importHistory(this.tabStacks.get(tab.id) ?? { entries: [], cursor: -1 });
+    }
+    this.historyTabId = tab.id;
+
     this._currentUrl = tab.url;
     this.addressBar.setValue(tab.url);
-    this.toolbar.setCanGoBack(tab.canGoBack());
-    this.toolbar.setCanGoForward(tab.canGoForward());
+    const perTab = !!(this.nav.exportHistory && this.nav.importHistory); // the controller now holds this tab's stack
+    this.toolbar.setCanGoBack(perTab ? this.nav.canGoBack() : tab.canGoBack());
+    this.toolbar.setCanGoForward(perTab ? this.nav.canGoForward() : tab.canGoForward());
     this.toolbar.setLoading(tab.loading);
     this._setLoading(tab.loading);
     this._updateSecureState(tab.url);
@@ -556,13 +589,29 @@ class NavigationBridge implements INavigationBridge {
       this.statusBar?.setStatus(tab.loading ? 'Loading...' : 'Done');
     }
 
-    // Sync the shared NavigationController to the active tab's URL so that
-    // back/forward operate on the correct tab's history going forward.
+    // Show the tab's page. A tab with saved history reloads its current entry in place (Replace),
+    // so its back/forward stack stays as it was; a new tab's first page starts its history.
     const currentEntry = this.nav.getCurrentEntry();
     if (tab.url && currentEntry?.url !== tab.url) {
-      this.nav.navigate(tab.url);
+      // Activating a tab syncs twice (the tabActivated event, then the caller): the second call ran
+      // before the first navigation landed and pushed the same page again, so every tab switch
+      // added two history entries. One navigation per page in flight.
+      if (this.syncNavigating !== tab.url) {
+        const url = tab.url;
+        this.syncNavigating = url;
+        void Promise.resolve(this.nav.navigate(url)).finally(() => { if (this.syncNavigating === url) this.syncNavigating = null; });
+      }
+    } else if (tab.url && switched && currentEntry) {
+      void this.nav.navigateTo({ url: tab.url, type: NavigationType.Replace, userInitiated: false });
     }
   }
+
+  /** A page syncFromActiveTab has started loading and that hasn't landed yet. */
+  private syncNavigating: string | null = null;
+
+  /** The tab whose history the NavigationController holds; other tabs' stacks are saved here. */
+  private historyTabId: string | null = null;
+  private readonly tabStacks = new Map<string, ReturnType<NonNullable<INavigationController['exportHistory']>>>();
 
   // ── Events ─────────────────────────────────────────────────────────────────
 
@@ -613,6 +662,20 @@ class NavigationBridge implements INavigationBridge {
   }
 
   // ── Private: helpers ────────────────────────────────────────────────────────
+
+  /**
+   * Title for a tab showing `entry`: the controller's current entry carries the document's
+   * <title> once the page has loaded, the host name before that. Using it everywhere means
+   * the order of the navigate() result and the completion event doesn't matter.
+   */
+  private _titleFor(entry: { url: string; title: string; parsedUrl?: { hostname?: string } }): string {
+    // Nova's own pages have no <title>, and the host-name fallback named them "search" and "about:blank".
+    const internal = internalPageTitle(entry.url);
+    if (internal) return internal;
+    const current = this.nav.getCurrentEntry?.();
+    const title = current && current.url === entry.url ? current.title : entry.title;
+    return title || entry.parsedUrl?.hostname || entry.url;
+  }
 
   private _setLoading(loading: boolean): void {
     this._isLoading = loading;

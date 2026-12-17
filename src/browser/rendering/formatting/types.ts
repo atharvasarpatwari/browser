@@ -93,6 +93,8 @@ export interface InlineLevelBox {
   baselineOffset: number;
   /** Whether this is an anonymous text run (no backing DOM element). */
   isAnonymous: boolean;
+  /** `vertical-align: middle | top | bottom` on an atomic inline: placed against the line box. */
+  lineAlign?: 'middle' | 'top' | 'bottom';
   /** The text content for anonymous text runs. */
   textContent?: string;
   /** Font size for this box (used for text measurement and rendering). */
@@ -101,6 +103,10 @@ export interface InlineLevelBox {
   fontFamily?: string;
   /** Font weight for this box. */
   fontWeight?: string;
+  /** For text: the inline element (a, b, span…) whose content this is; it paints the run. Null → the IFC's block. */
+  owner?: DomElement | null;
+  /** letter-spacing in px, included in the box's width. */
+  letterSpacing?: number;
 }
 
 /** A single line box within an inline formatting context.**
@@ -112,6 +118,8 @@ export interface LineBox {
   height: number;
   /** Width consumed so far on this line. */
   usedWidth: number;
+  /** Space a block inside inline content takes (breakForBlock): no strut, no content. */
+  spacer?: boolean;
   /** The baseline Y position (relative to the line box top). */
   baseline: number;
   /** Inline-level boxes on this line. */

@@ -28,9 +28,13 @@ object UrlInputResolver {
     /** Bare IPv4 with optional port and path. e.g. "192.168.1.1:8080" */
     private val IPV4_RE = Regex("^(\\d{1,3}\\.){3}\\d{1,3}(:\\d{1,5})?(/[^\\s]*)?$")
 
-    /** Single-label hostname with optional port/path/query/fragment. */
+    /**
+     * Single-label hostname, only with a port or a path ("router:8080", "intranet/", "wiki/Page").
+     * A lone word ("gmail", "weather") is a search, as in mainstream browsers: it used to become
+     * https://gmail, a host that doesn't exist, so typing a site's name led nowhere.
+     */
     private val SINGLE_LABEL_HOSTNAME_RE =
-        Regex("^[a-zA-Z][a-zA-Z0-9-]{0,61}[a-zA-Z0-9](:\\d{1,5})?(/[^\\s/][^\\s]*)?(\\?[^\\s]*)?(#[^\\s]*)?$")
+        Regex("^[a-zA-Z][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]((:\\d{1,5})(/[^\\s]*)?|/[^\\s]*)(\\?[^\\s]*)?(#[^\\s]*)?$")
 
     /** Any scheme prefix, including scheme-only forms. e.g. "https://", "about:" */
     private val SCHEME_RE = Regex("^[a-zA-Z][a-zA-Z0-9+\\-.]*:")
@@ -77,6 +81,26 @@ object UrlInputResolver {
      * `encodeURIComponent()` character set (NOT `application/x-www-form-urlencoded`,
      * which would encode spaces as "+").
      */
+    /**
+     * The address handed to the engine. A host typed without a scheme ("httpforever.com") is
+     * resolved to https://, but the engine only falls back to http:// for sites without HTTPS when
+     * it upgraded an http:// address itself, so such a site never opened. Like "HTTPS-first" in
+     * mainstream browsers, a scheme-less typed host goes in as http:// and the engine upgrades it
+     * to https:// and falls back if that fails. An explicit https:// (typed or from a link), a
+     * search and every other address are passed unchanged.
+     */
+    fun engineAddress(typed: String, resolved: String): String {
+        val t = typed.trim()
+        return if (resolved.startsWith("https://") && resolved == "https://$t" && !SCHEME_RE.containsMatchIn(t) && !isLocal(t)) {
+            "http://" + resolved.removePrefix("https://")
+        } else {
+            resolved
+        }
+    }
+
+    /** localhost and IP addresses are never upgraded to https by the engine. */
+    private fun isLocal(t: String): Boolean = LOCALHOST_RE.matches(t) || IPV4_RE.matches(t)
+
     fun buildSearchUrl(query: String, searchTemplate: String): String {
         val encoded = encodeURIComponent(sanitize(query))
         return if (searchTemplate.contains("%s")) searchTemplate.replace("%s", encoded) else searchTemplate
