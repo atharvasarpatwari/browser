@@ -1,11 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import {
-  CapabilityGate,
-  createCapabilityGate,
-  DEFAULT_CHANNEL_MAP,
-  DEFAULT_METHOD_MAP,
-} from '../src/common/ipc/capability-gate';
-import type { GateDecision } from '../src/common/ipc/capability-gate';
+import { describe, it, expect } from 'vitest';
+import { createCapabilityGate, DEFAULT_CHANNEL_MAP, DEFAULT_METHOD_MAP } from '../src/common/ipc/capability-gate';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // BASIC CHANNEL ACCESS

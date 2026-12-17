@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { Rasterizer, parseColor } from '../src/browser/rendering/rasterizer';
-import type { RGBA } from '../src/browser/rendering/rasterizer';
 import type { PaintCommand } from '../src/browser/rendering/paint-engine';
 
 // ─────────────────────────────────────────────────────────────────────────────

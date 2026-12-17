@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { DomTree } from '../src/browser/rendering/dom-tree';
-import type { DomDocument, DomElement, LayoutBox } from '../src/browser/rendering/dom-tree';
+import type { DomDocument, DomElement } from '../src/browser/rendering/dom-tree';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { classifyDisplay } from '../src/browser/rendering/formatting/types';
 import { TableFormattingContext, generateAnonymousTableBoxes, classifyTableChild } from '../src/browser/rendering/formatting/table-context';

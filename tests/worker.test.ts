@@ -19,10 +19,7 @@ import {
   Worker, WorkerState, WorkerParentPort,
   createWorkerConstructor, structuredCloneJSValue,
 } from '../src/browser/js/worker';
-import {
-  createObject, createArray, createNativeFunction, Environment,
-  toNumber, toString,
-} from '../src/browser/js/values';
+import { createObject, createArray } from '../src/browser/js/values';
 import type { JSValue, JSObject, JSFunction } from '../src/browser/js/values';
 import { EventLoop } from '../src/browser/js/event-loop';
 import { createGlobalEnv } from '../src/browser/js/index';

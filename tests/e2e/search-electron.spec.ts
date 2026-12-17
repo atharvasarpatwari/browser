@@ -123,9 +123,12 @@ test('dropdown rows copy their link and remove history entries', async () => {
   const url = `${site.origin}/quasar`;
   await openPage(page, url);
 
-  await typeInOmnibox(page, 'quasar');
   const row = dropdown(page).locator('.nova-dropdown-item[data-type="history"]').first();
-  await expect(row).toBeVisible();
+  // The visit is saved to history asynchronously after the load; on a slow machine the first query can run before it lands.
+  await expect(async () => {
+    await typeInOmnibox(page, 'quasar');
+    await expect(row).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
   await row.hover();
   await expect(row.locator('.nova-dropdown-item__action[data-action="copy"]')).toBeVisible();
 

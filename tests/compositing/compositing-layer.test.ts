@@ -1,6 +1,5 @@
 ﻿import { describe, it, expect } from 'vitest';
 import { CompositingLayer } from '@/browser/rendering/compositing/compositing-layer';
-import { TileGrid } from '@/browser/rendering/compositing/tile-grid';
 import type { DomElement } from '@/browser/rendering/dom-tree';
 import type { StackingContext } from '@/browser/rendering/formatting/stacking';
 

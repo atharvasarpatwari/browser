@@ -1,10 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  findBreakOpportunities,
-  segmentText,
-  type BreakOpportunity,
-  type TextSegment,
-} from '../src/browser/rendering/formatting/line-break';
+import { findBreakOpportunities, segmentText } from '../src/browser/rendering/formatting/line-break';
 
 // ─── findBreakOpportunities ─────────────────────────────────────────────────
 

@@ -6,7 +6,6 @@
  * CSS Box Model, and other CSS specifications.
  */
 
-import { describe, it, expect } from 'vitest';
 import { describeWPT, assertWPT } from './wpt-adapter';
 
 /**

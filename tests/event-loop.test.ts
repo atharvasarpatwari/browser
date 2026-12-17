@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { EventLoop, bindQueueMicrotask, bindTimers } from '../src/browser/js/event-loop';
+import { EventLoop } from '../src/browser/js/event-loop';
 import { Interpreter } from '../src/browser/js/interpreter';
 import { Lexer } from '../src/browser/js/lexer';
 import { Parser } from '../src/browser/js/parser';

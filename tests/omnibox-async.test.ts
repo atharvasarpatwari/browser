@@ -157,16 +157,15 @@ describe('Omnibox — de-duplication', () => {
     expect(out[0]!.type).toBe('bookmark');
   });
 
-  it('a page both visited and indexed shows as its history row (removable), at the archive row\'s place', async () => {
+  it('drops an archive row for a page another row already offers, even when the archive row scores higher', async () => {
     const omnibox = new Omnibox({ canonicalDedupe: true });
-    const archiveRow = result({ type: 'archive', text: 'Quasar notes', url: 'https://a.test/q', score: 9, action: 'navigate' });
-    const other = result({ type: 'url', text: 'other', url: 'https://b.test/', score: 7, action: 'navigate' });
-    const historyRow = result({ type: 'history', text: 'Quasar notes', url: 'https://a.test/q', score: 5, action: 'navigate' });
-    omnibox.addProvider(provider(archiveRow));
-    omnibox.addProvider(provider(other));
-    omnibox.addProvider(provider(historyRow));
+    const archived = result({ type: 'archive', text: 'Example', url: 'https://example.com/', score: 74, action: 'navigate' });
+    const other = result({ type: 'archive', text: 'Other', url: 'https://other.test/', score: 70, action: 'navigate' });
+    omnibox.addProvider(provider(history));
+    omnibox.addProvider(provider(archived, other));
     const out = await omnibox.onInputChanged('x');
-    expect(out.map((r) => r.type)).toEqual(['history', 'url']);
+    expect(out.map((r) => r.type)).toEqual(['archive', 'history']);
+    expect(out[0]!.url).toBe('https://other.test/'); // archive rows for pages nothing else offers are kept
   });
 
   it('only collapses navigable rows — searches that share a URL are untouched', async () => {

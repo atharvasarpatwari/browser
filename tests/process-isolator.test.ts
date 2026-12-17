@@ -1,17 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-  ProcessIsolator,
-  createProcessIsolator,
-  DEFAULT_WEB_CONTENT_QUOTA,
-  SANDBOXED_CONTENT_QUOTA,
-  BROWSER_CHROME_QUOTA,
-} from '../src/browser/security/process-isolator';
-import type { IsolationViolationEvent, ResourceQuota } from '../src/browser/security/process-isolator';
-import {
-  NetworkProxy,
-  createNetworkProxy,
-  DEFAULT_PROXY_CONFIG,
-} from '../src/browser/security/network-proxy';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { ProcessIsolator, createProcessIsolator, DEFAULT_WEB_CONTENT_QUOTA, SANDBOXED_CONTENT_QUOTA, BROWSER_CHROME_QUOTA } from '../src/browser/security/process-isolator';
+import type { IsolationViolationEvent } from '../src/browser/security/process-isolator';
+import { NetworkProxy, createNetworkProxy } from '../src/browser/security/network-proxy';
 import type { ProxiedRequest } from '../src/browser/security/network-proxy';
 
 // ─────────────────────────────────────────────────────────────────────────────

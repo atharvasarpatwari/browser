@@ -4,13 +4,10 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createXMLHttpRequestClass, UNSENT, OPENED, HEADERS_RECEIVED, LOADING, DONE } from '../src/browser/js/xhr';
-import { createEventDispatcher, fireEvent, clearEventListeners } from '../src/browser/js/xhr-bindings';
 import { EventLoop } from '../src/browser/js/event-loop';
 import { Interpreter } from '../src/browser/js/interpreter';
-import { Lexer } from '../src/browser/js/lexer';
-import { Parser } from '../src/browser/js/parser';
 import type { JSValue, JSObject, JSFunction } from '../src/browser/js/values';
-import { createObject, createNativeFunction } from '../src/browser/js/values';
+import { createNativeFunction } from '../src/browser/js/values';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 

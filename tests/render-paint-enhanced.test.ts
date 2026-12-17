@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { parseGradient, evaluateGradient, isGradientValue } from '../src/browser/rendering/css-gradients';
-import { parseBackgrounds, evaluateBackground } from '../src/browser/rendering/enhanced-backgrounds';
+import { parseBackgrounds } from '../src/browser/rendering/enhanced-backgrounds';
 import { parseBorders, parseBorderRadius, parseBorderStyle, noBorders } from '../src/browser/rendering/borders-enhanced';
 import { parseBoxShadow, parseTextShadow } from '../src/browser/rendering/shadows';
 import { parseFilter, applyFilters } from '../src/browser/rendering/css-filters';
 import { parseClipPath, parseMask, isInsideClip } from '../src/browser/rendering/clip-mask';
-import { blendColors, compositeBuffer } from '../src/browser/rendering/blend-modes';
-import { buildRenderObject, flattenRenderOrder, sortByPaintOrder } from '../src/browser/rendering/render-tree';
+import { blendColors } from '../src/browser/rendering/blend-modes';
+import { buildRenderObject, flattenRenderOrder } from '../src/browser/rendering/render-tree';
 import type { DomElement } from '../src/browser/rendering/dom-tree';
 import { Rasterizer } from '../src/browser/rendering/rasterizer';
 

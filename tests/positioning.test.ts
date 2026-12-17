@@ -3,16 +3,7 @@ import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { DomTree } from '../src/browser/rendering/dom-tree';
 import type { DomDocument, DomElement, LayoutBox } from '../src/browser/rendering/dom-tree';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
-import {
-  getPositionScheme,
-  isPositioned,
-  parseLength,
-  findContainingBlock,
-  applyInFlowOffset,
-  resolveOutOfFlow,
-  StickyController,
-  getStackingLevel,
-} from '../src/browser/rendering/positioning';
+import { getPositionScheme, isPositioned, parseLength, StickyController, getStackingLevel } from '../src/browser/rendering/positioning';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS

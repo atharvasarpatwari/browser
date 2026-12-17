@@ -690,6 +690,7 @@ export class Interpreter {
 
   /** A module body with top-level await, run as an async function's body is: it resumes when each awaited value settles. */
   private runModuleAsync(body: AST.Statement[], env: Environment): Promise<void> {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- a generator can't be an arrow function
     const self = this;
     const gen = (function* (): Resumable<void> {
       for (const stmt of body) {

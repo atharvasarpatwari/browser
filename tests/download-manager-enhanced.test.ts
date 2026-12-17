@@ -1,8 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  DownloadManager, suggestedFilename, categorizeMime, SpeedTracker,
-  type DownloadItem,
-} from '../src/browser/downloads/download-manager';
+import { DownloadManager, suggestedFilename, categorizeMime, SpeedTracker } from '../src/browser/downloads/download-manager';
 
 // ── suggestedFilename ──
 
