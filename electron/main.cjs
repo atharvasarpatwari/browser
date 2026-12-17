@@ -121,13 +121,7 @@ function installSecurityPolicies(win) {
 
   const downloads = installDownloads({ app, ipcMain, shell, win })
   installCompat({ app, ipcMain, session, WebContentsView, win, downloads })
-  win.webContents.session.webRequest.onBeforeSendHeaders((details, callback) => {
-    downloads.noteRequest(details)
-    callback({ requestHeaders: details.requestHeaders })
-  })
   win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
-    // An attachment the engine asked for as a page goes to the downloader instead (see downloads.cjs).
-    if (downloads.takeAttachment(details)) return callback({ cancel: true })
     callback({
       responseHeaders: {
         ...details.responseHeaders,

@@ -11,7 +11,8 @@ interface NativeDownloadEvent {
 }
 
 interface NativeDownloads {
-  handedOffRecently(): Promise<boolean>;
+  /** Saves `url` with Chromium's downloader, sending `cookie` (the engine's Cookie header for it, or ''). */
+  start(url: string, cookie: string): Promise<boolean>;
   cancel(id: string): Promise<boolean>;
   show(path: string): Promise<boolean>;
   open(path: string): Promise<boolean>;

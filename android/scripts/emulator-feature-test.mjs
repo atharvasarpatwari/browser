@@ -393,10 +393,13 @@ async function main() {
     // so a fix sent before the prompt is answered is dropped. Inject it after the
     // grant, and keep re-sending it while we wait for the position.
     const geo = await poll(async () => {
-      adb(['emu', 'geo', 'fix', '-122.0840', '37.4220']);
+      if (isEmulator) adb(['emu', 'geo', 'fix', '-122.0840', '37.4220']);
       return js('window.__geo');
     }, 25000, 1000);
-    const ok = !!geo && Math.abs((geo.lat ?? 0) - 37.422) < 0.01;
+    // The emulator must return the injected fix; a device returns wherever it is, so any real coordinate counts.
+    const ok = !!geo && (isEmulator
+      ? Math.abs((geo.lat ?? 0) - 37.422) < 0.01
+      : Number.isFinite(geo.lat) && Number.isFinite(geo.lon) && Math.abs(geo.lat) <= 90 && Math.abs(geo.lon) <= 180);
     // Location services are a system setting (secure location_mode 0 = off). With them off Android has no provider, so the
     // page never gets a position: say so rather than report a silent null.
     const mode = sh('settings get secure location_mode');

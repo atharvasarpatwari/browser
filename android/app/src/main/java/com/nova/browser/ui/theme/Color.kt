@@ -13,7 +13,6 @@ import androidx.compose.ui.graphics.Color
 // Brand — the "nova flash"
 val NovaGold = Color(0xFFF6B93B)       // primary, dark theme
 val NovaOchre = Color(0xFFA9720F)      // primary, light theme (darker for contrast on paper)
-val NovaGoldMuted = Color(0xFFFFDDA0)  // tints, disabled/pressed states
 
 // Secondary — a cool violet counterpoint, used sparingly
 val NovaViolet = Color(0xFF8C8FFF)     // secondary, dark theme
@@ -39,7 +38,6 @@ val InkMuted = Color(0xFF6B6862)
 
 // Semantic — deliberately separate hues from the brand accent
 val SuccessGreen = Color(0xFF4FC08D)
-val WarningAmber = Color(0xFFE2963D)
 val ErrorRed = Color(0xFFF2685F)       // error, dark theme
 val ErrorRedDeep = Color(0xFFC4433C)   // error, light theme
 

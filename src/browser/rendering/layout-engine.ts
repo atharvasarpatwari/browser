@@ -524,6 +524,10 @@ class LayoutEngine implements ILayoutEngine {
         if (n > 0) aspectRatio = n;
       }
     }
+    // A loaded image's own ratio is its natural aspect ratio (CSS Sizing 4 §7.3). It was never read, so an image sized
+    // only by `width` (NPR's `width: 100%` photos) stayed 0 px tall after it loaded.
+    if (aspectRatio == null && node.tagName.toLowerCase() === 'img' && node.loadingState === 'loaded'
+      && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0) aspectRatio = node.naturalWidth! / node.naturalHeight!;
 
     // Auto margins take no space while the width is worked out (CSS 2.2 §10.3.3).
     // In a `text-align: -webkit-center` parent (<center>, <td align=center>) a block child without
@@ -1280,7 +1284,7 @@ class LayoutEngine implements ILayoutEngine {
         const text = textNode.text ?? (child.node as unknown as { text: string }).text ?? '';
         if (text) {
           this.applyTextSpacing(ifc, parent, parentFontSize);
-          ifc.addTextRun(transformText(text, parent), parentFontSize, parentLineHeight, 'sans-serif', undefined, preservesWhitespace(parent), null, noWrap(parent));
+          ifc.addTextRun(transformText(text, parent), parentFontSize, parentLineHeight, parent.computedStyle?.get('font-family') ?? 'sans-serif', parent.computedStyle?.get('font-weight'), preservesWhitespace(parent), null, noWrap(parent));
         }
         continue;
       }
@@ -2162,7 +2166,7 @@ class LayoutEngine implements ILayoutEngine {
         if (text) {
           const lineHeight = this.resolveLineHeight(parent.computedStyle ?? new Map(), parentFontSize);
           this.applyTextSpacing(ifc, parent, parentFontSize);
-          ifc.addTextRun(transformText(text, parent), parentFontSize, lineHeight, 'sans-serif', undefined, preservesWhitespace(parent), null, noWrap(parent));
+          ifc.addTextRun(transformText(text, parent), parentFontSize, lineHeight, parent.computedStyle?.get('font-family') ?? 'sans-serif', parent.computedStyle?.get('font-weight'), preservesWhitespace(parent), null, noWrap(parent));
         }
         continue;
       }
@@ -2364,7 +2368,7 @@ class LayoutEngine implements ILayoutEngine {
       if (child.nodeType === 'text') {
         const text = (child as DomNode & { text: string }).text ?? '';
         this.applyTextSpacing(ifc, el, parentFontSize);
-        if (text) ifc.addTextRun(transformText(text, el), fontSize, lineHeight, 'sans-serif', style.get('font-weight'), preservesWhitespace(el), el, noWrap(el));
+        if (text) ifc.addTextRun(transformText(text, el), fontSize, lineHeight, style.get('font-family') ?? 'sans-serif', style.get('font-weight'), preservesWhitespace(el), el, noWrap(el));
         continue;
       }
       if (child.nodeType !== 'element') continue;

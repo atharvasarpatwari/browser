@@ -155,11 +155,20 @@ class ResourceLoader implements IResourceLoader {
     const externalSignal = options?.signal;
     const timeoutController = new AbortController();
     const onExternalAbort = () => timeoutController.abort();
+    // Counted in ticks worth at most `step` each, so time this thread spends blocked (a long layout or script,
+    // when no response can be handled) doesn't use up the budget. One plain timer dropped BBC's scripts on the
+    // Android emulator: Android's fetch shim sent them 10 s late (the thread was busy), they came back in 3 s,
+    // and the timer had already run out.
     let timedOut = false;
-    const timeoutTimer = setTimeout(() => {
+    const step = Math.min(1000, timeoutMs / 5);
+    let left = timeoutMs;
+    const tick = (): void => {
+      left -= step;
+      if (left > 0) { timeoutTimer = setTimeout(tick, Math.min(step, left)); return; }
       timedOut = true;
       timeoutController.abort();
-    }, timeoutMs);
+    };
+    let timeoutTimer = setTimeout(tick, step);
     if (externalSignal?.aborted) onExternalAbort();
     else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
@@ -389,10 +398,12 @@ class ResourceLoader implements IResourceLoader {
 
       // ── Populate cache ────────────────────────────────────────────────────
       // no-store is never kept; no-cache / max-age=0 (most HTML pages) only with a validator,
-      // since without one the 5-minute default TTL would serve a stale page.
+      // since without one the 5-minute default TTL would serve a stale page. A file to save
+      // (attachment) isn't kept either: a page load reads only its headers (RawSocketHttpClient).
       const etag = res.headers.get('etag') ?? null;
       const lastModified = res.headers.get('last-modified') ?? null;
-      const storable = !/no-store/.test(cacheControl) && (!mustRevalidate || etag !== null || lastModified !== null);
+      const storable = !/no-store/.test(cacheControl) && (!mustRevalidate || etag !== null || lastModified !== null)
+        && !/^\s*attachment/i.test(res.headers.get('content-disposition') ?? '');
       if (this.cache && storable && !isPost && res.statusCode >= 200 && res.statusCode < 400) {
         const immutable = cacheControl.includes('immutable');
 

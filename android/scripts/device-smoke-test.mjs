@@ -192,7 +192,9 @@ async function runTier1() {
     .split('\n')
     .slice(1)
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('*'));
+    .filter((l) => l.length > 0 && !l.startsWith('*'))
+    // --serial scopes every check below: a stale offline emulator must not fail a run on the phone.
+    .filter((l) => !opts.serial || l.split(/\s+/)[0] === opts.serial);
   const attached = deviceLines.filter((l) => / device /.test(' ' + l + ' ') || l.endsWith(' device'));
   const unauthorized = deviceLines.filter((l) => l.includes('unauthorized'));
   const offline = deviceLines.filter((l) => l.includes('offline'));

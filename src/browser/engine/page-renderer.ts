@@ -521,6 +521,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
       const el = event.target as DomElement;
       // The page's own load / error listeners hear it too: `img.onload` never fired for images on the page.
       if (this.pageEventLoop && (event.type === 'load' || event.type === 'error')) this.dispatchPageEvent(el, event.type);
+      // An image laid out before it loaded has no size (NPR's `width: 100%` photos: 0 px tall); repainting a 0-px box
+      // drew nothing. ponytail: only zero-sized boxes re-lay out; one sized by a wrong guess keeps it.
+      const box = el.layoutBox;
+      if (event.type === 'load' && box && (box.width === 0 || box.height === 0)) this.reflowController?.invalidateLayout(el);
       this.reflowController?.invalidatePaint(el);
       this.reflowController?.requestFrame();
     });
@@ -587,6 +591,14 @@ class PageRenderer implements IPageRenderer, IDisposable {
     this.svgMutationOff?.();
     this.svgMutationOff = domTree.onMutation?.((change) => {
       invalidateInlineSvgAt(change.target);
+      // Images were loaded by one scan after the first layout: an <img> a script inserted later was never requested,
+      // and one whose src a script set later (NPR sets every photo's src after load) kept its old image or its error.
+      const lazy = this.lazyLoader;
+      if (lazy && change.added?.nodeType === 'element') lazy.scanForLazyElements(change.added as DomElement);
+      else if (lazy && change.type === 'attributes' && change.attributeName === 'src' && change.target.nodeType === 'element'
+        && (change.target as DomElement).tagName.toLowerCase() === 'img' && domTree.isConnected(change.target as DomElement)) {
+        lazy.reload(change.target as DomElement);
+      }
       // A <style> added, removed or edited after load: its rules are read on the next frame (recalcStylesIncremental).
       const isStyle = (n: DomNode | null | undefined): boolean => n?.nodeType === 'element' && (n as DomElement).tagName.toLowerCase() === 'style';
       if (isStyle(change.added) || isStyle(change.removed) || isStyle(change.target) || (change.type === 'characterData' && isStyle(change.target.parent))) {

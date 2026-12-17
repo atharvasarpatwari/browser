@@ -1,10 +1,11 @@
 'use strict'
 
 /**
- * Downloads for the Windows app, as on Android: when the engine's page fetch gets a `Content-Disposition: attachment`
- * response, the fetch is cancelled before its body is read and the address goes to Chromium's downloader, which
- * streams the file into the Downloads folder (a free name: "report (1).bin"). The engine then shows an empty page
- * (PageLoader asks `handedOffRecently`). Progress goes to the window as `nova:download` events (DownloadManager.mirror).
+ * Downloads for the Windows app, as on Android: when the engine's page load gets a `Content-Disposition: attachment`
+ * response, its own HTTP client stops at the headers and PageLoader hands the address (with the engine's cookies for
+ * it) to `nova:download:start`. Chromium's downloader then streams the file into the Downloads folder (a free name:
+ * "report (1).bin") and the engine shows an empty page. Progress goes to the window as `nova:download` events
+ * (DownloadManager.mirror).
  */
 const fs = require('fs')
 const path = require('path')
@@ -20,36 +21,20 @@ function uniquePath(dir, filename) {
   }
 }
 
-function headerValue(headers, name) {
-  for (const key of Object.keys(headers || {})) if (key.toLowerCase() === name) return [].concat(headers[key]).join(', ')
-  return ''
-}
-
-const HANDOFF_WINDOW_MS = 10_000
-
 function installDownloads({ app, ipcMain, shell, win }) {
   const session = win.webContents.session
-  const documentRequests = new Set() // the engine's page fetches (they ask for HTML)
   const saved = new Set() // files this app wrote: the only paths Open / Show in folder accept
   const items = new Map() // id → DownloadItem (for cancel)
-  let lastHandoff = 0
 
-  /** onBeforeSendHeaders: remember which fetches are page loads. */
-  function noteRequest(details) {
-    const accept = headerValue(details.requestHeaders, 'accept')
-    if (details.webContentsId === win.webContents.id && details.resourceType === 'xhr' && accept.startsWith('text/html')) {
-      if (documentRequests.size > 1000) documentRequests.clear() // ponytail: ids of fetches that never got headers pile up otherwise
-      documentRequests.add(details.id)
-    }
-  }
-
-  /** onHeadersReceived: true when this response was handed to the downloader (the caller cancels the request). */
-  function takeAttachment(details) {
-    if (!documentRequests.delete(details.id)) return false
-    if (details.statusCode < 200 || details.statusCode >= 300) return false
-    if (!/attachment/i.test(headerValue(details.responseHeaders, 'content-disposition'))) return false
-    lastHandoff = Date.now()
-    setImmediate(() => { if (!win.isDestroyed()) win.webContents.downloadURL(details.url) })
+  /** The engine's page load got an attachment: Chromium fetches it again and saves it (onWillDownload). */
+  function start(event, url, cookie) {
+    if (win.isDestroyed() || event.sender !== win.webContents) return false
+    let target
+    try { target = new URL(String(url)) } catch { return false }
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return false
+    // The engine keeps its own cookies (CookieAwareHttpClient), so a signed-in download needs them passed along.
+    const headers = typeof cookie === 'string' && cookie && !/[\r\n]/.test(cookie) ? { cookie } : undefined
+    win.webContents.downloadURL(target.href, headers ? { headers } : undefined)
     return true
   }
 
@@ -76,8 +61,8 @@ function installDownloads({ app, ipcMain, shell, win }) {
   }
   session.on('will-download', onWillDownload)
 
-  for (const channel of ['nova:download:handed-off', 'nova:download:cancel', 'nova:download:show', 'nova:download:open']) ipcMain.removeHandler(channel) // a recreated window re-installs
-  ipcMain.handle('nova:download:handed-off', () => Date.now() - lastHandoff < HANDOFF_WINDOW_MS)
+  for (const channel of ['nova:download:start', 'nova:download:cancel', 'nova:download:show', 'nova:download:open']) ipcMain.removeHandler(channel) // a recreated window re-installs
+  ipcMain.handle('nova:download:start', start)
   ipcMain.handle('nova:download:cancel', (_e, id) => { items.get(String(id))?.cancel(); return true })
   ipcMain.handle('nova:download:show', (_e, file) => { if (saved.has(String(file))) shell.showItemInFolder(String(file)); return saved.has(String(file)) })
   ipcMain.handle('nova:download:open', async (_e, file) => (saved.has(String(file)) ? (await shell.openPath(String(file))) === '' : false))
@@ -85,7 +70,7 @@ function installDownloads({ app, ipcMain, shell, win }) {
   /** Saves another session's downloads the same way (the compatibility view's). */
   const watch = (other) => other.on('will-download', onWillDownload)
 
-  return { noteRequest, takeAttachment, watch }
+  return { watch }
 }
 
-module.exports = { installDownloads, uniquePath, headerValue }
+module.exports = { installDownloads, uniquePath }

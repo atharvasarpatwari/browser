@@ -377,6 +377,25 @@ describe('ResourceLoader — Timeout enforcement', () => {
     }
   });
 
+  it('does not count time the thread was blocked: a response that comes back after a long block loads', async () => {
+    // Like Android's fetch shim: the thread is busy (a long layout) before the request leaves, the response
+    // takes 100 ms, and an abort rejects at once.
+    const client: IHttpClient = {
+      send(spec: HttpRequestSpec, signal: AbortSignal): Promise<HttpResponseSpec> {
+        for (const end = Date.now() + 700; Date.now() < end;) { /* busy */ }
+        return new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+          setTimeout(() => resolve({ url: spec.url, statusCode: 200, statusText: 'OK', body: 'ok', bodyBinary: null,
+            headers: new Map([['content-type', 'text/javascript']]), redirected: false, redirectChain: [] }), 100);
+        });
+      },
+    };
+    const loader = new ResourceLoader(client);
+    const result = await loader.loadResource('https://example.com/a.js', 'script', { timeoutMs: 500 });
+    expect(result.error).toBeNull();
+    expect(result.body).toBe('ok');
+  });
+
   it('still reports a caller abort as an abort, not a timeout', async () => {
     const loader = new ResourceLoader(hangingClient());
     const controller = new AbortController();

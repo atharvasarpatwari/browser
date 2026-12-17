@@ -69,19 +69,14 @@ describe('DownloadManager.mirror', () => {
   });
 });
 
-describe('PageLoader after a download handoff', () => {
+describe('PageLoader with the downloader present', () => {
   const failing = { loadResource: vi.fn(async () => ({ url: 'https://x.test/report.bin', statusCode: 0, error: 'Failed to fetch', body: '', headers: new Map(), contentType: '', loadedAt: 0 })) };
 
-  it('shows an empty page when the fetch was handed to the downloader', async () => {
-    setBridge({ handedOffRecently: async () => true });
-    const result = await new PageLoader(failing as never).load('https://x.test/report.bin', new AbortController().signal);
-    expect(result.statusCode).toBe(200);
-    expect(result.body).toContain('<body></body>');
-  });
-
-  it('still reports a real network failure', async () => {
-    setBridge({ handedOffRecently: async () => false });
+  it('still reports a real network failure (handing attachments over: download-handoff-232.test.ts)', async () => {
+    const start = vi.fn(async () => true);
+    setBridge({ start });
     await expect(new PageLoader(failing as never).load('https://x.test/report.bin', new AbortController().signal)).rejects.toThrow();
+    expect(start).not.toHaveBeenCalled();
     setBridge(undefined);
     await expect(new PageLoader(failing as never).load('https://x.test/report.bin', new AbortController().signal)).rejects.toThrow();
   });

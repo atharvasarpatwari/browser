@@ -125,6 +125,9 @@ class NovaFetchBridge(private val webView: WebView, private val downloader: Nati
                     benign.put("statusText", "OK")
                     val respHeaders = JSONObject()
                     respHeaders.put("Content-Type", "text/html; charset=utf-8")
+                    // Without this the engine's ResourceLoader keeps the stand-in page for 5 minutes
+                    // under the file's URL, so tapping the same download link again does nothing.
+                    respHeaders.put("Cache-Control", "no-store")
                     benign.put("headers", respHeaders)
                     benign.put("finalUrl", connection.url.toString())
                     benign.put(
