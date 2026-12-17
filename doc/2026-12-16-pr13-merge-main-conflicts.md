@@ -65,6 +65,23 @@ await expect(async () => {
 ```
 Once PR #17 lands on main, merging main into the other PRs clears both failures.
 
+## PR #17 merged; main re-merged into every open PR (2026-12-17)
+PR #17 merged into main as 37c7c32. Its macOS job never ran: GitHub had no runner available ("not acquired by Runner … capacity constraints"). Every other check passed.
+
+| PR | Commit | Extra resolution |
+|----|--------|------------------|
+| #14 | 8d9f724 | analytics.html only |
+| #10 | 218b273 | analytics.html only |
+| #5 | d5b0709 | analytics.html only |
+| #6 | f94822c | analytics.html only |
+| #13 | abf24c8 | see below |
+| #15 | 0f73bb7 | same as #13 |
+
+**#13 / #15 code conflicts.** Main (de8b3bd) and these branches fixed the same omnibox bug two ways: an archive row hid a page's removable history row. The branches let a history row take the archive row's place. Main drops an archive row whenever any history, bookmark or tab row offers the same page. Took main's (more general) loop in `omnibox.ts` and its test in `omnibox-async.test.ts`, and kept the branches' other omnibox exports (`samePageKey`, `shownAddress`, `internalPageTitle`, `novaSearchWords`). A first pass took main's whole file and lost those exports (9 tsc errors, 244 failing tests). Redone hunk-only.
+`history-api`, `ipc`, `ipc-advanced` tests: kept the branches' versions (main's side only pruned imports and reworded comments).
+**Lint:** two errors in branch-only code that CI lint would fail on. `interpreter.ts` aliases `this` inside a generator (a generator can't be an arrow function), so it gets an eslint-disable with the reason. `lexer.ts` had a comment between case labels; it now carries the "falls through" marker.
+
+
 
 ## Files Modified
 | File | Change |
@@ -98,6 +115,9 @@ PR #17 e2e:    local full config 16/16; CI electron e2e pass after 3ea5740
 PR #6 merge:   node --check electron/*.cjs ok; tsc 0 errors outside service-worker
                except crawler-db.ts: node-sqlite3-wasm not in the shared local
                node_modules (CI installs it); 184/184 tests in the 6 files that load
+PR #13 re-merge: npx vitest run -> 382 files, 11614/11614 passed; tsc 0 errors;
+               eslint src/ tests/ --max-warnings 1000 -> exit 0
+PR #15 re-merge: npx vitest run -> 383 files, 11617/11617 passed; tsc 0; lint exit 0
 ```
 
 ## Verification
