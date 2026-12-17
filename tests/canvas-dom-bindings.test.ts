@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { createDocumentBinding, wrapElement } from '../src/browser/js/dom-bindings';
-import { createObject, createNativeFunction, type JSValue, type JSObject } from '../src/browser/js/values';
+import { wrapElement } from '../src/browser/js/dom-bindings';
+import { type JSObject } from '../src/browser/js/values';
 import { DomTree, type DomDocument, type DomElement } from '../src/browser/rendering/dom-tree';
 
 function makeDomTree(): { domTree: DomTree; doc: DomDocument } {

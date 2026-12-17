@@ -8,7 +8,6 @@
  * structure rather than pixel-level positions.
  */
 
-import { describe, it, expect } from 'vitest';
 import { describeWPT, assertWPT } from './wpt-adapter';
 
 // ─── Box Model — Style Application ────────────────────────────────────────────

@@ -1,8 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { CredentialStore } from '../src/browser/credentials/credential-store';
-import type { CredentialEntry } from '../src/browser/credentials/credential-store';
 import { EncryptionService } from '../src/browser/credentials/encryption';
-import type { EncryptedData } from '../src/browser/credentials/encryption';
 import { AutofillService } from '../src/browser/credentials/autofill';
 import type { FormField } from '../src/browser/credentials/autofill';
 import { PasskeyManager } from '../src/browser/credentials/passkeys';

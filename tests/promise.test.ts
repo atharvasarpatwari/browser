@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Interpreter } from '../src/browser/js/interpreter';
-import { Environment, createObject, type JSValue, type JSObject } from '../src/browser/js/values';
+import { Environment, type JSValue } from '../src/browser/js/values';
 import { EventLoop } from '../src/browser/js/event-loop';
 import { Lexer } from '../src/browser/js/lexer';
 import { Parser } from '../src/browser/js/parser';

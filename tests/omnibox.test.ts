@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Omnibox } from '../src/browser/omnibox/omnibox';
-import type { OmniboxProvider, OmniboxResult } from '../src/browser/omnibox/omnibox';
-import { SearchSuggestionsProvider, isLikelyUrl } from '../src/browser/omnibox/search-suggestions';
+import type { OmniboxProvider } from '../src/browser/omnibox/omnibox';
+import { SearchSuggestionsProvider } from '../src/browser/omnibox/search-suggestions';
 import { UrlSuggestionsProvider, isDomainName, looksLikeUrl } from '../src/browser/omnibox/url-suggestions';
 import { BookmarkSuggestionsProvider } from '../src/browser/omnibox/bookmark-suggestions';
 import { HistorySuggestionsProvider, computeFrecency } from '../src/browser/omnibox/history-suggestions';
