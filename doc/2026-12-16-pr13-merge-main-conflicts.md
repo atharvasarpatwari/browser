@@ -85,6 +85,16 @@ PR #17 merged into main as 37c7c32. Its macOS job never ran: GitHub had no runne
 
 
 
+## All PRs merged into main (2026-12-17)
+Order and merge commits: #14 (no hash recorded), #10 b799ecb, #5 e39dc9a, #6 ab63f82, #13 d1c0f2a, #15 f8830ce, #18 a598fa9. Before each merge, if the PR conflicted with the new main, main was merged into it first; that took only the doc indexes for #10, #5, #6, #15 and #18.
+
+**#13 against main with #5 and #6 in it** (a16fc4f):
+- `src/ui/pages/search-page.ts`: #13 redesigned the page (tabs, paging, `ns-` classes); #6 added a crawled-results section in the old style. Kept #13's page and ported the section onto it: `webIndexSection(webIndex, now)` renders crawled hits through `result()`, which gained a `label` ('Visited' / 'Crawled'). The section shows on the All tab before "Search elsewhere". Dropped main's old `hit()`, which used the `STYLE` table #13 removed.
+- `src/ui/pages/settings-page.ts`: both imports. `electron/preload.cjs`: exposes app, downloads, compat and crawler bridges.
+- `tests/search-integration.test.ts`: the ☰ menu tests now select `.nova-context-menu > *`. #5 made menu rows `<button>`s, and the stale `> div` selector also left a menu open, which broke the next right-click test.
+
+**PR #18** (opened separately while this ran) found the real cause of the e2e dropdown failure. The address bar hid its dropdown 150 ms after any blur, even when the input had focus again, so rows typed right after Enter got wiped. The fix skips that hide while the input is focused. The async-history explanation recorded above was at best partial; the retry added in 3ea5740 is harmless and stays.
+
 ## Files Modified
 | File | Change |
 |------|--------|
@@ -120,6 +130,10 @@ PR #6 merge:   node --check electron/*.cjs ok; tsc 0 errors outside service-work
 PR #13 re-merge: npx vitest run -> 382 files, 11614/11614 passed; tsc 0 errors;
                eslint src/ tests/ --max-warnings 1000 -> exit 0
 PR #15 re-merge: npx vitest run -> 383 files, 11617/11617 passed; tsc 0; lint exit 0
+main a598fa9:  CI run 50003653461 success: vite build, typecheck + vitest on ubuntu,
+               windows and macOS, electron e2e
+PR #13 final:  vitest 11648 passed; only failures are the 3 crawler files that
+               need node-sqlite3-wasm (not in the shared local node_modules); CI all green
 PR #15 + #13:  playwright electron e2e 21/21 (was 1 failed: downloads); vitest 385 files
                11638/11638; tsc 0; lint exit 0
 ```
