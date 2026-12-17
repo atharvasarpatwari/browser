@@ -13,6 +13,10 @@ const {
 } = require('./socket-owner.cjs')
 
 const {
+  initNovaCrawlerService,
+  disposeNovaCrawlerService,
+} = require('./crawler-service.cjs')
+const {
   initNovaSecureStore,
   disposeNovaSecureStore,
 } = require('./secure-store.cjs')
@@ -430,6 +434,7 @@ app.setName(APP_TITLE)
 app.whenReady().then(() => {
   installApplicationMenu()
   initNovaSocketOwner()
+  initNovaCrawlerService()
   initNovaSecureStore()
   writeHealthLog(`SOCKET_OWNER_READY probe=${JSON.stringify(__novaNetProbe())}`)
   if (REMOTE_DEBUG_PORT) writeHealthLog(`REMOTE_DEBUGGING_ENABLED port=${REMOTE_DEBUG_PORT}`)
@@ -462,6 +467,7 @@ app.on('before-quit', () => {
   quitting = true
   stopWatchdog()
   disposeNovaSocketOwner()
+  disposeNovaCrawlerService()
   disposeNovaSecureStore()
   writeHealthLog('APP_QUIT')
 })
