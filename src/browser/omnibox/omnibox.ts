@@ -76,6 +76,50 @@ function canonicalUrl(url: string): string {
   }
 }
 
+/**
+ * One page reached under several query strings: its address without the query, plus its title. Bing adds
+ * `?toWww=1&redig=<random>` on every visit, so its home page piled up in Nova Search once per visit. Null without a
+ * title (nothing tells pages on one path apart then).
+ * ponytail: pages sharing a path and a title (a shop's `?id=` pages all titled "Shop") count as one; key on content if that shows up.
+ */
+function samePageKey(url: string, title: string): string | null {
+  const t = title.trim().toLowerCase();
+  return t ? `${canonicalUrl(url).split('?')[0]}|${t}` : null;
+}
+
+/** The search words of a Nova Search address (`nova://search?q=…`); null for any other page. */
+function novaSearchWords(url: string): string | null {
+  const m = /^nova:\/\/search\/?\?(?:[^#]*&)?q=([^&#]*)/i.exec(url);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]!.replace(/\+/g, ' ')).trim() || null;
+  } catch {
+    return null; // a malformed escape: the address shows as it is
+  }
+}
+
+/** Nova's new-tab page, under any of its addresses. */
+function isNewTabUrl(url: string): boolean {
+  return /^(about:blank|about:newtab|nova:\/\/newtab\/?)$/i.test(url.trim());
+}
+
+/**
+ * What the address bar shows for an address: nothing on the new-tab page (its placeholder invites typing), the search
+ * words on a Nova Search page (as browsers show a search's terms), otherwise the address.
+ */
+function shownAddress(url: string): string {
+  return isNewTabUrl(url) ? '' : novaSearchWords(url) ?? url;
+}
+
+/** A tab's title for Nova's own pages ("New Tab", "cats - Nova Search", "Settings"); null for web pages. */
+function internalPageTitle(url: string): string | null {
+  if (isNewTabUrl(url)) return 'New Tab';
+  const words = novaSearchWords(url);
+  if (words) return `${words} - Nova Search`;
+  const page = /^nova:\/\/([a-z-]+)/i.exec(url)?.[1];
+  return page ? page.charAt(0).toUpperCase() + page.slice(1) : null;
+}
+
 const NAVIGABLE: ReadonlySet<OmniboxAction> = new Set<OmniboxAction>(['navigate', 'switch-tab']);
 
 class Omnibox implements IOmnibox {
@@ -243,7 +287,7 @@ class Omnibox implements IOmnibox {
   }
 }
 
-export { Omnibox, canonicalUrl };
+export { Omnibox, canonicalUrl, samePageKey, novaSearchWords, isNewTabUrl, shownAddress, internalPageTitle };
 export type {
   IOmnibox, OmniboxOptions, OmniboxRoute, OmniboxResult, OmniboxProvider, OmniboxResultType,
   OmniboxAction, OmniboxEvent, OmniboxEventKind, OmniboxEventHandler,

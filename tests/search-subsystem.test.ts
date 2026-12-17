@@ -121,6 +121,13 @@ describe('SearchSubsystem — end to end through the real address bar', () => {
       expect(dropdown.querySelector('.nova-dropdown-swatch')).not.toBeNull();
     });
 
+    it('page search boxes get the same rows without opening the address-bar list (separate omnibox)', async () => {
+      const rows = await subsystem.pageOmnibox.onInputChanged('2+2', 8);
+      expect(rows[0]!.text).toBe('4');
+      await settle(130);
+      expect(rowTexts()).toEqual([]);
+    });
+
     it('keeps the search row and answers even when history is plentiful (one shared score scale)', async () => {
       await type('h'); // matches both history entries and more
       expect(rowTypes()).toContain('search');
@@ -284,9 +291,10 @@ describe('SearchSubsystem — end to end through the real address bar', () => {
   describe('personal archive', () => {
     const page = () => new DomTree().buildFromHtml(new HtmlParser().parse(`<html><body><h1>Quasar notes</h1><p>${LOREM}</p></body></html>`).document);
 
-    it('indexes only when the user opted in, then surfaces pages in the omnibox', async () => {
-      expect(subsystem.indexPage('https://astro.example.com/quasars', page())).toBe(false); // off by default
-      flags[SEARCH_SETTINGS.archive] = true;
+    it('indexes unless turned off (on by default on desktop), then surfaces pages in the omnibox', async () => {
+      flags[SEARCH_SETTINGS.archive] = false;
+      expect(subsystem.indexPage('https://astro.example.com/quasars', page())).toBe(false);
+      delete flags[SEARCH_SETTINGS.archive];
       expect(subsystem.indexPage('https://astro.example.com/quasars', page())).toBe(true);
       await settle(5);
       expect(subsystem.archive.stats().documents).toBe(1);

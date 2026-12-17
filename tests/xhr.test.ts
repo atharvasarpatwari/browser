@@ -31,8 +31,7 @@ function callJSFn(fn: JSFunction, thisArg: JSValue, args: JSValue[]): JSValue {
 
 function buildXhr(el: EventLoop): JSObject {
   const ctor = createXMLHttpRequestClass(el);
-  const fn = ctor.properties.get('nativeFn')?.value as JSFunction;
-  return callJSFn(fn, ctor, []) as JSObject;
+  return ctor.nativeFn!(ctor, []) as JSObject;
 }
 
 function callMethod(obj: JSObject, name: string, ...args: JSValue[]): JSValue {
@@ -41,8 +40,7 @@ function callMethod(obj: JSObject, name: string, ...args: JSValue[]): JSValue {
 }
 
 function callCtor(ctor: JSObject, ...args: JSValue[]): JSObject {
-  const fn = ctor.properties.get('nativeFn')?.value as JSFunction;
-  return callJSFn(fn, ctor, args) as JSObject;
+  return ctor.nativeFn!(ctor, args) as JSObject;
 }
 
 async function drainAll(el: EventLoop): Promise<void> {

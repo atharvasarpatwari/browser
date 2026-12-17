@@ -51,16 +51,19 @@ class UrlInputResolverTest {
     }
 
     @Test
-    fun `single-label hostnames navigate`() {
-        assertEquals("https://www", UrlInputResolver.resolve("www", ddg))
-        assertEquals("https://intranet", UrlInputResolver.resolve("intranet", ddg))
+    fun `single-label hostnames with a port or path navigate`() {
+        assertEquals("https://intranet/", UrlInputResolver.resolve("intranet/", ddg))
+        assertEquals("https://wiki/Main_Page", UrlInputResolver.resolve("wiki/Main_Page", ddg))
         assertEquals("https://www:3000/api", UrlInputResolver.resolve("www:3000/api", ddg))
         assertEquals("https://router:8080", UrlInputResolver.resolve("router:8080", ddg))
     }
 
     @Test
-    fun `bare word is treated as a single-label host`() {
-        assertEquals("https://hello", UrlInputResolver.resolve("hello", ddg))
+    fun `a lone word is a search, not a host`() {
+        assertEquals("https://duckduckgo.com/?q=hello", UrlInputResolver.resolve("hello", ddg))
+        assertEquals("https://duckduckgo.com/?q=gmail", UrlInputResolver.resolve("gmail", ddg))
+        assertEquals("https://duckduckgo.com/?q=www", UrlInputResolver.resolve("www", ddg))
+        assertEquals("https://localhost", UrlInputResolver.resolve("localhost", ddg)) // still a host
     }
 
     // ── Explicit-scheme pass-through (idempotent) ──────────────────────────
@@ -138,5 +141,19 @@ class UrlInputResolverTest {
     fun `buildSearchUrl encodes and substitutes`() {
         assertEquals("https://duckduckgo.com/?q=how%20to%20code", UrlInputResolver.buildSearchUrl("how to code", ddg))
         assertEquals("https://duckduckgo.com/?q=%E2%9C%93", UrlInputResolver.buildSearchUrl("\u2713", ddg))
+    }
+
+    @Test
+    fun aHostTypedWithoutASchemeGoesToTheEngineAsHttpSoItCanFallBack() {
+        val template = "https://www.google.com/search?q=%s"
+        fun engine(typed: String) = UrlInputResolver.engineAddress(typed, UrlInputResolver.resolve(typed, template))
+        assertEquals("http://httpforever.com", engine("httpforever.com"))
+        assertEquals("http://example.org/a/b?x=1", engine("  example.org/a/b?x=1 "))
+        // unchanged: explicit schemes, searches, local addresses, built-in pages
+        assertEquals("https://example.com", engine("https://example.com"))
+        assertEquals("http://example.com", engine("http://example.com"))
+        assertEquals("https://www.google.com/search?q=buy%20shoes", engine("buy shoes"))
+        assertEquals("https://localhost:4000/app", engine("localhost:4000/app"))
+        assertEquals("https://192.168.1.1:8080", engine("192.168.1.1:8080"))
     }
 }

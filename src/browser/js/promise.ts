@@ -121,7 +121,7 @@ export function rejectPromise(promise: JSObject, reason: JSValue): void {
 
 // ── Thenable resolution ─────────────────────────────────────────────────────
 
-function resolvePromise(promise: JSObject, x: JSValue, eventLoop: EventLoop): void {
+export function resolvePromise(promise: JSObject, x: JSValue, eventLoop: EventLoop): void {
   if (x === promise) {
     rejectPromise(promise, 'TypeError: Promise resolved with itself');
     return;
@@ -135,6 +135,8 @@ function resolvePromise(promise: JSObject, x: JSValue, eventLoop: EventLoop): vo
       const xState = getState(xObj);
       if (xState.state === 'pending') {
         // Chain: x is a pending promise — enqueue a microtask to check again
+        const sink = createPromiseObj(eventLoop);
+        promiseEventLoops.set(sink, eventLoop);
         const reaction: PromiseReaction = {
           onFulfilled: createNativeFunction('onFulfilled', (_this, args) => {
             resolvePromise(promise, args[0], eventLoop);
@@ -144,8 +146,13 @@ function resolvePromise(promise: JSObject, x: JSValue, eventLoop: EventLoop): vo
             rejectPromise(promise, args[0]);
             return undefined;
           }),
-          promise,
+          // A promise of its own for the reaction machinery to settle with the handlers' return
+          // value: using `promise` here settled it a second time, with undefined.
+          promise: sink,
         };
+        // Without its upstream the reaction was dropped when x settled, so a promise resolved
+        // with a pending promise (`.then(() => fetch(…))`, `.finally()`) stayed pending for ever.
+        reactionUpstreams.set(reaction, xObj);
         xState.reactions.push(reaction);
       } else if (xState.state === 'fulfilled') {
         resolvePromise(promise, xState.result, eventLoop);
@@ -348,13 +355,22 @@ function createPromiseProtoFinally(eventLoop: EventLoop): JSFunction {
     const onFinally = args[0];
     const thenFn = createPromiseProtoThen(eventLoop);
 
-    // Wrap onFinally to preserve value/re-throw
-    const wrapper = createNativeFunction('wrapper', (_th, _a) => {
+    // onFinally runs either way, then the original outcome goes on: the value, or the rejection.
+    // Both paths used to resolve with onFinally's result, so `fetch(u).finally(cleanup)` turned a
+    // failed request into a success and `await` never threw.
+    const after = (settle: () => JSValue) => createNativeFunction('finallyThen', () => {
       const result = callJSFunction(onFinally as JSFunction, undefined, []);
-      return promiseResolveValue(eventLoop, result);
+      return callJSFunction(thenFn, promiseResolveValue(eventLoop, result), [createNativeFunction('settle', settle)]);
     });
+    const onFulfilled = createNativeFunction('finallyValue', (_th, a) => callJSFunction(after(() => a[0]), undefined, []));
+    const onRejected = createNativeFunction('finallyReason', (_th, a) => callJSFunction(after(() => {
+      const rejected = createPromiseObj(eventLoop);
+      promiseEventLoops.set(rejected, eventLoop);
+      rejectPromise(rejected, a[0]);
+      return rejected;
+    }), undefined, []));
 
-    return callJSFunction(thenFn, _this, [wrapper, wrapper]);
+    return callJSFunction(thenFn, _this, [onFulfilled, onRejected]);
   });
 }
 
@@ -437,6 +453,10 @@ export function createPromiseConstructor(eventLoop: EventLoop): JSValue {
   });
   ctor.properties.set('allSettled', {
     value: createPromiseAllSettledFn(eventLoop),
+    writable: true, enumerable: false, configurable: true,
+  });
+  ctor.properties.set('any', {
+    value: createPromiseAnyFn(eventLoop),
     writable: true, enumerable: false, configurable: true,
   });
 
@@ -634,5 +654,44 @@ function createPromiseAllSettledFn(eventLoop: EventLoop): JSFunction {
     }
 
     return allPromise;
+  });
+}
+
+// ── Promise.any() ───────────────────────────────────────────────────────────
+// The first fulfilment wins; if every input rejects, it rejects with an AggregateError-like error
+// carrying `errors`. It was missing, so `Promise.any(...)` threw "not a function".
+function createPromiseAnyFn(eventLoop: EventLoop): JSFunction {
+  return createNativeFunction('any', (_this, args) => {
+    const arg = args[0];
+    const items = typeof arg === 'object' && arg !== null && (arg as JSObject).type === 'array'
+      ? Array.from({ length: Number((arg as JSObject).properties.get('length')?.value ?? 0) }, (_, i) => (arg as JSObject).properties.get(String(i))?.value)
+      : [];
+    const anyPromise = createPromiseObj(eventLoop);
+    promiseEventLoops.set(anyPromise, eventLoop);
+    const errors: JSValue[] = [];
+    let remaining = items.length;
+    let settled = false;
+    const rejectAll = () => {
+      const err = createObject(null);
+      err.properties.set('name', { value: 'AggregateError', writable: true, enumerable: false, configurable: true });
+      err.properties.set('message', { value: 'All promises were rejected', writable: true, enumerable: false, configurable: true });
+      err.properties.set('errors', { value: createArray(errors), writable: true, enumerable: false, configurable: true });
+      rejectPromise(anyPromise, err);
+    };
+    if (remaining === 0) { rejectAll(); return anyPromise; }
+    items.forEach((item, idx) => {
+      const resolved = isPromiseObject(item) ? item : promiseResolveValue(eventLoop, item);
+      const onFulfilled = createNativeFunction('onFulfilled', (_t, a) => {
+        if (!settled) { settled = true; fulfillPromise(anyPromise, a[0]); }
+        return undefined;
+      });
+      const onRejected = createNativeFunction('onRejected', (_t, a) => {
+        errors[idx] = a[0];
+        if (--remaining === 0 && !settled) { settled = true; rejectAll(); }
+        return undefined;
+      });
+      callJSFunction((resolved as JSObject).properties.get('then')?.value as JSFunction, resolved, [onFulfilled, onRejected]);
+    });
+    return anyPromise;
   });
 }

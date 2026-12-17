@@ -1,4 +1,4 @@
-import { canonicalUrl } from '../omnibox/omnibox';
+import { canonicalUrl, samePageKey } from '../omnibox/omnibox';
 import { parseQuery, scanTokens, tokenize } from './tokenizer';
 
 interface IndexableHeading {
@@ -218,6 +218,10 @@ class Bm25Index {
     add(body, WEIGHT.body);
 
     this.remove(doc.url);
+    // The same page under another query string (Bing's `?redig=<random>` per visit): the newer visit replaces it.
+    const page = samePageKey(doc.url, doc.title);
+    const title = doc.title.trim().toLowerCase();
+    if (page) for (const d of this.docs.filter((x) => x.live && x.title.trim().toLowerCase() === title && samePageKey(x.url, x.title) === page)) this.remove(d.url);
     if (tfs.size === 0) return false;
 
     const id = this.docs.length;

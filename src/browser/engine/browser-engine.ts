@@ -52,8 +52,13 @@ import type {
   NavigationCommittedEvent,
 } from '../navigation/navigation-controller';
 import type { IRouter, RouteResult } from '../navigation/router';
-import { isEngineRendered }           from '../navigation/router';
+import { isEngineRendered, RouteType } from '../navigation/router';
 import type { ILayoutEngine }         from '../rendering/layout-engine';
+import type { DomElement, DomDocument } from '../rendering/dom-tree';
+import { DevTools }                    from '../devtools';
+import { renderDevToolsPage }          from '../devtools/devtools-page';
+import type { DOMNodeLike }            from '../networking/devtools';
+import { setPageConsoleSink }          from '../js/index';
 import type { IPageLoader, PageLoadResult } from './engine-types';
 
 // Re-export shared types (also imported by networking to avoid circular dep).
@@ -129,6 +134,16 @@ interface IPageRenderer {
   render(result: PageLoadResult, signal: AbortSignal): Promise<void>;
   /** The layout engine backing the most recently rendered page (null before any page / for the null renderer). */
   getLayoutEngine(): ILayoutEngine | null;
+  /** The document of the most recently rendered page (null before any page / for the null renderer). */
+  getDocument?(): DomDocument | null;
+  /** Fires a UI event at a page element; false when a script cancelled it. */
+  dispatchPageEvent?(el: DomElement, type: string): boolean;
+  /** Redraw one element whose look changed outside layout (a form control's checked state). */
+  repaintElement?(el: DomElement): void;
+  /** The rendered document's <title> text (whitespace collapsed), or '' when it has none. */
+  getDocumentTitle?(): string;
+  /** Stops the shown page's scripts (timers, animation frames, queued callbacks): it is being left. */
+  stopPageScripts?(): void;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -199,6 +214,9 @@ interface IBrowserEngine extends ISharedService {
   setPageRenderer(renderer: IPageRenderer): void;
   /** The layout engine of the currently rendered page (null before any page renders). */
   getPageLayoutEngine(): ILayoutEngine | null;
+  /** Fires a UI event (a tap's click) at a page element; false when a page script cancelled it. */
+  dispatchPageEvent(el: DomElement, type: string): boolean;
+  repaintElement?(el: DomElement): void;
   /** Add a middleware that runs after routing, before fetching. */
   addMiddleware(mw: EngineMiddleware): void;
 
@@ -315,12 +333,25 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
   private loader:   IPageLoader   = new NullPageLoader();
   private renderer: IPageRenderer = new NullPageRenderer();
 
+  /** The engine's developer tools (Elements and Console are fed by this engine; the rest are not yet wired). */
+  readonly devtools: DevTools;
+
   private _session:         PageLoadSession | null = null;
   private sessionSeq        = 0;
+  /** Responses to form POSTs by history entry id (the last 5), so back/forward never resubmit. */
+  private readonly postResults = new Map<string, PageLoadResult>();
   private _initialized      = false;
 
   /** Bound reference kept so we can unsubscribe in shutdown(). */
   private readonly navCommittedHandler: (e: NavigationEvent) => void;
+
+  /**
+   * A stopped navigation ends its page load, whoever stopped it. The toolbar's Stop and compatibility mode stop the
+   * controller directly (only `stop()` here aborted the load), so the page went on loading, running its scripts and
+   * drawing: under Windows' compatibility view Nova's engine rendered all of YouTube, its script text on show.
+   * A new navigation stops the previous one before it commits, so this only ever ends the load being replaced.
+   */
+  private readonly navStoppedHandler = (): void => { this._session?.abortController.abort(); };
 
   constructor(
     navController: INavigationController,
@@ -331,6 +362,11 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     this._router       = router;
     this.config        = config;
     this.bus           = new EngineEventBus();
+
+    // DevTools: the Elements panel reads the current page's document; the Console panel gets
+    // every page console call. The renderer is plugged in later, so the root is looked up lazily.
+    this.devtools = new DevTools(() => (this.renderer.getDocument?.() ?? null) as unknown as DOMNodeLike | null);
+    setPageConsoleSink((level, args) => this.devtools.console[level](...args));
 
     // Defer navigation completion until the page pipeline finishes rendering,
     // so navigationCompleted reflects the real end of a load.
@@ -349,6 +385,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
   async initialize(): Promise<void> {
     if (this._initialized) return;
     this.navController.on('navigationCommitted', this.navCommittedHandler);
+    this.navController.on('navigationStopped', this.navStoppedHandler);
     this._initialized = true;
     this.log('Initialized');
   }
@@ -362,6 +399,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     }
 
     this.navController.off('navigationCommitted', this.navCommittedHandler);
+    this.navController.off('navigationStopped', this.navStoppedHandler);
     this._router.disconnectController(this.navController);
     this.bus.dispose();
     this._initialized = false;
@@ -421,6 +459,14 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     return this.renderer.getLayoutEngine();
   }
 
+  repaintElement(el: DomElement): void {
+    this.renderer.repaintElement?.(el);
+  }
+
+  dispatchPageEvent(el: DomElement, type: string): boolean {
+    return this.renderer.dispatchPageEvent?.(el, type) ?? true;
+  }
+
   addMiddleware(mw: EngineMiddleware): void {
     this.middlewares.push(mw);
   }
@@ -450,8 +496,11 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
   ): Promise<void> {
     const { entry } = event;
 
-    // Abort any previously running load.
+    // Abort any previously running load, and stop the page being left. Its timers kept running
+    // until the next page's scripts started: on the tablet, CNN's timers navigated GitHub and
+    // Netflix to CNN article paths and kept the engine busy, so later pages took over a minute.
     this._session?.abortController.abort();
+    this.renderer.stopPageScripts?.();
 
     const session: PageLoadSession = {
       id:              `pls-${(++this.sessionSeq).toString(36)}`,
@@ -469,7 +518,9 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
       await this.runPipeline(session);
       // The document finished loading — complete the committed navigation so
       // the controller's state machine matches the real page lifecycle.
-      this.navController.completeNavigation(session.entry.id);
+      // The real <title>: tabs, history and bookmarks used to show the host name ("httpbin.org")
+      // because nothing read it.
+      this.navController.completeNavigation(session.entry.id, this.renderer.getDocumentTitle?.() || undefined);
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       if (session.abortController.signal.aborted) {
@@ -511,9 +562,24 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
 
     // ── Step 3: Fetch (web content, local files, and network protocols only) ──
     let raw: PageLoadResult | null = null;
-    if (isEngineRendered(routeResult.type)) {
+    if (routeResult.type === RouteType.InternalPage && routeResult.pageId === 'devtools') {
+      // nova://devtools: a snapshot of the engine's DevTools (Elements and Console), rendered like a page.
+      raw = this.devtoolsPage(session.entry.url);
+    } else if (isEngineRendered(routeResult.type)) {
       this.throwIfAborted(signal, session);
-      raw = await this.loader.load(session.entry.url, signal, { bypassCache: session.entry.type === 'reload' });
+      const post = session.entry.postData;
+      if (post) {
+        // A form result: sent once. Back/forward to it reuse the response instead of resubmitting
+        // the form (which could repeat an order or a payment).
+        const kept = this.postResults.get(session.entry.id);
+        raw = kept ?? await this.loader.load(session.entry.url, signal, { postData: post });
+        if (!kept) {
+          this.postResults.set(session.entry.id, raw);
+          if (this.postResults.size > 5) this.postResults.delete(this.postResults.keys().next().value!);
+        }
+      } else {
+        raw = await this.loader.load(session.entry.url, signal, { bypassCache: session.entry.type === 'reload' });
+      }
       this.bus.emit({ kind: 'pageLoadFetched', session, raw });
 
       // A 3xx redirect changed the committed URL — surface the final URL so
@@ -538,6 +604,8 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     const elapsedMs     = session.completedAt - session.startedAt;
     this.bus.emit({ kind: 'pageLoadReady', session, elapsedMs });
     this.log(`Page ready: ${session.entry.url} (${elapsedMs}ms)`);
+    // Always on (not only in debug): one line per load, so device timing can be read from logcat.
+    console.info(`[nova-timing] ready ${session.entry.url} ${elapsedMs}ms`);
   }
 
   // ── Private: helpers ───────────────────────────────────────────────────────
@@ -546,6 +614,12 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     if (signal.aborted) {
       throw new PageLoadError(session.id, 'Load was aborted.');
     }
+  }
+
+  /** The nova://devtools document: the current Elements tree and Console log, as HTML. */
+  private devtoolsPage(url: string): PageLoadResult {
+    const body = renderDevToolsPage({ tree: this.devtools.inspector.getTree(), console: this.devtools.console.getEntries() });
+    return { url, statusCode: 200, contentType: 'text/html', body, headers: new Map(), loadedAt: Date.now() };
   }
 
   private assertInitialized(): void {

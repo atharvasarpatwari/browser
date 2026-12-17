@@ -125,25 +125,26 @@ describe('ResearchPage', () => {
     expect(links.length).toBeGreaterThan(0);
   });
 
-  it('escapes ordered-list items in the report (stored XSS)', () => {
+  it('escapes HTML in ordered-list report lines (stored XSS regression)', () => {
     service.state = {
       status: 'complete',
-      query: 'x',
+      query: 'test',
       progress: '',
       result: {
-        report: '1. <img src=x onerror=alert(1)>',
+        report: '1. <img src=x onerror="window.__xss=1">**bold**\n2. plain',
         citations: [],
         searchLog: [],
-        usage: { inputTokens: 0, outputTokens: 0, maxSearches: 0, searchesUsed: 0 },
+        usage: { inputTokens: 0, outputTokens: 0, maxSearches: 1, searchesUsed: 0 },
         timestamp: new Date(),
-        query: 'x',
+        query: 'test',
       },
       error: null,
     };
     service.emit('complete', service.state);
     const reportEl = container.querySelector('.research-report')!;
     expect(reportEl.querySelector('img')).toBeNull();
-    expect(reportEl.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(reportEl.textContent).toContain('<img src=x onerror="window.__xss=1">');
+    expect(reportEl.innerHTML).toContain('<strong>bold</strong>');
   });
 
   it('should show error message', () => {

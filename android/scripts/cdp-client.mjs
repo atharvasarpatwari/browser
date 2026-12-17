@@ -31,28 +31,30 @@ export function wsConnect(urlStr, timeoutMs = 5000) {
       timeout: timeoutMs,
     });
     req.on('timeout', () => { req.destroy(new Error('WebSocket handshake timed out')); });
-    req.on('upgrade', (res, socket) => {
+    req.on('upgrade', (res, socket, head) => {
       if (res.headers['sec-websocket-accept'] !== computeAcceptKey(key)) {
         socket.destroy();
         return reject(new Error('WebSocket handshake Sec-WebSocket-Accept mismatch'));
       }
-      resolve(makeWsClient(socket));
+      resolve(makeWsClient(socket, head)); // head: frames that came with the handshake
     });
     req.on('error', reject);
     req.end();
   });
 }
 
-function makeWsClient(socket) {
-  let buffer = Buffer.alloc(0);
+function makeWsClient(socket, head = Buffer.alloc(0)) {
+  let buffer = Buffer.from(head);
   const pending = [];
   let waiter = null;
+  let fragments = null;
 
   socket.on('data', (chunk) => {
     buffer = Buffer.concat([buffer, chunk]);
     drain();
   });
   socket.on('error', () => { /* surfaced to the caller via recv()'s timeout */ });
+  drain(); // frames that arrived with the handshake
 
   function drain() {
     for (;;) {
@@ -76,10 +78,16 @@ function makeWsClient(socket) {
         offset = 10;
       }
       if (buffer.length < offset + len) return; // wait for the rest to arrive
-      const payload = buffer.subarray(offset, offset + len);
+      const fin = (buffer[0] & 0x80) !== 0;
+      const payload = Buffer.from(buffer.subarray(offset, offset + len));
       buffer = buffer.subarray(offset + len);
-      if (opcode === 0x1) {
-        const text = payload.toString('utf8');
+      // A long message (a heap snapshot chunk) arrives as a text frame plus continuation frames (0x0); they
+      // were dropped, which cut the message and corrupted the snapshot.
+      if (opcode === 0x1 && !fin) { fragments = [payload]; continue; }
+      if (opcode === 0x0 && fragments) { fragments.push(payload); if (!fin) continue; }
+      if (opcode === 0x1 || (opcode === 0x0 && fragments)) {
+        const text = (opcode === 0x0 ? Buffer.concat(fragments) : payload).toString('utf8');
+        if (opcode === 0x0) fragments = null;
         if (waiter) { const w = waiter; waiter = null; w.resolve(text); }
         else pending.push(text);
       }
@@ -140,7 +148,10 @@ export async function cdpFetchTargets(port) {
  */
 export async function cdpEvaluate(port, expression, { awaitPromise = false, timeoutMs = 5000 } = {}) {
   const targets = await cdpFetchTargets(port);
-  const target = targets.find((t) => t.type === 'page') ?? targets[0];
+  // A compatibility-mode site (CompatSites.kt) opens a second WebView page that can be listed
+  // first; the engine page is the one served from the app's assets.
+  const pages = targets.filter((t) => t.type === 'page');
+  const target = pages.find((t) => t.url.startsWith('https://appassets.androidplatform.net/')) ?? pages[0] ?? targets[0];
   if (!target?.webSocketDebuggerUrl) throw new Error('No CDP page target on the forwarded port');
   const ws = await wsConnect(target.webSocketDebuggerUrl);
   try {

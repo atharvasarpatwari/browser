@@ -107,6 +107,12 @@ enum NavigationType {
  * A single immutable entry in the navigation history stack.
  * Scroll position is stored so it can be restored on back/forward.
  */
+/** One tab's back/forward stack (NavigationController.exportHistory / importHistory). */
+interface NavigationHistoryState {
+  readonly entries: readonly NavigationEntry[];
+  readonly cursor: number;
+}
+
 interface NavigationEntry {
   /** Opaque unique identifier. */
   readonly id: string;
@@ -129,6 +135,8 @@ interface NavigationEntry {
    * null when no state has been associated with this entry.
    */
   readonly state: unknown;
+  /** Present when this entry was loaded by a form POST. */
+  readonly postData?: PostData;
 }
 
 /**
@@ -149,6 +157,14 @@ interface NavigationRequest {
    * When provided, it is stored on the resulting NavigationEntry.
    */
   readonly state?: unknown;
+  /** A form POST: the request body and its content type. Absent for ordinary GET navigations. */
+  readonly postData?: PostData;
+}
+
+/** The body of a form POST navigation. */
+interface PostData {
+  readonly body: string;
+  readonly contentType: string;
 }
 
 /** The outcome of a navigation call. */
@@ -280,6 +296,8 @@ interface INavigationGuard {
   canNavigate(request: NavigationRequest): Promise<boolean>;
   /** Optional human-readable reason surfaced in the error and UI. */
   blockedReason?(request: NavigationRequest): string;
+  /** Optional: the URL to load instead (an http → https upgrade), or null to keep the request's. */
+  rewriteUrl?(request: NavigationRequest): string | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -320,7 +338,7 @@ interface INavigationController {
    * `Committed` until the document owner calls this after the page finishes
    * loading. No-op-safe when no navigation is pending.
    */
-  completeNavigation(entryId?: string): NavigationResult;
+  completeNavigation(entryId?: string, title?: string): NavigationResult;
   /**
    * Toggle deferred completion. When disabled (default), `navigateTo` marks
    * the navigation `Complete` immediately. When enabled, the engine calls
@@ -329,6 +347,13 @@ interface INavigationController {
   setDeferredCompletion(enabled: boolean): void;
 
   // ── History state ──────────────────────────────────────────────────────────
+  /**
+   * The back/forward stack, to save when its tab is switched away from. Optional so simple test
+   * doubles need not implement it.
+   */
+  exportHistory?(): NavigationHistoryState;
+  /** Loads a tab's saved stack (empty for a new tab). Emits nothing and loads no page. */
+  importHistory?(state: NavigationHistoryState): void;
   getCurrentEntry(): NavigationEntry | null;
   canGoBack(): boolean;
   canGoForward(): boolean;
@@ -477,6 +502,16 @@ class NavigationStack {
   snapshot(): readonly NavigationEntry[] {
     return Object.freeze([...this.entries]);
   }
+
+  /** Replaces the whole stack (a tab's saved back/forward history). */
+  load(entries: readonly NavigationEntry[], cursor: number): void {
+    this.entries.splice(0, this.entries.length, ...entries);
+    this.cursor = entries.length === 0 ? -1 : Math.max(0, Math.min(cursor, entries.length - 1));
+  }
+
+  get position(): number {
+    return this.cursor;
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -585,6 +620,13 @@ class NavigationController implements INavigationController {
 
   async navigateTo(request: NavigationRequest): Promise<NavigationResult> {
 
+    // ── Step 0: guard rewrites (HTTPS upgrade) ───────────────────────────────
+    // An upgrade used to be a block that nobody followed: every http:// URL did nothing.
+    for (const guard of this.guards) {
+      const to = guard.rewriteUrl?.(request);
+      if (to && to !== request.url) request = { ...request, url: to };
+    }
+
     // ── Step 1: URL parsing ──────────────────────────────────────────────────
     let parsedUrl: ParsedUrl;
     try {
@@ -644,6 +686,7 @@ class NavigationController implements INavigationController {
       scrollY:   0,
       parsedUrl,
       state:     request.state ?? null,
+      ...(request.postData ? { postData: request.postData } : {}),
     };
 
     if (request.type === NavigationType.Replace ||
@@ -808,8 +851,8 @@ class NavigationController implements INavigationController {
    * rendering. Returns `failure` when there is nothing to complete or the
    * supplied entry id does not match the current entry.
    */
-  completeNavigation(entryId?: string): NavigationResult {
-    const current = this.stack.current();
+  completeNavigation(entryId?: string, title?: string): NavigationResult {
+    let current = this.stack.current();
     if (current === null) {
       return this.fail(
         { url: '', type: NavigationType.Reload, userInitiated: false },
@@ -830,6 +873,11 @@ class NavigationController implements INavigationController {
     }
 
     this._pendingEntryId = null;
+    if (title && title !== current.title) {
+      // The document's real title, known once it has rendered.
+      current = { ...current, title };
+      this.stack.replace(current);
+    }
     this._state = NavigationState.Complete;
     const elapsedMs = this._navStartTime > 0 ? Date.now() - this._navStartTime : 0;
     this.bus.emit({ kind: 'navigationCompleted', entry: current, elapsedMs });
@@ -955,6 +1003,14 @@ class NavigationController implements INavigationController {
   }
 
   // ── History queries ────────────────────────────────────────────────────────
+
+  exportHistory(): NavigationHistoryState {
+    return { entries: this.stack.snapshot(), cursor: this.stack.position };
+  }
+
+  importHistory(state: NavigationHistoryState): void {
+    this.stack.load(state.entries, state.cursor);
+  }
 
   getCurrentEntry(): NavigationEntry | null {
     return this.stack.current();
@@ -1188,8 +1244,10 @@ export {
 };
 
 export type {
+  NavigationHistoryState,
   INavigationController,
   INavigationGuard,
+  PostData,
   NavigationEntry,
   NavigationRequest,
   NavigationResult,

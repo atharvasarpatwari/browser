@@ -124,7 +124,6 @@
   --sp-12:32px; --sp-14:40px; --sp-16:48px; --sp-20:64px;
 
   /* Sizing */
-  --h-titlebar: 38px;
   --h-tabbar:   38px;
   --h-navbar:   48px;
   --h-bookbar:  32px;
@@ -297,51 +296,7 @@ input    { font-family:inherit; }
    05. TITLE BAR & WINDOW CONTROLS
    ============================================================================ */
 
-.nova-titlebar {
-  height:var(--h-titlebar);
-  display:flex; align-items:center;
-  padding:0 var(--sp-4);
-  background:var(--ob-950);
-  border-bottom:1px solid var(--bd-subtle);
-  position:relative;
-  -webkit-app-region:drag; app-region:drag;
-}
-
-.nova-wc {
-  display:flex; align-items:center; gap:var(--sp-2); flex-shrink:0;
-  -webkit-app-region:no-drag; app-region:no-drag;
-}
-.nova-wc-btn {
-  width:12px; height:12px; border-radius:var(--r-full);
-  border:none; cursor:pointer; position:relative;
-  transition:filter var(--dur-fast);
-}
-.nova-wc-btn:hover { filter:brightness(1.25); }
-.nova-wc-close    { background:#ff5f57; }
-.nova-wc-minimize { background:#febc2e; }
-.nova-wc-maximize { background:#28c840; }
-.nova-wc-btn::before {
-  content:''; position:absolute; inset:0; border-radius:inherit;
-  opacity:0; background:rgba(0,0,0,.3); transition:opacity var(--dur-fast);
-}
-.nova-wc-btn:hover::before { opacity:1; }
-
-.nova-wc.win { gap:0; margin-left:auto; }
-.nova-wc-win-btn {
-  width:46px; height:var(--h-titlebar); border:none;
-  background:transparent; color:var(--tx-secondary); font-size:var(--sz-sm);
-  display:flex; align-items:center; justify-content:center;
-  transition:background var(--dur-fast), color var(--dur-fast);
-}
-.nova-wc-win-btn:hover { background:var(--bg-hover); color:var(--tx-primary); }
-.nova-wc-win-btn.close:hover { background:var(--red-500); color:white; }
-
-.nova-titlebar-label {
-  position:absolute; left:50%; transform:translateX(-50%);
-  font-size:var(--sz-sm); color:var(--tx-secondary);
-  font-weight:var(--w-medium); pointer-events:none;
-  max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-}
+/* No title bar of our own: the frame provides it; on Windows the system buttons sit over the tab row (titleBarOverlay). */
 
 .nova-brand {
   display:flex; align-items:center; gap:var(--sp-3); margin-right:var(--sp-6);
@@ -368,9 +323,13 @@ input    { font-family:inherit; }
 .nova-tabbar {
   height:var(--h-tabbar);
   display:flex; align-items:flex-end;
-  padding:0 var(--sp-4) 0 var(--sp-2);
+  /* The tab row is the window title bar: drag to move, double-click to maximize. On Windows the system
+     minimize / maximize / close cover its right end (window controls overlay), so it stops short of them. */
+  padding:0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + var(--sp-4)) 0 var(--sp-2);
   background:var(--bg-chrome); overflow:hidden;
+  -webkit-app-region:drag; app-region:drag;
 }
+.nova-tab, .nova-new-tab, .nova-tabbar button { -webkit-app-region:no-drag; app-region:no-drag; }
 
 .nova-tabs-list {
   display:flex; align-items:flex-end; flex:1; min-width:0;
@@ -556,7 +515,7 @@ input    { font-family:inherit; }
 
 .nova-addressbar-input {
   flex:1; background:transparent; border:none; outline:none;
-  color:var(--tx-primary); font-family:var(--font-mono);
+  color:var(--tx-primary); font-family:var(--font-ui); /* addresses in the interface font, as in other browsers (was monospace) */
   font-size:var(--sz-sm); caret-color:var(--accent); min-width:0;
 }
 .nova-addressbar-input::placeholder { color:var(--tx-tertiary); font-family:var(--font-ui); }
@@ -1727,13 +1686,11 @@ input    { font-family:inherit; }
    ============================================================================ */
 
 @media (max-width:640px) {
-  .nova-titlebar { height:32px; padding:0 var(--sp-2); }
   .nova-tabbar   { height:32px; }
   .nova-navbar   { height:44px; padding:0 var(--sp-3); }
   .nova-bookbar  { display:none; }
   .nova-statusbar{ display:none; }
   .nova-brand-name { display:none; }
-  .nova-wc { display:none; }
 
   .nova-settings { grid-template-columns:1fr; }
   .nova-settings-nav { display:none; }

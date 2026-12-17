@@ -43,11 +43,18 @@ import type {
 // PARSER
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Pseudo-elements CSS 2 wrote with one colon. */
+const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
+
 export class CssParser {
   private tokens: CssToken[];
+  private source = '';
   private pos: number;
   private sourceOrder: number;
   private sourceUrl: string | null;
+
+  /** Set when parseSelector met something it cannot read (the selector is then dropped). */
+  private invalidSelector = false;
 
   constructor() {
     this.tokens = [];
@@ -62,6 +69,7 @@ export class CssParser {
     this.sourceOrder = 0;
     const tokens = this.cleanTokens(css);
     this.tokens = tokens;
+    this.source = css;
     this.pos = 0;
 
     const rules = this.consumeRuleList();
@@ -82,8 +90,11 @@ export class CssParser {
 
     this.tokens = tokens;
     this.pos = 0;
+    this.invalidSelector = false;
 
-    return this.consumeSelector();
+    const selector = this.consumeSelector();
+    // A selector the parser cannot read invalidates its rule (CSS spec): dropped, never half-matched.
+    return this.invalidSelector ? null : selector;
   }
 
   /** Parse inline style attribute value into declarations. */
@@ -153,7 +164,7 @@ export class CssParser {
     this.sourceOrder = 0;
 
     // Strip comments first
-    const cleaned = stripComments(css);
+    const cleaned = hexEscapeDelimiters(stripComments(css));
 
     // Pre-process CSS nesting (flatten nested rules)
     const flattened = flattenCSSNesting(cleaned);
@@ -194,53 +205,55 @@ export class CssParser {
   // ───────────────────────────────────────────────────────────────────────────
 
   private consumeSelector(): CssSelector | null {
-    const left = this.consumeCompoundSelector();
+    let left: CssSelector | null = this.consumeCompoundSelector();
     if (!left) return null;
 
-    // Check for combinator BEFORE skipping whitespace
-    const tok = this.current();
-    if (!tok) return left;
+    // One combinator + compound per step, left-associative (`a b c` is ((a b) c)). This read a
+    // single step and stopped, so `.a .b .c` parsed as `.a .b` and matched far too much
+    // (Wikipedia's `.client-nojs .mw-footer .indicator {display:none}` hid the whole footer).
+    for (;;) {
+      const tok = this.current();
+      if (!tok) return left;
 
-    let combinator: CssCombinator | null = null;
-
-    if (tok.type === CssTokenType.Whitespace) {
-      // Skip whitespace, then check what follows
-      this.skipWs();
-      const next = this.current();
-      if (!next || next.type === CssTokenType.EOF || next.type === CssTokenType.Semicolon) {
-        // Trailing whitespace — no combinator
-      } else if (next.type === CssTokenType.GreaterThan) {
+      let combinator: CssCombinator | null = null;
+      if (tok.type === CssTokenType.Whitespace) {
+        // Skip whitespace, then check what follows
+        this.skipWs();
+        const next = this.current();
+        if (!next || next.type === CssTokenType.EOF || next.type === CssTokenType.Semicolon) {
+          // Trailing whitespace — no combinator
+        } else if (next.type === CssTokenType.GreaterThan) {
+          combinator = '>';
+          this.pos++;
+        } else if (next.type === CssTokenType.Plus) {
+          combinator = '+';
+          this.pos++;
+        } else if (next.type === CssTokenType.Tilde) {
+          combinator = '~';
+          this.pos++;
+        } else if (next.type === CssTokenType.Comma) {
+          // End of this selector in a list
+        } else {
+          // Another selector follows — descendant combinator
+          combinator = ' ';
+        }
+      } else if (tok.type === CssTokenType.GreaterThan) {
         combinator = '>';
         this.pos++;
-      } else if (next.type === CssTokenType.Plus) {
+      } else if (tok.type === CssTokenType.Plus) {
         combinator = '+';
         this.pos++;
-      } else if (next.type === CssTokenType.Tilde) {
+      } else if (tok.type === CssTokenType.Tilde) {
         combinator = '~';
         this.pos++;
-      } else {
-        // Another selector follows — descendant combinator
-        combinator = ' ';
       }
-    } else if (tok.type === CssTokenType.GreaterThan) {
-      combinator = '>';
-      this.pos++;
-    } else if (tok.type === CssTokenType.Plus) {
-      combinator = '+';
-      this.pos++;
-    } else if (tok.type === CssTokenType.Tilde) {
-      combinator = '~';
-      this.pos++;
-    }
 
-    if (combinator) {
+      if (!combinator) return left;
+      this.skipWs();
       const right = this.consumeCompoundSelector();
-      if (right) {
-        return { type: 'complex', left, combinator, right };
-      }
+      if (!right) return left;
+      left = { type: 'complex', left, combinator, right };
     }
-
-    return left;
   }
 
   /** Parse a comma-separated selector list. */
@@ -325,6 +338,10 @@ export class CssParser {
             pseudoElement = nameTok.value.toLowerCase();
             this.pos++;
           }
+        } else if (next?.type === CssTokenType.Ident && LEGACY_PSEUDO_ELEMENTS.has(next.value.toLowerCase())) {
+          // `:before` / `:after` (CSS 2 single colon) are pseudo-elements too
+          this.pos += 2;
+          pseudoElement = next.value.toLowerCase();
         } else if (next?.type === CssTokenType.Ident) {
           // Pseudo-class
           this.pos += 2;
@@ -334,6 +351,12 @@ export class CssParser {
           this.pos += 2;
           const pc = this.consumePseudoClassFunction(next.value.toLowerCase());
           if (pc) pseudoClasses.push(pc);
+        } else {
+          // A colon followed by anything else: nothing above advanced, so this looped forever on the same token
+          // (a selector in Yahoo's 573 KB stylesheet froze the whole browser). Invalid: stop here.
+          this.invalidSelector = true;
+          this.pos = this.tokens.length;
+          break;
         }
         continue;
       }
@@ -449,7 +472,7 @@ export class CssParser {
           if (name === 'not') return { type: 'negation', selectors };
           if (name === 'is' || name === 'any' || name === 'matches') return { type: 'is', selectors };
           if (name === 'where') return { type: 'where', selectors };
-          if (name === 'has') return { type: 'has', selectors };
+          if (name === 'has') return parseRelativeSelectorList(arg);
         }
         return { type: 'structural', name, value: arg };
       }
@@ -490,7 +513,7 @@ export class CssParser {
       if (name === 'not') return { type: 'negation', selectors };
       if (name === 'is' || name === 'any' || name === 'matches') return { type: 'is', selectors };
       if (name === 'where') return { type: 'where', selectors };
-      if (name === 'has') return { type: 'has', selectors };
+      if (name === 'has') return parseRelativeSelectorList(arg);
     }
 
     return { type: 'structural', name, value: arg };
@@ -503,7 +526,7 @@ export class CssParser {
     for (const part of parts) {
       const colon = part.indexOf(':');
       if (colon === -1) continue;
-      const prop = part.slice(0, colon).trim().toLowerCase();
+      const prop = cssPropName(part.slice(0, colon).trim());
       let value = part.slice(colon + 1).trim();
 
       if (!prop || !value) continue;
@@ -525,7 +548,16 @@ export class CssParser {
   // ───────────────────────────────────────────────────────────────────────────
 
   private consumeAtRule(keyword: string): CssRule | null {
-    const prelude = this.collectTokensUntil(CssTokenType.CurlyBracketOpen);
+    // CSS Syntax §5.4.2: an at-rule's prelude ends at '{' *or* ';'. Stopping only at '{' made a
+    // statement rule (@import/@charset/@namespace/@layer a, b;) swallow the following at-rules
+    // and the next style rule's selector: a sheet starting with @import lost its first rule.
+    const prelude: CssToken[] = [];
+    while (this.pos < this.tokens.length) {
+      const tok = this.current()!;
+      if (tok.type === CssTokenType.CurlyBracketOpen || tok.type === CssTokenType.Semicolon) break;
+      prelude.push(tok);
+      this.pos++;
+    }
 
     switch (keyword) {
       case 'media':
@@ -545,13 +577,14 @@ export class CssParser {
       case 'container':
         return this.consumeContainerRule(prelude);
       default:
-        this.skipAtRuleBody();
+        if (this.current()?.type === CssTokenType.Semicolon) this.pos++; // statement at-rule: no block
+        else this.skipAtRuleBody();
         return { type: 'unknown', atKeyword: keyword, prelude: tokensToText(prelude), body: '' };
     }
   }
 
   private consumeMediaRule(preludeTokens: CssToken[]): CssMediaRule {
-    const mediaQueries = parseMediaQueriesFromTokens(preludeTokens);
+    const mediaQueries = parseMediaQueries(this.sourceOf(preludeTokens));
 
     // Consume block
     if (this.current()?.type === CssTokenType.CurlyBracketOpen) {
@@ -564,27 +597,22 @@ export class CssParser {
   }
 
   private consumeImportRule(preludeTokens: CssToken[]): CssImportRule | null {
-    const preludeText = tokensToText(preludeTokens).trim();
-    // Extract URL
+    // Read the URL from the tokens themselves: url(...) and "..." arrive as Url/String tokens whose
+    // values have no wrapper or quotes, so the old regex over tokensToText() never matched and
+    // every @import was dropped. The media list is parsed from tokens, like @media's.
+    const [first, second] = preludeTokens;
     let url = '';
-    let afterUrl = preludeText;
-    const urlMatch = preludeText.match(/^url\((['"]?)(.+?)\1\)\s*(.*)/);
-    if (urlMatch) {
-      url = urlMatch[2]!;
-      afterUrl = urlMatch[3] ?? '';
-    } else {
-      const strMatch = preludeText.match(/^(['"])(.+?)\1\s*(.*)/);
-      if (strMatch) {
-        url = strMatch[2]!;
-        afterUrl = strMatch[3] ?? '';
-      }
+    let rest = preludeTokens.slice(1);
+    if (first && (first.type === CssTokenType.Url || first.type === CssTokenType.String)) {
+      url = first.value;
+    } else if (first?.type === CssTokenType.Function && first.value.replace(/\($/, '').toLowerCase() === 'url'
+      && second?.type === CssTokenType.String) {
+      url = second.value;
+      rest = preludeTokens.slice(2).filter((t, k) => !(k === 0 && t.type === CssTokenType.ParenthesisClose));
     }
     if (!url) return null;
 
-    // Parse media queries from remaining text
-    const mediaQueries = afterUrl.trim()
-      ? parseMediaQueries(afterUrl.trim())
-      : [];
+    const mediaQueries = rest.length > 0 ? parseMediaQueries(this.sourceOf(rest)) : [];
 
     // Consume ;
     if (this.current()?.type === CssTokenType.Semicolon) this.pos++;
@@ -745,7 +773,7 @@ export class CssParser {
       const colon = declText.indexOf(':');
       if (colon === -1) continue;
 
-      const prop = declText.slice(0, colon).trim().toLowerCase();
+      const prop = cssPropName(declText.slice(0, colon).trim());
       let value = declText.slice(colon + 1).trim();
 
       if (!prop || !value) continue;
@@ -909,11 +937,18 @@ export class CssParser {
     while (this.pos < this.tokens.length && depth > 0) {
       const tok = this.current()!;
       if (tok.type === CssTokenType.ParenthesisOpen) { depth++; parts.push('('); }
-      else if (tok.type === CssTokenType.ParenthesisClose) {
+      else if (tok.type === CssTokenType.Function) {
+        // `not(` opens a parenthesis too. Not counting it ended `:where(:not(.q))` at the inner
+        // ')', so the argument was `:not(.q` and the outer ')' leaked into the rest of the
+        // selector: Wikipedia's `a:where(:not([role='button'])):focus-visible` matched every
+        // role=button link, and drew a 2px blue focus ring around its icon buttons.
+        depth++;
+        parts.push(tokenSource(tok));
+      } else if (tok.type === CssTokenType.ParenthesisClose) {
         depth--;
         if (depth > 0) parts.push(')');
       } else {
-        parts.push(tokensToText([tok]));
+        parts.push(tokenSource(tok));
       }
       this.pos++;
     }
@@ -922,6 +957,13 @@ export class CssParser {
 
   private cleanTokens(css: string): CssToken[] {
     return tokenizeClean(css);
+  }
+
+  /** The original text a token run came from. Whitespace tokens are dropped, so joining token
+   * values turned "screen and (max-width: 600px)" into "screenand(max-width:600px)". */
+  private sourceOf(tokens: readonly CssToken[]): string {
+    if (tokens.length === 0) return '';
+    return this.source.slice(tokens[0]!.start, tokens[tokens.length - 1]!.end);
   }
 }
 
@@ -936,6 +978,31 @@ function stripComments(css: string): string {
   });
 }
 
+/**
+ * `\'`, `\"`, `\{`, `\}` and `\;` outside a string are escaped characters of a name (CSS Syntax §4.3.7), but
+ * the text scanners below took them for a string start or a block edge: Tailwind's
+ * `.bg-\[url\(\'https…\'\)\]` opened a "string" that swallowed the rest of Yahoo's 573 KB stylesheet (2,269
+ * of 4,745 rules, `md:hidden` among them). As hex escapes (`\27 `) they mean the same and scan safely.
+ */
+function hexEscapeDelimiters(css: string): string {
+  if (!/\\['"{};]/.test(css)) return css;
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i]!;
+    if (ch === '\\' && i + 1 < css.length) {
+      const next = css[i + 1]!;
+      out += !quote && `'"{};`.includes(next) ? `\\${next.charCodeAt(0).toString(16)} ` : ch + next;
+      i++;
+      continue;
+    }
+    if (quote) { if (ch === quote || ch === '\n') quote = ''; } // an unescaped newline ends a (bad) string
+    else if (ch === '"' || ch === "'") quote = ch;
+    out += ch;
+  }
+  return out;
+}
+
 function isWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
 }
@@ -946,10 +1013,11 @@ function isIdentChar(ch: string): boolean {
 }
 
 /** Split on semicolons while respecting string boundaries. */
-function splitOnSemicolon(raw: string): string[] {
+export function splitOnSemicolon(raw: string): string[] {
   const parts: string[] = [];
   let current = '';
   let inString: string | null = null;
+  let depth = 0;
   let i = 0;
 
   while (i < raw.length) {
@@ -980,7 +1048,11 @@ function splitOnSemicolon(raw: string): string[] {
       continue;
     }
 
-    if (ch === ';') {
+    // A ';' inside parentheses belongs to the value: `url(data:image/png;base64,…)` was cut at
+    // the ';', so every unquoted data: URL image was lost.
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ';' && depth === 0) {
       parts.push(current);
       current = '';
       i++;
@@ -1126,20 +1198,16 @@ function consumeStringLiteral(css: string, start: number): { value: string; end:
  * If no & is present, prepend the parent selector with a descendant combinator.
  */
 function resolveNestingSelector(nestedSelector: string, parentSelector: string): string {
-  if (nestedSelector.includes('&')) {
-    // Replace & with parent selector. Handle cases like:
-    //   & .foo → parent .foo
-    //   &.foo  → parent.foo
-    //   & > .foo → parent > .foo
-    return nestedSelector.replace(/&/g, parentSelector);
+  // Lists on either side multiply out: `.a, .b { .c, &:hover {} }` → `.a .c, .b .c, .a:hover, .b:hover`.
+  // Joined as text, `.a, .b { .c {} }` became `.a, .b .c` and styled every `.a` itself.
+  const parents = splitTopLevelCommas(parentSelector).map((p) => p.trim());
+  const out: string[] = [];
+  for (const part of splitTopLevelCommas(nestedSelector)) {
+    const nested = part.trim();
+    // `&.foo` → parent.foo, `& > .foo` → parent > .foo; without `&`, a descendant (or `> .foo` → parent > .foo).
+    for (const p of parents) out.push(nested.includes('&') ? nested.replace(/&/g, p) : `${p} ${nested}`);
   }
-  // Implicit nesting: prepend parent with descendant combinator
-  // Handle leading combinators like > .foo → parent > .foo
-  const trimmed = nestedSelector.trim();
-  if (/^[>+~]/.test(trimmed)) {
-    return `${parentSelector} ${trimmed}`;
-  }
-  return `${parentSelector} ${trimmed}`;
+  return out.join(', ');
 }
 
 /**
@@ -1397,6 +1465,13 @@ function flattenCSSNesting(css: string): string {
 
       // Output desugared nested rules (recursively flattened)
       for (const nr of nestedRules) {
+        if (nr.selector.startsWith('@')) {
+          // A nested at-rule wraps its parent (CSS Nesting §3.2): `.p { @media (q) { color: red } }` is
+          // `@media (q) { .p { color: red } }`; the at-rule's own parse flattens what is inside. Joined as
+          // a selector it read `.p @media (q)`, was dropped, and before that looped forever (Yahoo).
+          result.push(`${nr.selector} { ${selectorText.trim()} { ${nr.body} } }`);
+          continue;
+        }
         const resolvedSelector = resolveNestingSelector(nr.selector, selectorText.trim());
         const nestedCss = `${resolvedSelector} { ${nr.body} }`;
         const recursivelyFlattened = flattenCSSNesting(nestedCss);
@@ -1616,7 +1691,7 @@ function consumeDeclarationsFromText(raw: string): CssDeclaration[] {
   for (const part of parts) {
     const colon = part.indexOf(':');
     if (colon === -1) continue;
-    const prop = part.slice(0, colon).trim().toLowerCase();
+    const prop = cssPropName(part.slice(0, colon).trim());
     let value = part.slice(colon + 1).trim();
 
     if (!prop || !value) continue;
@@ -1691,6 +1766,66 @@ interface SelectorToken {
   value: string;
 }
 
+/**
+ * `:has()`'s argument: relative selectors, each led by an optional `>`, `+` or `~` (Selectors 4
+ * §4.5). The leading combinator was dropped, so `:has(+ p)` and `:has(~ .x)` looked for
+ * descendants instead of siblings.
+ */
+function parseRelativeSelectorList(arg: string): CssPseudoClassSelector {
+  const selectors: CssSelector[] = [];
+  const relative: CssCombinator[] = [];
+  for (const part of splitTopLevelCommas(arg)) {
+    let text = part.trim();
+    let combinator: CssCombinator = ' ';
+    if (/^[>+~]/.test(text)) { combinator = text[0] as CssCombinator; text = text.slice(1).trim(); }
+    const sel = new CssParser().parseSelector(text);
+    if (sel) { selectors.push(sel); relative.push(combinator); }
+  }
+  return { type: 'has', selectors, relative };
+}
+
+/** An identifier at `i` in selector text, with CSS escapes decoded (`md\:flex` → `md:flex`). */
+function readSelectorIdent(str: string, i: number): { name: string; end: number } {
+  let name = '';
+  while (i < str.length) {
+    const ch = str[i]!;
+    if (ch === '\\' && i + 1 < str.length && str[i + 1] !== '\n') {
+      const hex = /^[0-9a-fA-F]{1,6}/.exec(str.slice(i + 1))?.[0];
+      if (hex) {
+        const cp = parseInt(hex, 16);
+        name += cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? '\ufffd' : String.fromCodePoint(cp);
+        i += 1 + hex.length;
+        if (i < str.length && /[ \t\n]/.test(str[i]!)) i++; // one whitespace ends a hex escape
+      } else {
+        name += str[i + 1]!;
+        i += 2;
+      }
+    } else if (isIdentChar(ch)) {
+      name += ch;
+      i++;
+    } else {
+      break;
+    }
+  }
+  return { name, end: i };
+}
+
+/** Splits a selector-list argument at commas outside (), [] and strings. */
+function splitTopLevelCommas(str: string): string[] {
+  const parts: string[] = [];
+  let depth = 0, quote = '', start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i]!;
+    if (quote) { if (c === '\\') i++; else if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
+    else if (c === ',' && depth === 0) { parts.push(str.slice(start, i)); start = i + 1; }
+  }
+  parts.push(str.slice(start));
+  return parts.filter((x) => x.trim());
+}
+
 function tokenizeSelector(str: string): SelectorToken[] {
   const tokens: SelectorToken[] = [];
   let i = 0;
@@ -1701,8 +1836,11 @@ function tokenizeSelector(str: string): SelectorToken[] {
     if (isWhitespace(ch)) {
       // Collapse whitespace and treat as descendant combinator
       while (i < str.length && isWhitespace(str[i]!)) i++;
-      // Only add combinator if next token is not a combinator
-      if (i < str.length && str[i] !== '>' && str[i] !== '+' && str[i] !== '~') {
+      // Only add combinator if next token is not a combinator, nor the previous one: the space in
+      // `a + b` after the `+` became a descendant combinator that replaced it, so every `>`, `+`
+      // and `~` with spaces around it matched as a descendant (`ul > li` styled every nested li).
+      const prev = tokens[tokens.length - 1];
+      if (i < str.length && str[i] !== '>' && str[i] !== '+' && str[i] !== '~' && prev && prev.type !== 'combinator') {
         tokens.push({ type: 'combinator', value: ' ' });
       }
       continue;
@@ -1710,17 +1848,15 @@ function tokenizeSelector(str: string): SelectorToken[] {
 
     if (ch === '*') { tokens.push({ type: 'star', value: '*' }); i++; continue; }
     if (ch === '#') {
-      i++;
-      let name = '';
-      while (i < str.length && isIdentChar(str[i]!)) { name += str[i]!; i++; }
-      tokens.push({ type: 'hash', value: name });
+      const id = readSelectorIdent(str, i + 1);
+      tokens.push({ type: 'hash', value: id.name });
+      i = id.end;
       continue;
     }
     if (ch === '.') {
-      i++;
-      let name = '';
-      while (i < str.length && isIdentChar(str[i]!)) { name += str[i]!; i++; }
-      tokens.push({ type: 'class', value: name });
+      const cls = readSelectorIdent(str, i + 1);
+      tokens.push({ type: 'class', value: cls.name });
+      i = cls.end;
       continue;
     }
     if (ch === '[') {
@@ -1805,10 +1941,11 @@ function tokenizeSelector(str: string): SelectorToken[] {
     }
 
     // Ident (tag name)
-    if (isIdentChar(ch) || (ch === '-' && i + 1 < str.length && isIdentChar(str[i + 1]!))) {
-      let name = '';
-      while (i < str.length && isIdentChar(str[i]!)) { name += str[i]!; i++; }
-      tokens.push({ type: 'ident', value: name });
+    if (isIdentChar(ch) || ch === '\\' || (ch === '-' && i + 1 < str.length && isIdentChar(str[i + 1]!))) {
+      const ident = readSelectorIdent(str, i);
+      if (ident.end === i) { i++; continue; }
+      tokens.push({ type: 'ident', value: ident.name });
+      i = ident.end;
       continue;
     }
 
@@ -1894,6 +2031,9 @@ function buildCompoundFromTokens(tokens: SelectorToken[], start: number, end: nu
       if (i < end && tok.value === '::' && tokens[i]!.type === 'pseudo-name') {
         pseudoElement = tokens[i]!.value.toLowerCase();
         i++;
+      } else if (i < end && tokens[i]!.type === 'pseudo-name' && LEGACY_PSEUDO_ELEMENTS.has(tokens[i]!.value.toLowerCase())) {
+        pseudoElement = tokens[i]!.value.toLowerCase();
+        i++;
       } else if (i < end && tokens[i]!.type === 'pseudo-name') {
         const pseudoName = tokens[i]!.value.toLowerCase();
         i++;
@@ -1906,14 +2046,22 @@ function buildCompoundFromTokens(tokens: SelectorToken[], start: number, end: nu
           if (i < end && tokens[i]!.type === 'ident') { arg = tokens[i]!.value; i++; }
           if (i < end && tokens[i]!.type === 'paren-close') i++; // )
 
-          if (pseudoName === 'not' || pseudoName === 'is' || pseudoName === 'any' || pseudoName === 'where' || pseudoName === 'has') {
-            const innerTokens = tokenizeSelector(arg);
-            const innerSelector = buildSelectorFromTokens(innerTokens, 0, innerTokens.length);
-            if (innerSelector) {
-              if (pseudoName === 'not') pseudoClasses.push({ type: 'negation', selectors: [innerSelector] });
-              else if (pseudoName === 'has') pseudoClasses.push({ type: 'has', selectors: [innerSelector] });
-              else if (pseudoName === 'where') pseudoClasses.push({ type: 'where', selectors: [innerSelector] });
-              else pseudoClasses.push({ type: 'is', selectors: [innerSelector] });
+          if (pseudoName === 'not' || pseudoName === 'is' || pseudoName === 'any' || pseudoName === 'matches' || pseudoName === 'where' || pseudoName === 'has') {
+            // A selector list: `:is(.a, .b)` was read as one selector with the comma dropped,
+            // i.e. `.a .b` (a descendant selector), so it matched almost nothing.
+            const innerSelectors: CssSelector[] = [];
+            for (const part of splitTopLevelCommas(arg)) {
+              const innerTokens = tokenizeSelector(part.trim());
+              const innerSelector = buildSelectorFromTokens(innerTokens, 0, innerTokens.length);
+              if (innerSelector) innerSelectors.push(innerSelector);
+            }
+            if (pseudoName === 'has') {
+              const has = parseRelativeSelectorList(arg);
+              if (has.type === 'has' && has.selectors.length > 0) pseudoClasses.push(has);
+            } else if (innerSelectors.length > 0) {
+              if (pseudoName === 'not') pseudoClasses.push({ type: 'negation', selectors: innerSelectors });
+              else if (pseudoName === 'where') pseudoClasses.push({ type: 'where', selectors: innerSelectors });
+              else pseudoClasses.push({ type: 'is', selectors: innerSelectors });
             }
           } else {
             pseudoClasses.push({ type: 'structural', name: pseudoName, value: arg });
@@ -1928,7 +2076,9 @@ function buildCompoundFromTokens(tokens: SelectorToken[], start: number, end: nu
     }
   }
 
-  if (tagName === null && id === null && classes.length === 0 && attributes.length === 0 && pseudoClasses.length === 0) return null;
+  // A lone pseudo-element (`::after`, `.a :before`) is a compound too, with an implied `*`. It returned null, so
+  // `.inv ::after {content:…}` lost its right side and styled `.inv` itself, and a top-level `:before {…}` was dropped.
+  if (tagName === null && id === null && classes.length === 0 && attributes.length === 0 && pseudoClasses.length === 0 && pseudoElement === null) return null;
 
   return { type: 'compound', tagName, id, classes, attributes, pseudoClasses, pseudoElement };
 }
@@ -1947,11 +2097,6 @@ function parseMediaQueries(prelude: string): CssMediaQuery[] {
   }
 
   return queries.length > 0 ? queries : [{ modifier: null, mediaType: 'all', features: [], conjunction: null }];
-}
-
-function parseMediaQueriesFromTokens(tokens: CssToken[]): CssMediaQuery[] {
-  const text = tokensToText(tokens);
-  return parseMediaQueries(text);
 }
 
 function parseSingleMediaQuery(query: string): CssMediaQuery | null {
@@ -2137,11 +2282,34 @@ export function compareSpecificity(a: CssSpecificity, b: CssSpecificity): number
 // UTILITY
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * A token written back as CSS. Token values drop their punctuation (`not(` is "not", `#id` is
+ * "id", a string loses its quotes), so a pseudo-class argument rebuilt from raw values and parsed
+ * again lost its nested functions, ids and quoted values.
+ */
+function tokenSource(t: CssToken): string {
+  switch (t.type) {
+    case CssTokenType.Function: return t.value + '(';
+    case CssTokenType.Hash: return '#' + t.value;
+    case CssTokenType.AtKeyword: return '@' + t.value;
+    case CssTokenType.String: return JSON.stringify(t.value);
+    case CssTokenType.Url: return `url(${JSON.stringify(t.value)})`;
+    default: return t.value;
+  }
+}
+
 function tokensToText(tokens: CssToken[]): string {
   return tokens.map(t => t.value).join('');
 }
 
 import { tokenizeCss } from './tokenizer';
+
+/**
+ * A declaration's property name as the cascade keys it. Property names are ASCII
+ * case-insensitive, but custom properties (`--name`) are case-sensitive (CSS Variables §2):
+ * Google's `--bbQxAb` was stored as `--bbqxab`, so `var(--bbQxAb)` found nothing.
+ */
+export const cssPropName = (p: string): string => (p.startsWith('--') ? p : p.toLowerCase());
 
 function tokenizeClean(css: string): CssToken[] {
   return tokenizeCss(css).filter((t: CssToken) =>
@@ -2152,4 +2320,4 @@ function tokenizeClean(css: string): CssToken[] {
   );
 }
 
-export { stripComments };
+export { stripComments, parseMediaQueries };

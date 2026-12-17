@@ -105,6 +105,19 @@ describe('expandRect', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('IntersectionObserver', () => {
+  // NPR's photos: an <img> with no size until it loads is 0 px tall; it never counted as visible, so never loaded.
+  it('a zero-area target on screen intersects; one off screen or without a layout box does not', () => {
+    const seen = new Map<string, boolean>();
+    const obs = new IntersectionObserver((e) => { for (const x of e) seen.set(x.target.attributes.get('id')!, x.isIntersecting); }, { threshold: [0] });
+    obs.setViewport(800, 600);
+    const { tree } = buildDoc('<html><body><img id="on"><img id="off"><img id="none"></body></html>');
+    (tree.getElementById('on') as any).layoutBox = makeLayoutBox({ x: 10, y: 10, width: 30, height: 0 });
+    (tree.getElementById('off') as any).layoutBox = makeLayoutBox({ x: 10, y: 5000, width: 30, height: 0 });
+    for (const id of ['on', 'off', 'none']) obs.observe(tree.getElementById(id)!);
+    expect(Object.fromEntries(seen)).toEqual({ on: true, off: false, none: false });
+    obs.dispose();
+  });
+
   it('should fire callback for initially intersecting elements', () => {
     const entries: any[] = [];
     const obs = new IntersectionObserver(

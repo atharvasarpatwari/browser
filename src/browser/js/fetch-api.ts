@@ -2,10 +2,11 @@
 // FETCH API — Headers, Response, Request, AbortController, fetch()
 // ─────────────────────────────────────────────────────────────────────────────
 
-import type { JSValue, JSObject, JSFunction } from './values';
+import type { JSValue, JSObject, JSFunction, NativeFunction } from './values';
 import {
   createObject, createArray, createNativeFunction,
   toString, toNumber, callJSFunction,
+  sharedPrototype, iterateJS,
 } from './values';
 import type { EventLoop } from './event-loop';
 import { createWiredPromise, fulfillPromise, rejectPromise } from './promise';
@@ -90,6 +91,8 @@ interface RequestInternal {
 interface AbortSignalInternal {
   aborted: boolean;
   reason: JSValue;
+  /** Host callbacks run on abort (AbortSignal.any's combined signal follows its sources through these). */
+  followers?: Array<(reason: JSValue) => void>;
 }
 interface AbortControllerInternal {
   aborted: boolean;
@@ -100,13 +103,38 @@ interface AbortControllerInternal {
 const headersState = new WeakMap<JSObject, HeadersInternal>();
 const responseState = new WeakMap<JSObject, ResponseInternal>();
 const requestState = new WeakMap<JSObject, RequestInternal>();
+
+/**
+ * The classes' prototypes, so `Headers.prototype` exists and instances are `instanceof Headers`. They were missing,
+ * and core-js's fetch wrapper (`uncurryThis(Headers.prototype.has)`, `Request.prototype.constructor = …`) threw
+ * "Cannot read properties of undefined", which stopped Yahoo's and BBC's polyfill bundles part-way.
+ * Headers methods run on any Headers: they call that instance's own method.
+ */
+const HEADERS_PROTO = sharedPrototype(createObject(null));
+const RESPONSE_PROTO = sharedPrototype(createObject(null));
+const REQUEST_PROTO = sharedPrototype(createObject(null));
+for (const name of ['get', 'set', 'has', 'append', 'delete', 'forEach', 'entries', 'keys', 'values']) {
+  HEADERS_PROTO.properties.set(name, {
+    value: createNativeFunction(name, (t, a) => {
+      const own = typeof t === 'object' && t !== null && headersState.has(t as JSObject) ? (t as JSObject).properties.get(name)?.value as JSFunction | undefined : undefined;
+      if (!own?.nativeFn) throw new TypeError(`Headers.prototype.${name}: Illegal invocation`);
+      return own.nativeFn(t, a);
+    }),
+    writable: true, enumerable: true, configurable: true,
+  });
+}
+function linkPrototype(ctor: JSObject, proto: JSObject): JSObject {
+  ctor.properties.set('prototype', { value: proto, writable: false, enumerable: false, configurable: false });
+  proto.properties.set('constructor', { value: ctor, writable: true, enumerable: false, configurable: true });
+  return ctor;
+}
 const signalState = new WeakMap<JSObject, AbortSignalInternal>();
 const controllerState = new WeakMap<JSObject, AbortControllerInternal>();
 
 // ── Headers class ────────────────────────────────────────────────────────────
 
 function buildHeadersInstance(eventLoop: EventLoop, internal: HeadersInternal): JSObject {
-  const obj = createObject(null);
+  const obj = createObject(HEADERS_PROTO);
   headersState.set(obj, internal);
 
   obj.properties.set('get', {
@@ -235,13 +263,13 @@ export function createHeadersClass(_eventLoop: EventLoop): JSObject {
 
     return buildHeadersInstance(_eventLoop, internal);
   };
-  return ctor;
+  return linkPrototype(ctor, HEADERS_PROTO);
 }
 
 // ── Response class ───────────────────────────────────────────────────────────
 
 function buildResponseInstance(eventLoop: EventLoop, internal: ResponseInternal): JSObject {
-  const obj = createObject(null);
+  const obj = createObject(RESPONSE_PROTO);
   responseState.set(obj, internal);
 
   // Read-only getters — use PropertyDescriptor getter field so values are live
@@ -432,13 +460,13 @@ export function createResponseClass(eventLoop: EventLoop): JSObject {
     writable: true, enumerable: true, configurable: true,
   });
 
-  return ctor;
+  return linkPrototype(ctor, RESPONSE_PROTO);
 }
 
 // ── Request class ────────────────────────────────────────────────────────────
 
 function buildRequestInstance(eventLoop: EventLoop, internal: RequestInternal): JSObject {
-  const obj = createObject(null);
+  const obj = createObject(REQUEST_PROTO);
   requestState.set(obj, internal);
 
   obj.properties.set('url', {
@@ -551,7 +579,7 @@ export function createRequestClass(eventLoop: EventLoop): JSObject {
     };
     return buildRequestInstance(eventLoop, internal);
   };
-  return ctor;
+  return linkPrototype(ctor, REQUEST_PROTO);
 }
 
 // DOMException shim (simplified) — the runtime represents exceptions as strings
@@ -621,10 +649,10 @@ export function createAbortControllerClass(eventLoop: EventLoop): JSObject {
 
     // AbortController.abort()
     ctrlObj.properties.set('abort', {
-      value: createNativeFunction('abort', () => {
+      value: createNativeFunction('abort', (_t, abortArgs) => {
         if (sigInternal.aborted) return undefined;
         sigInternal.aborted = true;
-        sigInternal.reason = createDOMException('The operation was aborted.', 'AbortError');
+        sigInternal.reason = abortArgs[0] !== undefined ? abortArgs[0] : createDOMException('The operation was aborted.', 'AbortError');
         ctrlInternal.aborted = true;
         ctrlInternal.reason = sigInternal.reason;
 
@@ -653,6 +681,7 @@ export function createAbortControllerClass(eventLoop: EventLoop): JSObject {
           evtObj.properties.set('type', { value: 'abort', writable: false, enumerable: true, configurable: false });
           try { callJSFunction(onAbort as JSFunction, signalObj, [evtObj]); } catch { /* swallow */ }
         }
+        for (const follow of sigInternal.followers ?? []) follow(sigInternal.reason);
 
         return undefined;
       }),
@@ -665,6 +694,48 @@ export function createAbortControllerClass(eventLoop: EventLoop): JSObject {
 
     return ctrlObj;
   };
+  return ctor;
+}
+
+/**
+ * The AbortSignal global: `abort(reason)`, `timeout(ms)` and `any(signals)`, each a fresh controller's signal.
+ * It was missing, so Google's xjs failed on `AbortSignal.any` ("reading 'any'"). Constructing it throws, as in
+ * browsers. ponytail: signals are not linked to this prototype, so `instanceof AbortSignal` is false.
+ */
+export function createAbortSignalClass(eventLoop: EventLoop, controllerClass: JSObject): JSObject {
+  const fresh = (): { signal: JSObject; abort: (reason: JSValue) => void } => {
+    const ctrl = controllerClass.nativeFn!(undefined, []) as JSObject;
+    const abortFn = ctrl.properties.get('abort')!.value as JSObject;
+    return {
+      signal: ctrl.properties.get('signal')!.value as JSObject,
+      abort: (reason) => { abortFn.nativeFn!(ctrl, [reason]); },
+    };
+  };
+  const ctor = createObject(null);
+  ctor.callable = true;
+  ctor.nativeFn = () => { throw new TypeError('Illegal constructor'); };
+  const statics: Record<string, NativeFunction> = {
+    abort: (_t, a) => { const f = fresh(); f.abort(a[0] !== undefined ? a[0] : createDOMException('signal is aborted without reason', 'AbortError')); return f.signal; },
+    timeout: (_t, a) => {
+      const f = fresh();
+      eventLoop.schedule(() => f.abort(createDOMException('signal timed out', 'TimeoutError')), Math.max(0, toNumber(a[0])));
+      return f.signal;
+    },
+    any: (_t, a) => {
+      const f = fresh();
+      const sources = a[0] && typeof a[0] === 'object' ? [...iterateJS(a[0] as JSObject)] : [];
+      for (const src of sources) {
+        const st = signalState.get(src as JSObject);
+        if (!st) continue;
+        if (st.aborted) { f.abort(st.reason); break; }
+        (st.followers ??= []).push((reason) => f.abort(reason));
+      }
+      return f.signal;
+    },
+  };
+  for (const [name, fn] of Object.entries(statics)) {
+    ctor.properties.set(name, { value: createNativeFunction(name, fn), writable: true, enumerable: false, configurable: true });
+  }
   return ctor;
 }
 
