@@ -354,8 +354,9 @@ class AddressBarView implements IAddressBarView {
     this.inputElement.addEventListener('blur', () => {
       this.container?.classList.remove('focused');
       this.setQueryBadge(null); // Enter, Escape and choosing a row all end in a blur
-      // Delay to allow suggestion click to register.
-      setTimeout(() => this.hideSuggestions(), 150);
+      // Delay to allow suggestion click to register. Skip it if the input has focus again by then:
+      // typing straight after a blur (e.g. Enter, then click back in) would otherwise lose its new rows.
+      setTimeout(() => { if (document.activeElement !== this.inputElement) this.hideSuggestions(); }, 150);
     });
 
     this.inputElement.addEventListener('input', () => {

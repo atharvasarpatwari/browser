@@ -4,6 +4,7 @@
 
 | Date | File | Summary |
 |------|------|---------|
+| 2026-12-17 | [2026-12-17-omnibox-late-blur-hide.md](2026-12-17-omnibox-late-blur-hide.md) | Flaky e2e "dropdown rows…" on CI: blur scheduled a hide 150 ms later that also ran after the user refocused and typed, wiping fresh rows (fast runners only). Delayed hide now skips when the input is focused again. Found via CI render logging (42ms shown → 62ms hidden, focus still in input). +1 unit test (fails on revert); vitest 10259/10259; e2e 16/16 local. |
 | 2026-12-17 | [2026-12-17-e2e-dropdown-history-row-retry.md](2026-12-17-e2e-dropdown-history-row-retry.md) | PR #6 / main e2e flake: the history row was detached mid-hover when slow remote suggestions re-rendered the dropdown and never returned on CI. The hover is now inside the retry, which re-types. Local 3/3; the app-side cause is not confirmed. |
 | 2026-12-16 | [2026-12-16-pr13-merge-main-conflicts.md](2026-12-16-pr13-merge-main-conflicts.md) | PR #13 merged with main: doc-index conflicts unioned, duplicated ordered-list XSS test merged into one; survey of the other 5 conflicting PRs |
 | 2026-12-16 | [2026-12-16-ci-gate-typecheck-lint-fix.md](2026-12-16-ci-gate-typecheck-lint-fix.md) | CI typecheck+vitest red on main since 11-29: removed 4 unused src/browser/service-worker files (19 tsc errors, missing idb), fixed 6 lint errors (incl. BigInt precision bug in ipc.test round-trip), pruned 215 unused imports in tests/ (warnings 1030 → 815 < 1000). tsc 0, lint exit 0, vitest 10257/10257. |

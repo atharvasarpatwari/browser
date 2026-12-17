@@ -119,6 +119,25 @@ describe('AddressBarView — rich dropdown', () => {
     expect(nav).not.toHaveBeenCalled();
   });
 
+  it('a blur hides the dropdown shortly after, unless the input is focused again by then', () => {
+    type('git');
+    model.setResults([search, history]);
+    input.blur();
+    vi.advanceTimersByTime(200);
+    expect(dropdown.style.display).toBe('none');
+
+    // Leave and come straight back (Enter, then click in and type): the late hide must not wipe the new rows.
+    input.focus();
+    model.setResults([search, history]);
+    input.blur();
+    input.focus();
+    type('gith');
+    model.setResults([search, history]);
+    vi.advanceTimersByTime(200);
+    expect(dropdown.style.display).toBe('block');
+    expect(items()).toHaveLength(2);
+  });
+
   it('renders rows with icon, title, description and hint, in sections when there are several', () => {
     type('git');
     model.setResults([search, history, tab]);
