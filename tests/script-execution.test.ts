@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { DomTree } from '../src/browser/rendering/dom-tree';
 import type { IDomTree, DomDocument, DomElement } from '../src/browser/rendering/dom-tree';
 import { HtmlParser } from '../src/browser/rendering/html-parser';

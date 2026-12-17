@@ -8,11 +8,10 @@ import { Parser } from '../src/browser/js/parser';
 import { BytecodeCompiler } from '../src/browser/js/bytecode-compiler';
 import { BytecodeVM } from '../src/browser/js/vm';
 import { Interpreter } from '../src/browser/js/interpreter';
-import { Environment, createObject, createNativeFunction, createArray } from '../src/browser/js/values';
-import type { JSValue, JSFunction } from '../src/browser/js/values';
+import { Environment, createObject, createNativeFunction } from '../src/browser/js/values';
+import type { JSValue } from '../src/browser/js/values';
 import { WasmCompiler, TAG_NULL, TAG_UNDEFINED, TAG_FALSE, TAG_TRUE, TAG_OBJECT, TAG_STRING } from '../src/browser/js/wasm-codegen';
 import { JITManager, TieredExecutor } from '../src/browser/js/jit';
-import type { BytecodeFunction } from '../src/browser/js/bytecode';
 
 // ── Test helpers ─────────────────────────────────────────────────────────────
 

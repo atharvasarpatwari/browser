@@ -1,12 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  DEFAULT_PROCESS_MODEL,
-  PER_TAB_PROCESS_MODEL,
-  PER_DOMAIN_PROCESS_MODEL,
-  validateProcessModelConfig,
-  getProcessModelFromEnvironment,
-} from '@/app/config/process-model';
-import type { ProcessModelConfig } from '@/app/config/process-model';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { DEFAULT_PROCESS_MODEL, PER_TAB_PROCESS_MODEL, PER_DOMAIN_PROCESS_MODEL, validateProcessModelConfig, getProcessModelFromEnvironment } from '@/app/config/process-model';
 
 describe('ProcessModelConfig', () => {
   describe('DEFAULT_PROCESS_MODEL', () => {

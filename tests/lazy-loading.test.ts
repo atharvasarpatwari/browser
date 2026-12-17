@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DomTree } from '../src/browser/rendering/dom-tree';
-import type { DomElement, DomDocument } from '../src/browser/rendering/dom-tree';
+import type { DomDocument } from '../src/browser/rendering/dom-tree';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { IntersectionObserver, parseMargin, expandRect, intersectRects, rectArea } from '../src/browser/rendering/intersection-observer';
 import type { ViewportRect } from '../src/browser/rendering/intersection-observer';

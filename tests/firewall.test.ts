@@ -9,7 +9,7 @@ import {
   filterRecordsByFirewall,
 } from '../src/browser/networking/firewall';
 import type { ConnectionTarget, ParsedIP, DNSRecord, SocketConnection } from '../src/browser/networking/ip-protocol';
-import { parseIPv4, parseIPv6, classifyIP } from '../src/browser/networking/ip-protocol';
+import { parseIPv4, parseIPv6 } from '../src/browser/networking/ip-protocol';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers

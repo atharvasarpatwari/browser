@@ -9,14 +9,7 @@ import type { TabContextBusEvent } from '../src/browser/engine/tab-context';
 import {
   TabProcessManager,
 } from '../src/browser/engine/tab-process-adapter';
-import {
-  LifecycleManager,
-  LifecycleState,
-  LifecycleStateError,
-  CrashError,
-  DuplicatePhaseError,
-  DEFAULT_RECOVERY_CONFIG,
-} from '../src/browser/engine/lifecycle-manager';
+import { LifecycleManager, LifecycleState, LifecycleStateError, DuplicatePhaseError, DEFAULT_RECOVERY_CONFIG } from '../src/browser/engine/lifecycle-manager';
 import type { LifecycleEvent } from '../src/browser/engine/lifecycle-manager';
 import {
   ErrorBoundary,

@@ -11,18 +11,9 @@ import {
   querySelectorAll,
 } from '../src/browser/rendering/css5/selector';
 import type { SelectableElement } from '../src/browser/rendering/css5/selector';
-import {
-  computeComputedStyles,
-  expandShorthands,
-  getUserAgentDefaults,
-  applyInheritance,
-} from '../src/browser/rendering/css5/cascade';
+import { computeComputedStyles, expandShorthands, getUserAgentDefaults } from '../src/browser/rendering/css5/cascade';
 import type { StyleableElement } from '../src/browser/rendering/css5/cascade';
-import type {
-  CssDeclaration,
-  CssSelector,
-  CssStylesheet,
-} from '../src/browser/rendering/css5/types';
+import type { CssDeclaration, CssSelector } from '../src/browser/rendering/css5/types';
 import { CssParser as LegacyCssParser, specificityWeight } from '../src/browser/rendering/css-parser';
 
 // ─────────────────────────────────────────────────────────────────────────────
