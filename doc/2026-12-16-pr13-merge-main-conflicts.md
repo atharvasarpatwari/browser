@@ -86,7 +86,7 @@ PR #17 merged into main as 37c7c32. Its macOS job never ran: GitHub had no runne
 
 
 ## All PRs merged into main (2026-12-17)
-Order and merge commits: #14 (no hash recorded), #10 b799ecb, #5 e39dc9a, #6 ab63f82, #13 d1c0f2a, #15 f8830ce, #18 a598fa9. Before each merge, if the PR conflicted with the new main, main was merged into it first; that took only the doc indexes for #10, #5, #6, #15 and #18.
+Order and merge commits: #14 906a63f, #10 b799ecb, #5 e39dc9a, #6 ab63f82, #13 d1c0f2a, #15 f8830ce, #18 a598fa9. Before each merge, if the PR conflicted with the new main, main was merged into it first; that took only the doc indexes for #10, #5, #6, #15 and #18.
 
 **#13 against main with #5 and #6 in it** (a16fc4f):
 - `src/ui/pages/search-page.ts`: #13 redesigned the page (tabs, paging, `ns-` classes); #6 added a crawled-results section in the old style. Kept #13's page and ported the section onto it: `webIndexSection(webIndex, now)` renders crawled hits through `result()`, which gained a `label` ('Visited' / 'Crawled'). The section shows on the All tab before "Search elsewhere". Dropped main's old `hit()`, which used the `STYLE` table #13 removed.
