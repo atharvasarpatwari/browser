@@ -965,7 +965,7 @@ describe('BrowserWindowPage — search wiring', () => {
     await settle();
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await settle();
-    expect(area().querySelector('.settings-page')).not.toBeNull();
+    expect(area().querySelector('.nova-settings')).not.toBeNull();
   });
 
   it('draws built-in pages for navigations that do not go through navigate() (tabs, back/forward, reload)', async () => {
@@ -975,15 +975,15 @@ describe('BrowserWindowPage — search wiring', () => {
     expect(searchBox()!.value).toBe('alpha');
 
     await controller.navigate('nova://settings');
-    expect(area().querySelector('.settings-page')).not.toBeNull();
+    expect(area().querySelector('.nova-settings')).not.toBeNull();
     expect(heading()).not.toBe('Nova Search');
 
     page.goBack();
     expect(searchBox()!.value).toBe('alpha');
-    expect(area().querySelector('.settings-page')).toBeNull();
+    expect(area().querySelector('.nova-settings')).toBeNull();
 
     page.goForward();
-    expect(area().querySelector('.settings-page')).not.toBeNull();
+    expect(area().querySelector('.nova-settings')).not.toBeNull();
 
     page.goBack();
     page.reload();
@@ -1041,7 +1041,7 @@ describe('BrowserWindowPage — search wiring', () => {
 
       await page.navigate('nova://settings');
       ready(RouteType.InternalPage, 'nova://settings');
-      expect(area().querySelector('.settings-page')).not.toBeNull();
+      expect(area().querySelector('.nova-settings')).not.toBeNull();
     });
 
     it('a web page replaces the built-in page when the engine has rendered it', async () => {
@@ -1443,7 +1443,7 @@ describe('BrowserWindowPage — search wiring', () => {
       on.dispatchEvent(event);
       return event;
     };
-    const rows = () => [...document.body.querySelectorAll<HTMLElement>('.nova-context-menu > div')];
+    const rows = () => [...document.body.querySelectorAll<HTMLElement>('.nova-context-menu > .nova-context-menu-item')];
     const labelOf = (row: HTMLElement) => row.lastElementChild?.textContent;
     const menuLabels = () => rows().filter((r) => r.lastElementChild).map(labelOf);
     const choose = (label: string) => rows().find((r) => labelOf(r) === label)!.click();
@@ -1517,7 +1517,7 @@ describe('BrowserWindowPage — search wiring', () => {
 
     it('does not take over right-clicks on built-in pages (real DOM, no page bitmap)', async () => {
       await page.navigate('nova://settings');
-      const target = area().querySelector('.settings-page') ?? area();
+      const target = area().querySelector('.nova-settings') ?? area();
       expect(rightClick(target).defaultPrevented).toBe(false);
       expect(rows()).toHaveLength(0);
     });

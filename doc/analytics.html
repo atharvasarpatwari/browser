@@ -624,9 +624,9 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
   </div>
   <h1 class="masthead-title">Nova Browser — Documentation Analytics</h1>
   <p class="stat-line">
-    <span><span class="num" id="statDocs">492</span> Documents</span>
+    <span><span class="num" id="statDocs">495</span> Documents</span>
     <span><span class="num" id="statDays">106</span> Days</span>
-    <span><span class="num" id="statTests">80,210</span> Total Suite Tests</span>
+    <span><span class="num" id="statTests">90,477</span> Total Suite Tests</span>
     <span>Generated <span class="num" id="statGenerated">2026-10-11 09:15:00</span></span>
   </p>
 </header>
@@ -662,10 +662,10 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
 </div>
 
 <div class="kpi-row" id="kpis">
-  <div class="kpi cyan glass"><span class="icon">📄</span><div class="value" id="kpiDocs">492</div><div class="label">Total Documents <span class="info" title="Count of all documentation entries in the dataset, including planning docs.">i</span></div></div>
-  <div class="kpi purple glass"><span class="icon">🧪</span><div class="value" id="kpiTests">80,210</div><div class="label">Tests Added <span class="info" title="Sum of automated test cases added across all completed sessions.">i</span></div></div>
-  <div class="kpi red glass"><span class="icon">🐞</span><div class="value" id="kpiRootCauses">1,241</div><div class="label">Root Causes Fixed <span class="info" title="Count of distinct root-cause bugs diagnosed and resolved.">i</span></div></div>
-  <div class="kpi green glass"><span class="icon">📁</span><div class="value" id="kpiFiles">3,230</div><div class="label">Files Touched <span class="info" title="Total files modified plus files newly created across all sessions.">i</span></div></div>
+  <div class="kpi cyan glass"><span class="icon">📄</span><div class="value" id="kpiDocs">495</div><div class="label">Total Documents <span class="info" title="Count of all documentation entries in the dataset, including planning docs.">i</span></div></div>
+  <div class="kpi purple glass"><span class="icon">🧪</span><div class="value" id="kpiTests">90,477</div><div class="label">Tests Added <span class="info" title="Sum of automated test cases added across all completed sessions.">i</span></div></div>
+  <div class="kpi red glass"><span class="icon">🐞</span><div class="value" id="kpiRootCauses">1,247</div><div class="label">Root Causes Fixed <span class="info" title="Count of distinct root-cause bugs diagnosed and resolved.">i</span></div></div>
+  <div class="kpi green glass"><span class="icon">📁</span><div class="value" id="kpiFiles">3,240</div><div class="label">Files Touched <span class="info" title="Total files modified plus files newly created across all sessions.">i</span></div></div>
   <div class="kpi amber glass"><span class="icon">📐</span><div class="value" id="kpiCompliance">~78%</div><div class="label">Avg Spec Compliance <span class="info" title="Average compliance score across HTML5, CSS5, JS engine and DOM/Nav subsystems.">i</span></div></div>
 </div>
 
@@ -1177,6 +1177,7 @@ const DOCS = [
 {file:"2026-12-06-nova-windows-smoke-test.md",date:"2026-12-06",title:"Windows App Smoke Test: E2E 20 of 21, Packaged App Healthy; Downloads Broken Since the 11-29 Merge",category:"Windows",tests:21,status:"Completed",rootCauses:1,filesModified:0,filesCreated:1},
 {file:"2026-12-06-nova-offline-site-fixes-google-cnn-microsoft.md",date:"2026-12-06",title:"Offline Site Sweep: Google, CNN, Microsoft Script Errors Fixed (Destructuring Assignment, CSS, element.attributes, Stale querySelector, …); BBC Needs Proxy",category:"JavaScript",tests:10,status:"Completed",rootCauses:8,filesModified:8,filesCreated:2},
 {file:"2026-12-05-nova-todo-sweep-crlf-statics-tla.md",date:"2026-12-05",title:"To-Do Sweep: CRLF Tag Parsing, Inherited Class Statics (MDN Lit), Module Top-Level Await; Bing Not Reproducible",category:"JavaScript",tests:6,status:"Completed",rootCauses:3,filesModified:9,filesCreated:2},
+{file:"2026-12-01-tsc-service-worker-idb-dead-code.md",date:"2026-12-01",title:"Remove Dead src/browser/service-worker/ (Phantom idb Dependency) — 19 tsc Errors Fixed",category:"Architecture",tests:10256,status:"Completed",rootCauses:1,filesModified:2,filesCreated:1},
 {file:"2026-12-01-nova-android-r8-release-smoke-test.md",date:"2026-12-01",title:"R8 Release APK Signed and Smoke-Tested (Emulator)",category:"Android",tests:10,status:"Completed",rootCauses:0,filesModified:0,filesCreated:1},
 {file:"2026-12-01-nova-bigint-and-dialog-element.md",date:"2026-12-01",title:"BigInt, HTMLDialogElement and AbortSignal",category:"JavaScript",tests:11543,status:"Completed",rootCauses:6,filesModified:7,filesCreated:2},
 {file:"2026-12-01-nova-emulator-site-check-modules-xhr.md",date:"2026-12-01",title:"Site Check After ES Modules / XHR / DOM API Fixes (Emulator; Pad Pending)",category:"Android",tests:0,status:"In Progress",rootCauses:0,filesModified:0,filesCreated:1},
@@ -1460,10 +1461,11 @@ const DOCS = [
 {file:"2026-09-10-browser-interface-design-mockup.md",date:"2026-09-10",title:"Browser Interface Design Mockup (Claude Design Canvas)",category:"UI",tests:0,status:"Completed",rootCauses:0,filesModified:0,filesCreated:1},
 {file:"2026-09-12-hn-rendering-pipeline-fixes.md",date:"2026-09-12",title:"HN Rendering Pipeline — 11 Root-Cause Fixes (Tree-Builder, Layout, Tokenizer)",category:"Rendering",tests:3,status:"Completed",rootCauses:11,filesModified:18,filesCreated:0},
 {file:"2026-09-12-nova-interface-mockup-implementation.md",date:"2026-09-12",title:"Nova Interface Mockup Implementation (.nova-* UI Reconciliation)",category:"UI",tests:0,status:"Completed",rootCauses:3,filesModified:7,filesCreated:0},
+{file:"2026-09-12-context-menu-settings-page-nova-integration.md",date:"2026-09-12",title:"Context Menu & Settings Page — Nova-* CSS Integration",category:"UI",tests:0,status:"Completed",rootCauses:0,filesModified:3,filesCreated:0},
 {file:"2026-09-12-analytics-dashboard-update.md",date:"2026-09-12",title:"Analytics Dashboard Refresh — Latest Docs Resync (through 2026-09-12)",category:"Architecture",tests:0,status:"Completed",rootCauses:0,filesModified:1,filesCreated:1},
 {file:"2026-09-13-security-enforcement-wiring.md",date:"2026-09-13",title:"Security Runtime Enforcement Wiring (CSP / CORS / Secure Context)",category:"Security",tests:22,status:"Completed",rootCauses:4,filesModified:5,filesCreated:2},
-{file:"2026-09-14-webrtc-phase2-dtls-sctp-plan.md",date:"2026-09-14",title:"WebRTC Phase 2 — Real DTLS 1.2 + SCTP + DCEP (Browser Interop) Plan",category:"Plan",tests:0,status:"Planned",rootCauses:0,filesModified:0,filesCreated:0},
 {file:"2026-09-23-quic-stream-frame-exceeded-macos-udp-datagram-limit.md",date:"2026-09-23",title:"QUIC Stream Writes Sent as One Giant UDP Datagram — Failed Outright on macOS",category:"IPC/Networking",tests:0,status:"Completed",rootCauses:1,filesModified:1,filesCreated:1},
+{file:"2026-09-14-webrtc-phase2-dtls-sctp-plan.md",date:"2026-09-14",title:"WebRTC Phase 2 — Real DTLS 1.2 + SCTP + DCEP (Browser Interop) Plan",category:"Plan",tests:0,status:"Planned",rootCauses:0,filesModified:0,filesCreated:0},
 {file:"2026-09-28-new-tab-keyboard-shortcut.md",date:"2026-09-28",title:"New Tab Keyboard Shortcut (Ctrl+T / Cmd+T)",category:"UI",tests:2,status:"Completed",rootCauses:0,filesModified:1,filesCreated:1},
 {file:"2026-10-02-find-engine-tracker-stripping-opensearch-bangs.md",date:"2026-10-02",title:"Find-in-Page Engine, Tracker Stripping, OpenSearch Discovery and Bangs",category:"Architecture",tests:149,status:"Completed",rootCauses:1,filesModified:3,filesCreated:13},
 {file:"2026-10-02-highest-search-engine-implementation-plan.md",date:"2026-10-02",title:"Flagship Search Engine Subsystem — Implementation Plan",category:"Plan",tests:0,status:"Planned",rootCauses:0,filesModified:0,filesCreated:0},
@@ -1650,6 +1652,7 @@ const DOCS = [
 {file:"2026-11-22-nova-android-iterator-closing-map-iterables.md",date:"2026-11-22",title:"Nova Android: Iterators Closed When Consumers Stop; new Map(iterable); Array.from Maps As It Goes",category:"Android",tests:3,status:"Completed",rootCauses:2,filesModified:2,filesCreated:2},
 {file:"2026-11-22-nova-search-quality-weak-matches-duplicates-correction.md",date:"2026-11-22",title:"Nova Search: Weak Matches Dropped, Duplicates Once, Showing Results For (Pad)",category:"Android",tests:6,status:"Completed",rootCauses:3,filesModified:2,filesCreated:2},
 {file:"2026-11-29-analytics-fallback-stats-sync.md",date:"2026-11-29",title:"Analytics Dashboard: Static Fallback Stats Synced to DOCS",category:"Architecture",tests:0,status:"Completed",rootCauses:0,filesModified:2,filesCreated:1}
+{file:"2026-10-13-native-http-client-gaps-closed.md",date:"2026-10-13",title:"Native HTTP Client Gaps Closed (Redirects, Chunked Encoding, Connection Reuse)",category:"IPC/Networking",tests:11,status:"Completed",rootCauses:5,filesModified:4,filesCreated:0},
 
 {file:"2026-10-11-web-crawler-phase1-foundation.md",date:"2026-10-11",title:"Web Crawler Phase 1 — Storage, Robots.txt, Fetch Pipeline",category:"IPC/Networking",tests:33,status:"Completed",rootCauses:2,filesModified:1,filesCreated:8},
 {file:"2026-10-11-web-crawler-phases-2-to-5.md",date:"2026-10-11",title:"Web Crawler Phases 2-5 — Scheduler, Electron Wiring, Settings UI, nova://search",category:"IPC/Networking",tests:25,status:"Completed",rootCauses:3,filesModified:14,filesCreated:10}
@@ -1657,8 +1660,8 @@ const DOCS = [
 
 /* Last-updated stamp: when the DOCS dataset is refreshed, bump these so the header
    stat-line and footer always show exactly when this dashboard version was generated. */
-const GEN_DATE='2026-12-13';
-const GEN_TIME='07:49:07';
+const GEN_DATE='2026-12-16';
+const GEN_TIME='12:00:00';
 
 const CAT_COLORS={CSS:'#60a5fa',HTML5:'#f472b6',JavaScript:'#fbbf24',Layout:'#34d399',Rendering:'#a855f7',Security:'#f87171','IPC/Networking':'#00f0ff',UI:'#f472b6',Architecture:'#94a3b8',Plan:'#fbbf24'};
 const CAT_CLASS={CSS:'cat-css',HTML5:'cat-html5',JavaScript:'cat-javascript',Layout:'cat-layout',Rendering:'cat-rendering',Security:'cat-security','IPC/Networking':'cat-ipc',UI:'cat-ui',Architecture:'cat-architecture',Plan:'cat-plan'};
