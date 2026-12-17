@@ -1,7 +1,7 @@
 ﻿import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { isShorthandProperty, getLonghands, getInitialValue, isInheritedProperty } from '../src/browser/rendering/css5/property-definitions';
 import { expandShorthands, collectKeyframes, computeComputedStyles, type StyleableElement } from '../src/browser/rendering/css5/cascade';
-import { type CssStylesheet, type CssRule, type CssSelector, type CssSpecificity } from '../src/browser/rendering/css5/types';
+import { type CssStylesheet, type CssRule, type CssSelector } from '../src/browser/rendering/css5/types';
 import { AnimationTimeline, Animation, KeyframeEffect, createAnimation } from '../src/browser/rendering/compositing/animation-engine';
 import { ReflowRepaintController } from '../src/browser/rendering/reflow-repaint-controller';
 

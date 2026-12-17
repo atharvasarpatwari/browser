@@ -1,15 +1,5 @@
 ﻿import { describe, it, expect, beforeEach } from 'vitest';
-import {
-  IDBFactory,
-  IDBDatabase,
-  IDBObjectStore,
-  IDBTransaction,
-  IDBKeyRange,
-  IDBRequest,
-  IDBCursor,
-  InMemoryIndexedDBBackend,
-  type IDBTransactionMode,
-} from '../src/browser/storage/indexed-db';
+import { IDBFactory, IDBDatabase, IDBKeyRange, IDBRequest, IDBCursor, InMemoryIndexedDBBackend } from '../src/browser/storage/indexed-db';
 
 describe('IndexedDB', () => {
   let backend: InMemoryIndexedDBBackend;

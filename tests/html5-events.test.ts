@@ -1,23 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createMutableElement, createMutableTextNode, createMutableDocument, appendChild } from '../src/browser/rendering/html5/dom';
-import {
-  Event,
-  MouseEvent,
-  KeyboardEvent,
-  FocusEvent,
-  InputEvent,
-  CustomEvent,
-  CAPTURING_PHASE,
-  AT_TARGET,
-  BUBBLING_PHASE,
-  addEventListener,
-  removeEventListener,
-  dispatchEvent,
-  setOnHandler,
-  getOnHandler,
-  getEventListeners,
-  type EventListener,
-} from '../src/browser/rendering/html5/events';
+import { Event, MouseEvent, KeyboardEvent, FocusEvent, InputEvent, CustomEvent, CAPTURING_PHASE, AT_TARGET, BUBBLING_PHASE, addEventListener, removeEventListener, dispatchEvent, setOnHandler, getOnHandler, getEventListeners } from '../src/browser/rendering/html5/events';
 import { attachShadow } from '../src/browser/rendering/html5/shadow';
 
 // ─────────────────────────────────────────────────────────────────────────────

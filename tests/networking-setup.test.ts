@@ -1,15 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-  createFirewallGuardedNetworking,
-  type FirewallGuardedNetworking,
-  type NetworkingSetupOptions,
-} from '../src/browser/networking/networking-setup';
-import {
-  Firewall,
-  applyBaselineRules,
-  FirewallBlockedError,
-} from '../src/browser/networking/firewall';
-import type { ParsedIP, SocketConnection, ConnectionTarget } from '../src/browser/networking/ip-protocol';
+import { createFirewallGuardedNetworking, type FirewallGuardedNetworking } from '../src/browser/networking/networking-setup';
+import { Firewall, FirewallBlockedError } from '../src/browser/networking/firewall';
+import type { ParsedIP, SocketConnection } from '../src/browser/networking/ip-protocol';
 
 describe('networking-setup', () => {
   describe('createFirewallGuardedNetworking', () => {

@@ -13,7 +13,6 @@ import {
   isKnownDirective,
 } from '../src/browser/security/csp-parser';
 
-import type { CspSourceExpression } from '../src/browser/security/csp-parser';
 
 describe('CspParser', () => {
   describe('parseSourceExpression', () => {
@@ -1551,7 +1550,7 @@ describe('CspScriptEnforcer', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { CspSandboxEnforcer } from '../src/browser/security/csp-sandbox-enforcer';
-import { FULLY_SANDBOXED, UNSANDBOXED } from '../src/browser/security/csp-sandbox-enforcer';
+import { FULLY_SANDBOXED } from '../src/browser/security/csp-sandbox-enforcer';
 
 describe('CspSandboxEnforcer', () => {
   let store: CspPolicyStore;

@@ -5,8 +5,7 @@
  * Tests ECMAScript built-ins, Web APIs, and Nova-specific API conformance.
  */
 
-import { describe, it, expect } from 'vitest';
-import { describeWPT, assertWPT, assertThrows, assertRejects } from './wpt-adapter';
+import { describeWPT, assertWPT } from './wpt-adapter';
 
 describeWPT('ECMAScript — Object', () => {
   assertWPT('Object.keys returns own enumerable keys', () => {

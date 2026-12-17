@@ -1,9 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-  CookieJar,
-  SameSitePolicy,
-  CookieOverflowError,
-} from '../src/browser/networking/cookie-jar';
+import { CookieJar, SameSitePolicy } from '../src/browser/networking/cookie-jar';
 
 describe('CookieJar', () => {
   let jar: CookieJar;

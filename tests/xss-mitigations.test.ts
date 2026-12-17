@@ -15,7 +15,7 @@ import { Interpreter } from '../src/browser/js/interpreter';
 import { EventLoop } from '../src/browser/js/event-loop';
 import { createFetchFn, createHeadersClass } from '../src/browser/js/fetch-api';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
-import { createObject, createNativeFunction, Environment } from '../src/browser/js/values';
+import { Environment } from '../src/browser/js/values';
 
 // â”€â”€â”€ HTML Sanitizer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 

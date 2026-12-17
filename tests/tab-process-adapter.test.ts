@@ -1,12 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-  TabProcessManager,
-  TabProcessEventBus,
-  DEFAULT_ADAPTER_CONFIG,
-} from '../src/browser/engine/tab-process-adapter';
-import type { ITabContextManager, TabContext } from '../src/browser/engine/tab-context';
+import { TabProcessManager, TabProcessEventBus, DEFAULT_ADAPTER_CONFIG } from '../src/browser/engine/tab-process-adapter';
 import { TabContextManager, TabContextState } from '../src/browser/engine/tab-context';
-import type { IProcessManager, ProcessBusEvent } from '../src/common/ipc/process-manager';
+import type { IProcessManager } from '../src/common/ipc/process-manager';
 import { ProcessState, ProcessEventBus } from '../src/common/ipc/process-manager';
 
 // ─────────────────────────────────────────────────────────────────────────────

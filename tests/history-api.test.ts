@@ -1,15 +1,12 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { NavigationController, NavigationState } from '../src/browser/navigation/navigation-controller';
+import { NavigationController } from '../src/browser/navigation/navigation-controller';
 import { UrlParser } from '../src/browser/navigation/url-parser';
 import { Lexer } from '../src/browser/js/lexer';
 import { Parser } from '../src/browser/js/parser';
 import { Interpreter } from '../src/browser/js/interpreter';
-import { createGlobalEnv, runJS } from '../src/browser/js/index';
-import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from '../src/browser/js/history-bindings';
-import { createObject, createNativeFunction, type JSValue, type JSObject, Environment } from '../src/browser/js/values';
+import { createGlobalEnv } from '../src/browser/js/index';
+import { type JSValue, type JSObject, Environment } from '../src/browser/js/values';
 import { EventLoop } from '../src/browser/js/event-loop';
-import { HtmlParser } from '../src/browser/rendering/html-parser';
-import { DomTree } from '../src/browser/rendering/dom-tree';
 
 function makeMinimalDoc() {
   return {
@@ -120,7 +117,7 @@ describe('History API bindings', () => {
     await controller.navigate('https://example.com/s1', undefined, { step: 1 });
     await controller.navigate('https://example.com/s2', undefined, { step: 2 });
 
-    let popState: unknown = undefined;
+    const popState: unknown = undefined;
     const doc = makeMinimalDoc();
     const domTree = makeMinimalDomTree(doc);
     const eventLoop = new EventLoop();

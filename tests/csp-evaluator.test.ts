@@ -15,10 +15,7 @@ import {
   matchHash,
   DIRECTIVE_TO_RESOURCE,
 } from '../src/browser/security/csp-evaluator';
-import type {
-  CspEvaluationResult,
-  CspEvalContext,
-} from '../src/browser/security/csp-evaluator';
+import type { CspEvalContext } from '../src/browser/security/csp-evaluator';
 import type { CspSourceExpression } from '../src/browser/security/csp-parser';
 import { parseCspHeader } from '../src/browser/security/csp-parser';
 
