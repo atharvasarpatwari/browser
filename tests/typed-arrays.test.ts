@@ -2,7 +2,6 @@
 import { Lexer } from '../src/browser/js/lexer';
 import { Parser } from '../src/browser/js/parser';
 import { Interpreter } from '../src/browser/js/interpreter';
-import { createObject, createArray, createNativeFunction, Environment } from '../src/browser/js/values';
 import type { JSValue, JSObject } from '../src/browser/js/values';
 import { createGlobalEnv } from '../src/browser/js/index';
 import { EventLoop } from '../src/browser/js/event-loop';

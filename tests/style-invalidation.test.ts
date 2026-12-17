@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { DomTree } from '../src/browser/rendering/dom-tree';
-import type { DomDocument, DomElement, UsedStyle } from '../src/browser/rendering/dom-tree';
+import type { DomDocument, UsedStyle } from '../src/browser/rendering/dom-tree';
 import { ReflowRepaintController } from '../src/browser/rendering/reflow-repaint-controller';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import type { IPaintEngine } from '../src/browser/rendering/paint-engine';

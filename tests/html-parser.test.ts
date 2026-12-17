@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { HtmlParser, NodeType, getElementsByTagName, decodeHtmlEntities, type HtmlElement, type HtmlNode } from '../src/browser/rendering/html-parser';
+import { HtmlParser, NodeType, getElementsByTagName, decodeHtmlEntities, type HtmlElement } from '../src/browser/rendering/html-parser';
 
 describe('HtmlParser', () => {
   const parser = new HtmlParser();

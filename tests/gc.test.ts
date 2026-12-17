@@ -4,10 +4,10 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { GarbageCollector, FinalizationRegistry } from '../src/browser/js/gc';
-import { Heap, getHeap, setHeap } from '../src/browser/js/heap';
+import { Heap } from '../src/browser/js/heap';
 import { RootScanner, WeakRefStore } from '../src/browser/js/roots';
-import { Environment, createObject, createArray, createFunction, createNativeFunction } from '../src/browser/js/values';
-import type { JSValue, JSObject, JSFunction } from '../src/browser/js/values';
+import { Environment, createObject, createArray, createNativeFunction } from '../src/browser/js/values';
+import type { JSValue, JSObject } from '../src/browser/js/values';
 import { Interpreter } from '../src/browser/js/interpreter';
 import { Lexer } from '../src/browser/js/lexer';
 import { Parser } from '../src/browser/js/parser';

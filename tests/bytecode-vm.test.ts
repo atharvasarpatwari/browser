@@ -1,9 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { Lexer } from '../src/browser/js/lexer';
 import { Parser } from '../src/browser/js/parser';
 import { Interpreter } from '../src/browser/js/interpreter';
-import { Environment, createObject, createNativeFunction, createArray, type JSValue, type JSObject, type JSFunction, callJSFunction, setGlobalCaller } from '../src/browser/js/values';
-import { EventLoop, bindTimers } from '../src/browser/js/event-loop';
+import { Environment, createObject, createNativeFunction, createArray, type JSValue, type JSObject, setGlobalCaller } from '../src/browser/js/values';
 import { BytecodeCompiler } from '../src/browser/js/bytecode-compiler';
 import { BytecodeVM } from '../src/browser/js/vm';
 

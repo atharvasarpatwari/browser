@@ -9,38 +9,9 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-import {
-  parseIPv4,
-  parseIPv6,
-  parseIP,
-  serializeIP,
-  parseCIDR,
-  isInCIDR,
-  classifyIP,
-  isPrivateOrLocal,
-  enforcePrivateNetworkAccess,
-  orderForHappyEyeballs,
-  establishConnection,
-  CachingDNSResolver,
-  LiteralAwareResolver,
-  ResilientDNSResolver,
-  ConnectionPool,
-  ipEquals,
-  type DNSRecord,
-  type SecurityContext,
-  type ConnectionTarget,
-  type SocketConnection,
-  type DNSResolverBackend,
-  type ParsedIPv4,
-  type ParsedIPv6,
-} from '../src/browser/networking/ip-protocol';
+import { parseIPv4, parseIPv6, parseIP, serializeIP, parseCIDR, isInCIDR, classifyIP, isPrivateOrLocal, enforcePrivateNetworkAccess, orderForHappyEyeballs, establishConnection, CachingDNSResolver, LiteralAwareResolver, ResilientDNSResolver, ConnectionPool, type DNSRecord, type SecurityContext, type ConnectionTarget, type SocketConnection, type DNSResolverBackend } from '../src/browser/networking/ip-protocol';
 
-import {
-  Firewall,
-  matchesHostnamePattern,
-  applyBaselineRules,
-  type FirewallRule,
-} from '../src/browser/networking/firewall';
+import { Firewall, matchesHostnamePattern } from '../src/browser/networking/firewall';
 
 import {
   DnsResolver,

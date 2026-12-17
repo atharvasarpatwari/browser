@@ -1,28 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import {
-  createMutableDocument,
-  createMutableElement,
-  createMutableTextNode,
-  createMutableComment,
-  appendChild,
-  insertBefore,
-  removeChild,
-  replaceChild,
-  elementSetAttribute,
-  elementRemoveAttribute,
-  setTextContent,
-  cloneNode,
-  NodeType,
-  type HtmlNode,
-} from '../src/browser/rendering/html5/dom';
-import {
-  MutationObserver,
-  deliverRecordsSync,
-  clearAllRegistrations,
-  getRegistrationCount,
-  type MutationRecord,
-  type MutationObserverInit,
-} from '../src/browser/rendering/html5/mutation-observer';
+import { createMutableDocument, createMutableElement, createMutableTextNode, appendChild, insertBefore, removeChild, replaceChild, elementSetAttribute, elementRemoveAttribute, setTextContent, NodeType } from '../src/browser/rendering/html5/dom';
+import { MutationObserver, deliverRecordsSync, clearAllRegistrations, getRegistrationCount, type MutationRecord } from '../src/browser/rendering/html5/mutation-observer';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SETUP / TEARDOWN

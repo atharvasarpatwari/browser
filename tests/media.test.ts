@@ -3,8 +3,8 @@
 import { AudioElement } from '../src/browser/media/audio';
 import { VideoElement, KNOWN_QUALITIES } from '../src/browser/media/video';
 import { MediaSource, SourceBufferImpl } from '../src/browser/media/media-source';
-import { MediaKeys, MediaKeySessionImpl, MediaKeySystemAccessImpl, requestMediaKeySystemAccess, isKeySystemSupported } from '../src/browser/media/eme';
-import { AudioContextImpl, AudioParam, AudioBufferImpl, OscillatorNode, GainNode, AnalyserNode } from '../src/browser/media/webaudio';
+import { MediaKeys, requestMediaKeySystemAccess, isKeySystemSupported } from '../src/browser/media/eme';
+import { AudioContextImpl, AudioParam, AudioBufferImpl, OscillatorNode, GainNode } from '../src/browser/media/webaudio';
 import { VideoDecoderImpl, AudioDecoderImpl, VideoEncoderImpl, AudioEncoderImpl, isCodecSupported } from '../src/browser/media/webcodecs';
 
 /* ============================================================

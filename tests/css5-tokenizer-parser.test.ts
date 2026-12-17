@@ -10,11 +10,10 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { CssTokenizer, tokenizeCss, tokenizeCssClean } from '../src/browser/rendering/css5/tokenizer';
+import { tokenizeCss, tokenizeCssClean } from '../src/browser/rendering/css5/tokenizer';
 import { CssTokenType } from '../src/browser/rendering/css5/types';
 import type { CssPseudoClassSelector } from '../src/browser/rendering/css5/types';
 import { CssParser } from '../src/browser/rendering/css5/parser';
-import type { CssSelector, CssCompoundSelector } from '../src/browser/rendering/css5/types';
 import { matchesSelector } from '../src/browser/rendering/css5/selector';
 import type { SelectableElement } from '../src/browser/rendering/css5/selector';
 

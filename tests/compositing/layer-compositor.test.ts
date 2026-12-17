@@ -2,7 +2,6 @@
 import { LayerCompositor } from '@/browser/rendering/compositing/layer-compositor';
 import { LayerTree } from '@/browser/rendering/compositing/layer-tree';
 import { LayerPromoter } from '@/browser/rendering/compositing/layer-promoter';
-import { CompositingLayer } from '@/browser/rendering/compositing/compositing-layer';
 import type { StackingContext } from '@/browser/rendering/formatting/stacking';
 import type { DomElement } from '@/browser/rendering/dom-tree';
 

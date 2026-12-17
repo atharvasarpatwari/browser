@@ -1,11 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  KeyframeEffect,
-  Animation,
-  AnimationTimeline,
-  createAnimation,
-} from '../src/browser/rendering/compositing/animation-engine';
-import { parseTransform, lerpMatrices, lerpColor, lerpNumber } from '../src/browser/rendering/transform-parser';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { KeyframeEffect, Animation, AnimationTimeline } from '../src/browser/rendering/compositing/animation-engine';
+import { lerpColor } from '../src/browser/rendering/transform-parser';
 import { CssTransitionEngine } from '../src/browser/rendering/css-transitions';
 import type { IDomTree, DomElement, DomDocument } from '../src/browser/rendering/dom-tree';
 import { evaluatePrefersReducedMotion } from '../src/browser/rendering/css5/cascade';
