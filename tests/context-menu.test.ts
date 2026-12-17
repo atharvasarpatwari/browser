@@ -6,7 +6,7 @@ describe('ContextMenu', () => {
   let menu: ContextMenu;
   let target: HTMLElement;
 
-  const rows = () => [...document.querySelectorAll<HTMLElement>('.nova-context-menu > div')];
+  const rows = () => [...document.querySelectorAll<HTMLElement>('.nova-context-menu > *')];
   const labels = () => rows().map((r) => r.textContent);
   const visible = () => document.querySelector('.nova-context-menu') !== null;
   const tick = () => vi.advanceTimersByTime(0);
@@ -33,7 +33,7 @@ describe('ContextMenu', () => {
   it('shows its rows, and choosing one runs it and closes the menu', () => {
     const one = vi.fn();
     menu.show(10, 10, items(one));
-    expect(labels()).toEqual(['One', '', 'Two']); // the middle div is the separator
+    expect(labels()).toEqual(['One', '', 'Two']); // the middle row is the separator
     expect(menu.isVisible).toBe(true);
     rows()[0]!.click();
     expect(one).toHaveBeenCalledTimes(1);
@@ -44,7 +44,10 @@ describe('ContextMenu', () => {
   it('does not run, or react to, a disabled item', () => {
     const action = vi.fn();
     menu.show(10, 10, [{ label: 'Off', disabled: true, action }]);
-    expect(rows()[0]!.style.pointerEvents).toBe('none');
+    const row = rows()[0] as HTMLButtonElement;
+    expect(row.disabled).toBe(true);
+    row.click();
+    expect(action).not.toHaveBeenCalled();
   });
 
   it('closes on a click or right-click outside, but not on one inside', () => {

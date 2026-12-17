@@ -81,6 +81,8 @@ PR #17 merged into main as 37c7c32. Its macOS job never ran: GitHub had no runne
 `history-api`, `ipc`, `ipc-advanced` tests: kept the branches' versions (main's side only pruned imports and reworded comments).
 **Lint:** two errors in branch-only code that CI lint would fail on. `interpreter.ts` aliases `this` inside a generator (a generator can't be an arrow function), so it gets an eslint-disable with the reason. `lexer.ts` had a comment between case labels; it now carries the "falls through" marker.
 
+**#15 e2e (downloads).** `a download link saves the file in the Downloads folder…` failed on #15 only, before and after today's merges, and reproduced locally: `report.bin` was drawn as a text page. #15 is stacked on #13's branch but was cut before #13's Windows-download fix, where `PageLoader` hands an attachment response to Chromium's downloader via `nativeDownloads().start()`. #15 still had the older `handedOffRecently()` path. Fix: merged #13's branch into #15 (2cc1187); only the doc indexes conflicted.
+
 
 
 ## Files Modified
@@ -118,6 +120,8 @@ PR #6 merge:   node --check electron/*.cjs ok; tsc 0 errors outside service-work
 PR #13 re-merge: npx vitest run -> 382 files, 11614/11614 passed; tsc 0 errors;
                eslint src/ tests/ --max-warnings 1000 -> exit 0
 PR #15 re-merge: npx vitest run -> 383 files, 11617/11617 passed; tsc 0; lint exit 0
+PR #15 + #13:  playwright electron e2e 21/21 (was 1 failed: downloads); vitest 385 files
+               11638/11638; tsc 0; lint exit 0
 ```
 
 ## Verification
