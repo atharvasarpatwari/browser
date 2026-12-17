@@ -968,7 +968,7 @@ describe('BrowserWindowPage — search wiring', () => {
     await settle();
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await settle();
-    expect(area().querySelector('.settings-page')).not.toBeNull();
+    expect(area().querySelector('.nova-settings')).not.toBeNull();
   });
 
   it('draws built-in pages for navigations that do not go through navigate() (tabs, back/forward, reload)', async () => {
@@ -978,15 +978,15 @@ describe('BrowserWindowPage — search wiring', () => {
     expect(searchBox()!.value).toBe('alpha');
 
     await controller.navigate('nova://settings');
-    expect(area().querySelector('.settings-page')).not.toBeNull();
+    expect(area().querySelector('.nova-settings')).not.toBeNull();
     expect(heading()).not.toBe('Nova Search');
 
     page.goBack();
     expect(searchBox()!.value).toBe('alpha');
-    expect(area().querySelector('.settings-page')).toBeNull();
+    expect(area().querySelector('.nova-settings')).toBeNull();
 
     page.goForward();
-    expect(area().querySelector('.settings-page')).not.toBeNull();
+    expect(area().querySelector('.nova-settings')).not.toBeNull();
 
     page.goBack();
     page.reload();
@@ -1012,13 +1012,13 @@ describe('BrowserWindowPage — search wiring', () => {
   });
 
   describe('☰ menu (Android parity)', () => {
-    const items = () => [...document.querySelectorAll('.nova-context-menu > div')].map((d) => d.textContent?.trim()).filter(Boolean);
+    const items = () => [...document.querySelectorAll('.nova-context-menu > *')].map((d) => d.textContent?.trim()).filter(Boolean);
     const openMenu = () => container.querySelector<HTMLButtonElement>('.nova-menu-btn')!.click();
 
     it('opens the main menu; page items only on a web page', async () => {
       openMenu();
       expect(items()).toEqual(['＋New tab', '🕶New incognito tab', '★Bookmarks', '🕘History', '⬇Downloads', '⚙Settings']);
-      const settings = [...document.querySelectorAll<HTMLElement>('.nova-context-menu > div')].find((d) => d.textContent?.includes('Settings'))!;
+      const settings = [...document.querySelectorAll<HTMLElement>('.nova-context-menu > *')].find((d) => d.textContent?.includes('Settings'))!;
       settings.click();
       await settle(10);
       expect(document.querySelector('.nova-context-menu')).toBeNull();
@@ -1035,7 +1035,7 @@ describe('BrowserWindowPage — search wiring', () => {
 
     it('"New incognito tab" turns incognito on and opens a tab', async () => {
       openMenu();
-      [...document.querySelectorAll<HTMLElement>('.nova-context-menu > div')].find((d) => d.textContent?.includes('incognito'))!.click();
+      [...document.querySelectorAll<HTMLElement>('.nova-context-menu > *')].find((d) => d.textContent?.includes('incognito'))!.click();
       await settle(10);
       expect(page.isIncognito()).toBe(true);
       expect(container.querySelectorAll('.nova-tab').length).toBe(2);
@@ -1128,7 +1128,7 @@ describe('BrowserWindowPage — search wiring', () => {
 
       await page.navigate('nova://settings');
       ready(RouteType.InternalPage, 'nova://settings');
-      expect(area().querySelector('.settings-page')).not.toBeNull();
+      expect(area().querySelector('.nova-settings')).not.toBeNull();
     });
 
     it('a web page replaces the built-in page when the engine has rendered it', async () => {
@@ -1530,7 +1530,7 @@ describe('BrowserWindowPage — search wiring', () => {
       on.dispatchEvent(event);
       return event;
     };
-    const rows = () => [...document.body.querySelectorAll<HTMLElement>('.nova-context-menu > div')];
+    const rows = () => [...document.body.querySelectorAll<HTMLElement>('.nova-context-menu > .nova-context-menu-item')];
     const labelOf = (row: HTMLElement) => row.lastElementChild?.textContent;
     const menuLabels = () => rows().filter((r) => r.lastElementChild).map(labelOf);
     const choose = (label: string) => rows().find((r) => labelOf(r) === label)!.click();
@@ -1604,7 +1604,7 @@ describe('BrowserWindowPage — search wiring', () => {
 
     it('does not take over right-clicks on built-in pages (real DOM, no page bitmap)', async () => {
       await page.navigate('nova://settings');
-      const target = area().querySelector('.settings-page') ?? area();
+      const target = area().querySelector('.nova-settings') ?? area();
       expect(rightClick(target).defaultPrevented).toBe(false);
       expect(rows()).toHaveLength(0);
     });

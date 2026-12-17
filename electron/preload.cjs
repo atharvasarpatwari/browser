@@ -131,6 +131,16 @@ const compatBridge = Object.freeze({
 })
 
 /* -------------------------------------------------------------------------- */
+/*  crawler — nova:crawler control channel (electron/crawler-service.cjs)     */
+/* -------------------------------------------------------------------------- */
+
+const crawlerBridge = Object.freeze({
+  request(payload) {
+    return ipcRenderer.invoke('nova:crawler', payload)
+  },
+})
+
+/* -------------------------------------------------------------------------- */
 /*  secureStorage — nova:secure-storage OS-keychain bridge                    */
 /* -------------------------------------------------------------------------- */
 
@@ -173,6 +183,7 @@ contextBridge.exposeInMainWorld('nova', {
   app: appBridge,
   downloads: downloadsBridge,
   compat: compatBridge,
+  crawler: crawlerBridge,
   require: safeRequire,
   process: processSnapshot,
   secureStorage: secureStorageBridge,

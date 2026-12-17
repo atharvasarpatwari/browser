@@ -34,12 +34,28 @@ interface BackfillPort {
   resume(): void;
 }
 
+interface WebIndexStats {
+  readonly documentCount: number;
+  readonly frontierSize: number;
+  readonly pagesFetched: number;
+  readonly running: boolean;
+}
+
+/** The crawler's web index — same shape as `ArchivePort` minus `clear()`, since the crawler owns its own lifecycle. */
+interface WebIndexPort {
+  search(query: string): SearchHit[];
+  stats(): WebIndexStats;
+  onChange(handler: () => void): () => void;
+}
+
 interface SettingsWritePort extends SettingsPort {
   setValue(key: string, value: unknown): void;
 }
 
 interface SearchPageDeps {
   readonly archive: ArchivePort;
+  /** The curated-seed-list web crawler's index. Omit where no crawler is wired up (e.g. web preview). */
+  readonly webIndex?: WebIndexPort;
   readonly settings: () => SettingsWritePort | null;
   /** Engines offered in the "Search elsewhere" row. */
   readonly webEngines: () => readonly SearchPageEngine[];
@@ -112,6 +128,7 @@ class SearchPage implements IDisposable {
   private saved: SavedMatches | null = null;
   private savedSeq = 0;
   private unsubscribe: (() => void) | null = null;
+  private unsubscribeWebIndex: (() => void) | null = null;
   private clearArmed = false;
   private readonly now: () => number;
 
@@ -172,6 +189,7 @@ class SearchPage implements IDisposable {
     });
     const offBackfill = this.deps.backfill?.onChange(() => this.renderStatus());
     this.unsubscribe = () => { offArchive(); offBackfill?.(); };
+    this.unsubscribeWebIndex = this.deps.webIndex?.onChange(() => this.render()) ?? null;
     this.render();
   }
 
@@ -187,6 +205,8 @@ class SearchPage implements IDisposable {
   dispose(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.unsubscribeWebIndex?.();
+    this.unsubscribeWebIndex = null;
     this.dropdown?.dispose();
     this.dropdown = null;
     this.savedSeq++;
@@ -257,6 +277,7 @@ class SearchPage implements IDisposable {
       const now = this.now();
       for (const r of pageOf.items) main.appendChild(this.result(r, now));
       if (pageOf.pages > 1) main.appendChild(this.pager(pageOf.page, pageOf.pages));
+      if (this.tab === 'all' && this.deps.webIndex) main.appendChild(this.webIndexSection(this.deps.webIndex, now));
       main.appendChild(this.elsewhere());
     }
     main.appendChild(this.settingsSection());
@@ -363,12 +384,31 @@ class SearchPage implements IDisposable {
     return p;
   }
 
+  /** Results from the crawler's index of the user's seed sites, under the archive results. */
+  private webIndexSection(webIndex: WebIndexPort, now: number): HTMLElement {
+    const s = el('section', 'ns-webindex');
+    s.appendChild(el('h2', 'ns-small ns-muted', 'From the web (crawled)'));
+    const stats = webIndex.stats();
+    if (stats.documentCount === 0) {
+      s.appendChild(el('p', 'ns-muted', stats.running
+        ? 'Crawling your added sites — results will appear here as pages are indexed.'
+        : 'No sites have been crawled yet. Add seed sites in Settings to search them here.'));
+      return s;
+    }
+    const hits = webIndex.search(this.query);
+    if (hits.length === 0) s.appendChild(el('p', 'ns-muted', 'No crawled pages match.'));
+    for (const hit of hits) {
+      s.appendChild(this.result({ kind: 'page', url: hit.url, title: hit.title || hit.url, snippet: hit.snippet, highlights: hit.highlights, visitedAt: hit.visitedAt }, now, 'Crawled'));
+    }
+    return s;
+  }
+
   private open(url: string, e: MouseEvent): void {
     e.preventDefault();
     this.deps.navigate(url, { newTab: e.ctrlKey || e.metaKey || e.button === 1 });
   }
 
-  private result(r: NovaResult, now: number): HTMLElement {
+  private result(r: NovaResult, now: number, label = 'Visited'): HTMLElement {
     const article = el('article', 'ns-result');
     const url = el('div', 'ns-result-url');
     if (r.kind !== 'page') url.appendChild(el('span', 'ns-badge', r.kind === 'bookmark' ? 'Bookmark' : 'History'));
@@ -385,7 +425,7 @@ class SearchPage implements IDisposable {
       appendRanges(snippet, r.snippet, r.highlights);
       article.appendChild(snippet);
     }
-    if (r.visitedAt !== null) article.appendChild(el('span', 'ns-result-meta', `Visited ${formatAgo(r.visitedAt, now)}`));
+    if (r.visitedAt !== null) article.appendChild(el('span', 'ns-result-meta', `${label} ${formatAgo(r.visitedAt, now)}`));
     return article;
   }
 
@@ -544,4 +584,4 @@ function backfillText(b: BackfillStats): string {
 }
 
 export { SearchPage, formatAgo, displayUrl, SUGGESTION_PROVIDERS };
-export type { SearchPageDeps, SearchPageEngine, ArchivePort, SettingsWritePort };
+export type { SearchPageDeps, SearchPageEngine, ArchivePort, SettingsWritePort, WebIndexPort, WebIndexStats };
