@@ -1,63 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import {
-  NodeType,
-  Namespace,
-  createMutableElement,
-  createMutableTextNode,
-  createMutableComment,
-  createMutableDoctype,
-  createMutableCdata,
-  createMutableDocument,
-  createParseError,
-  appendChild,
-  insertBefore,
-  removeChild,
-  replaceChild,
-  cloneElement,
-  cloneNode,
-  hasChildNodes,
-  contains,
-  getParentChildren,
-  elementGetAttribute,
-  elementSetAttribute,
-  elementRemoveAttribute,
-  elementHasAttribute,
-  elementToggleAttribute,
-  elementGetAttributeNames,
-  // Convenience mutation methods
-  nodeRemove,
-  nodeAppend,
-  nodePrepend,
-  nodeBefore,
-  nodeAfter,
-  nodeReplaceWith,
-  // Element-only child accessors
-  getFirstChildElement,
-  getLastChildElement,
-  getNextElementSibling,
-  getPreviousElementSibling,
-  getChildElementCount,
-  // Text content / node accessors
-  getTextContent,
-  setTextContent,
-  getNodeName,
-  getNodeValue,
-  // Normalize
-  normalize,
-  // Factories
-  createDocumentFragment,
-  createTextNode,
-  createComment,
-  type HtmlElement,
-  type HtmlTextNode,
-  type HtmlComment,
-  type HtmlDoctype,
-  type HtmlCdata,
-  type HtmlDocument,
-  type MutableElement,
-  type MutableTextNode,
-  type MutableComment,
-} from '../src/browser/rendering/html5/dom';
+import { NodeType, Namespace, createMutableElement, createMutableTextNode, createMutableComment, createMutableDoctype, createMutableCdata, createMutableDocument, createParseError, appendChild, insertBefore, removeChild, replaceChild, cloneElement, cloneNode, hasChildNodes, contains, elementGetAttribute, elementSetAttribute, elementRemoveAttribute, elementHasAttribute, elementToggleAttribute, elementGetAttributeNames, // Convenience mutation methods
+  nodeRemove, nodeAppend, nodePrepend, nodeBefore, nodeAfter, nodeReplaceWith, // Element-only child accessors
+  getFirstChildElement, getLastChildElement, getNextElementSibling, getPreviousElementSibling, getChildElementCount, // Text content / node accessors
+  getTextContent, setTextContent, getNodeName, getNodeValue, // Normalize
+  normalize, // Factories
+  createDocumentFragment, createTextNode, createComment, type HtmlElement, type MutableElement, type MutableTextNode, type MutableComment } from '../src/browser/rendering/html5/dom';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -9,7 +9,6 @@
  * not available in happy-dom are skipped with documented reasons.
  */
 
-import { describe, it, expect } from 'vitest';
 import { describeWPT, assertWPT } from './wpt-adapter';
 
 // ─── Range ─────────────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { CssParser } from '../src/browser/rendering/css5/parser';
-import type { CssRule, CssContainerRule, CssStyleRule } from '../src/browser/rendering/css5/types';
+import type { CssContainerRule, CssStyleRule } from '../src/browser/rendering/css5/types';
 import { computeComputedStyles, type StyleableElement } from '../src/browser/rendering/css5/cascade';
 import { isInheritedProperty, getInitialValue, isShorthandProperty, getLonghands, getAllPropertyDefinitions } from '../src/browser/rendering/css5/property-definitions';
 

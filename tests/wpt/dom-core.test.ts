@@ -7,7 +7,6 @@
  * Uses happy-dom's real DOM implementation via the global window/document.
  */
 
-import { describe, it, expect } from 'vitest';
 import { describeWPT, assertWPT } from './wpt-adapter';
 
 describeWPT('DOM Core — Document', () => {

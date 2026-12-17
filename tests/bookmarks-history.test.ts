@@ -1,12 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import {
-  BookmarksService,
-  HistoryService,
-  renderBookmarksPanel,
-  renderHistoryPage,
-  renderBookmarkStarButton,
-} from "../src/ui/components/bookmarks-history/bookmarks-history";
-import type { Bookmark, HistoryVisit } from "../src/ui/components/bookmarks-history/bookmarks-history";
+import { describe, it, expect } from "vitest";
+import { BookmarksService, HistoryService, renderBookmarksPanel, renderHistoryPage, renderBookmarkStarButton } from "../src/ui/components/bookmarks-history/bookmarks-history";
 
 // =========================================================================
 // Helpers

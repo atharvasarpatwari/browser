@@ -157,6 +157,17 @@ describe('Omnibox — de-duplication', () => {
     expect(out[0]!.type).toBe('bookmark');
   });
 
+  it('drops an archive row for a page another row already offers, even when the archive row scores higher', async () => {
+    const omnibox = new Omnibox({ canonicalDedupe: true });
+    const archived = result({ type: 'archive', text: 'Example', url: 'https://example.com/', score: 74, action: 'navigate' });
+    const other = result({ type: 'archive', text: 'Other', url: 'https://other.test/', score: 70, action: 'navigate' });
+    omnibox.addProvider(provider(history));
+    omnibox.addProvider(provider(archived, other));
+    const out = await omnibox.onInputChanged('x');
+    expect(out.map((r) => r.type)).toEqual(['archive', 'history']);
+    expect(out[0]!.url).toBe('https://other.test/'); // archive rows for pages nothing else offers are kept
+  });
+
   it('only collapses navigable rows — searches that share a URL are untouched', async () => {
     const omnibox = new Omnibox({ canonicalDedupe: true });
     const s1 = result({ text: 'one', url: 'https://s.test/?q=a', score: 5 });

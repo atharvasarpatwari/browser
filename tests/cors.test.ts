@@ -12,10 +12,7 @@ import {
   SIMPLE_REQUEST_HEADERS,
   ALWAYS_EXPOSED_HEADERS,
 } from '../src/browser/security/cors';
-import type {
-  CorsRequest,
-  PreflightCacheEntry,
-} from '../src/browser/security/cors';
+import type { CorsRequest } from '../src/browser/security/cors';
 import type { HttpResponseSpec } from '../src/browser/networking/request-manager';
 import type { IRequestManager } from '../src/browser/networking/request-manager';
 
