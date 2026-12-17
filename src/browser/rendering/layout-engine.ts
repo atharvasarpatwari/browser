@@ -510,24 +510,7 @@ class LayoutEngine implements ILayoutEngine {
     // specify a width/height, matching browser default sizing.
     const intrinsic = this.resolveIntrinsicSize(node);
 
-    // Parse aspect-ratio
-    const rawAspectRatio = style.get('aspect-ratio') ?? 'auto';
-    let aspectRatio: number | null = null;
-    if (rawAspectRatio !== 'auto') {
-      const parts = rawAspectRatio.split('/');
-      if (parts.length === 2) {
-        const w = parseFloat(parts[0]);
-        const h = parseFloat(parts[1]);
-        if (w > 0 && h > 0) aspectRatio = w / h;
-      } else {
-        const n = parseFloat(rawAspectRatio);
-        if (n > 0) aspectRatio = n;
-      }
-    }
-    // A loaded image's own ratio is its natural aspect ratio (CSS Sizing 4 §7.3). It was never read, so an image sized
-    // only by `width` (NPR's `width: 100%` photos) stayed 0 px tall after it loaded.
-    if (aspectRatio == null && node.tagName.toLowerCase() === 'img' && node.loadingState === 'loaded'
-      && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0) aspectRatio = node.naturalWidth! / node.naturalHeight!;
+    const aspectRatio = this.aspectRatioOf(node);
 
     // Auto margins take no space while the width is worked out (CSS 2.2 §10.3.3).
     // In a `text-align: -webkit-center` parent (<center>, <td align=center>) a block child without
@@ -2034,7 +2017,9 @@ class LayoutEngine implements ILayoutEngine {
       justifyItems: justifyContent,
       alignItems,
       alignContent: style.get('align-content'),
-      justifyContent: style.get('justify-content'),
+      // Packed at the start while a shrink-to-fit width is measured, as flex items are: BBC's floated LIVE badge (a grid,
+      // `justify-content: center`) measured to the middle of the line and pushed the headline half across.
+      justifyContent: this.measuringShrinkToFit ? 'start' : style.get('justify-content'),
       autoFlow: style.get('grid-auto-flow'),
       autoColumns: style.get('grid-auto-columns'),
       autoRows: style.get('grid-auto-rows'),
@@ -2434,7 +2419,7 @@ class LayoutEngine implements ILayoutEngine {
     // Register the element with a preliminary box for hit testing
     const box: LayoutBox = {
       x: 0, y: 0, width: marginL + padL + borderL + contentW + borderR + padR + marginR,
-      height: intrinsic.height != null ? intrinsic.height : lineHeight,
+      height: intrinsic.height ?? (REPLACED_TAGS.has(el.tagName.toLowerCase()) && this.aspectRatioOf(el) ? contentW / this.aspectRatioOf(el)! : lineHeight),
       marginTop: 0, marginRight: marginR, marginBottom: 0, marginLeft: marginL,
       paddingTop: 0, paddingRight: padR, paddingBottom: 0, paddingLeft: padL,
       borderTop: 0, borderRight: borderR, borderBottom: 0, borderLeft: borderL,
@@ -2871,6 +2856,23 @@ class LayoutEngine implements ILayoutEngine {
     const min = style.get('min-height');
     if (min && min !== 'auto' && !min.endsWith('%')) height = Math.max(height, toContent(resolve('min-height', '0')));
     return Math.max(0, height);
+  }
+
+  /**
+   * The box's preferred aspect ratio: CSS `aspect-ratio`, else a loaded image's natural ratio (CSS Sizing 4 §7.3).
+   * The natural ratio was never read, so an image sized only by `width` (NPR's `width: 100%` photos) stayed 0 px
+   * tall after it loaded; and inline images read neither, so BBC's `img { aspect-ratio: 16/9 }` lead photo was one
+   * line tall and the headline below was laid over it.
+   */
+  private aspectRatioOf(node: DomElement): number | null {
+    const raw = node.computedStyle?.get('aspect-ratio') ?? 'auto';
+    if (raw !== 'auto') {
+      const [w, h = '1'] = raw.replace(/^auto\s+|\s+auto$/, '').split('/');
+      const r = parseFloat(w!) / parseFloat(h);
+      if (r > 0 && isFinite(r)) return r;
+    }
+    return node.tagName.toLowerCase() === 'img' && node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0
+      ? node.naturalWidth! / node.naturalHeight! : null;
   }
 
   private resolveIntrinsicSize(node: DomElement): { width: number | null; height: number | null } {

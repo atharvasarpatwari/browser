@@ -59,6 +59,9 @@ const CASES: Array<[string, string, (b: (id: string) => B) => boolean]> = [
   ['nested grid', g('grid-template-columns:300px 1fr', d('a', 'display:grid;grid-template-columns:1fr 1fr', d('b', 'height:5px') + d('e', 'height:5px'))), (b) => b('e').x === 150],
   ['abs child of grid uses padding box', d('c', 'display:grid;position:relative;width:200px;height:100px;padding:10px', d('a', 'position:absolute;top:0;left:0;width:5px;height:5px')), (b) => b('a').x === 0 && b('a').y === 0],
   ['repeat(auto-fit) collapses empty', g('grid-template-columns:repeat(auto-fit, minmax(100px, 1fr))', d('a', 'height:5px') + d('b', 'height:5px')), (b) => b('a').width === 300],
+  // BBC's LIVE badge: a floated `display: grid` (auto columns) took most of the line, so the headline began mid-screen.
+  ['floated grid with auto columns shrinks to its content', d('c', 'width:600px', d('a', 'float:left;display:grid;grid-template-columns:auto auto;justify-content:center;gap:2px', d('i', 'width:20px;height:20px') + d('l', 'width:40px;height:20px')) + d('t', '', 'headline')), (b) => b('a').width === 62 && b('l').x === 22],
+  ['inline image sized by width and aspect-ratio', g('grid-template-columns:1fr', d('a', '', '<img id="i" style="width:100%;aspect-ratio:16/9">') + d('b', 'height:5px')), (b) => Math.round(b('i').height) === 338 && b('b').y >= 337],
 ];
 
 describe('CSS grid (1.76 probe)', () => {
