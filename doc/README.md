@@ -4,6 +4,7 @@
 
 | Date | File | Summary |
 |------|------|---------|
+| 2026-12-17 | [2026-12-17-e2e-dropdown-history-row-retry.md](2026-12-17-e2e-dropdown-history-row-retry.md) | PR #6 / main e2e flake: the history row was detached mid-hover when slow remote suggestions re-rendered the dropdown and never returned on CI. The hover is now inside the retry, which re-types. Local 3/3; the app-side cause is not confirmed. |
 | 2026-12-16 | [2026-12-16-ci-gate-typecheck-lint-fix.md](2026-12-16-ci-gate-typecheck-lint-fix.md) | CI typecheck+vitest red on main since 11-29: removed 4 unused src/browser/service-worker files (19 tsc errors, missing idb), fixed 6 lint errors (incl. BigInt precision bug in ipc.test round-trip), pruned 215 unused imports in tests/ (warnings 1030 → 815 < 1000). tsc 0, lint exit 0, vitest 10257/10257. |
 | 2026-12-16 | [2026-12-16-nova-windows-exe-build.md](2026-12-16-nova-windows-exe-build.md) | Built Nova Browser 2.16.7 for Windows from claude/ecstatic-fermi-f08bd5: NSIS installer (97.9 MB, unsigned) + portable folder in release/2.16.7. Packaged app health log green (APP_READY, ALIVE). No source changes. |
 | 2026-12-15 | [2026-12-15-research-report-ordered-list-xss.md](2026-12-15-research-report-ordered-list-xss.md) | Gap-audit 6.4 closed on main: research report renderer wrote ordered-list items raw into innerHTML (stored XSS from fetched pages/model output); now routed through inlineMarkdown() like every other branch. All other renderer branches audited safe. +1 regression test (fails on revert); research-page suite 7/7. |

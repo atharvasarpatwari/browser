@@ -125,12 +125,15 @@ test('dropdown rows copy their link and remove history entries', async () => {
 
   const row = dropdown(page).locator('.nova-dropdown-item[data-type="history"]').first();
   // The visit is saved to history asynchronously after the load; on a slow machine the first query can run before it lands.
+  // Remote suggestions (a slow provider) then re-render the dropdown and move the row, so the hover is part of the retry:
+  // CI lost the row mid-hover ("element was detached from the DOM") and never got it back without typing again.
   await expect(async () => {
     await typeInOmnibox(page, 'quasar');
     await expect(row).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 30_000 });
-  await row.hover();
-  await expect(row.locator('.nova-dropdown-item__action[data-action="copy"]')).toBeVisible();
+    await page.waitForTimeout(500); // let the slow providers land before hovering
+    await row.hover({ timeout: 2_000 });
+    await expect(row.locator('.nova-dropdown-item__action[data-action="copy"]')).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 45_000 });
 
   await row.locator('.nova-dropdown-item__action[data-action="copy"]').click();
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(url); // the real OS clipboard
