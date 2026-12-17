@@ -112,7 +112,7 @@ test('a page that advertises a search engine offers it; the added keyword works 
 
   // And it is listed in Settings → Search Engines.
   await submitInOmnibox(page, 'nova://settings');
-  await page.locator('.settings-page').getByText(/Search Engines/).first().click();
+  await page.locator('.nova-settings').getByText(/Search Engines/).first().click();
   await expect(page.locator('.search-engine-row', { hasText: 'Test Site' })).toContainText(`!${keyword}`);
 });
 
