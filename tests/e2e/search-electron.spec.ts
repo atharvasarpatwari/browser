@@ -122,26 +122,6 @@ test('dropdown rows copy their link and remove history entries', async () => {
   const { app, page } = nova;
   const url = `${site.origin}/quasar`;
   await openPage(page, url);
-  // DIAG (temporary): log every dropdown render and renderer console output.
-  const diagConsole: string[] = [];
-  page.on('console', (m) => diagConsole.push(`${m.type()}: ${m.text()}`.slice(0, 300)));
-  await page.evaluate(() => {
-    const w = window as unknown as { __log: string[] };
-    w.__log = [];
-    const t0 = performance.now();
-    const dd = document.querySelector('.nova-dropdown')!;
-    const snap = (why: string) => {
-      const rows = [...dd.querySelectorAll('.nova-dropdown-item')].map((r) => `${(r as HTMLElement).dataset.type ?? '?'}:${(r as HTMLElement).dataset.fill ?? ''}`);
-      w.__log.push(`${Math.round(performance.now() - t0)}ms ${why} display=${(dd as HTMLElement).style.display} input=${(document.querySelector('.nova-addressbar-input') as HTMLInputElement).value} focus=${document.activeElement?.className} rows=[${rows.join(' | ')}]`);
-    };
-    new MutationObserver(() => snap('mut')).observe(dd, { childList: true, attributes: true, attributeFilter: ['style'] });
-    document.querySelector('.nova-addressbar-input')!.addEventListener('blur', () => snap('INPUT BLUR'));
-  });
-  const dumpDiag = async (): Promise<void> => {
-    const log = await page.evaluate(() => (window as unknown as { __log: string[] }).__log).catch(() => ['(no log)']);
-    console.log('DIAG dropdown log:\n' + log.slice(-40).join('\n') + '\nDIAG console:\n' + diagConsole.slice(-40).join('\n'));
-  };
-  try {
 
   const row = dropdown(page).locator('.nova-dropdown-item[data-type="history"]').first();
   // The visit is saved to history asynchronously after the load; on a slow machine the first query can run before it lands.
@@ -160,7 +140,6 @@ test('dropdown rows copy their link and remove history entries', async () => {
   await row.hover();
   await row.locator('.nova-dropdown-item__action[data-action="delete"]').click();
   await expect(dropdown(page).locator('.nova-dropdown-item[data-type="history"]')).toHaveCount(0, { timeout: 10_000 });
-  } finally { await dumpDiag(); }
 });
 
 test('the personal archive indexes visited pages and still finds them after a restart, even if the app is closed right away', async () => {
