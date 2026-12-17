@@ -7,7 +7,7 @@
  * to avoid vitest module resolution hangs.
  */
 
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { describeWPT, assertWPT } from './wpt-adapter';
 
 // ─── Inline Specificity Calculator ────────────────────────────────────────────

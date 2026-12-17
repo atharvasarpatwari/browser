@@ -1,8 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  TaskManager, createTaskManager, DEFAULT_TASK_MANAGER_CONFIG,
-  type ProcessRegistrationInfo, type ProcessType,
-} from '../src/browser/engine/task-manager';
+import { TaskManager, createTaskManager, DEFAULT_TASK_MANAGER_CONFIG, type ProcessRegistrationInfo } from '../src/browser/engine/task-manager';
 
 function reg(overrides?: Partial<ProcessRegistrationInfo>): ProcessRegistrationInfo {
   return {

@@ -5,15 +5,15 @@ export function parseOpenSearchXml(xml: string): OpenSearchDescription | null {
 
     const root = doc.documentElement;
 
-    function getElementText(name: string): string {
+    const getElementText = (name: string): string => {
       const el = root.getElementsByTagName(name)[0];
       return el ? el.textContent || '' : '';
-    }
+    };
 
-    function getElementAttribute(name: string, attr: string): string {
+    const getElementAttribute = (name: string, attr: string): string => {
       const el = root.getElementsByTagName(name)[0];
       return el ? (el.getAttribute(attr) || '') : '';
-    }
+    };
 
     const title = getElementText('ShortName') || getElementText('Title') || '';
     const description = getElementText('Description') || '';

@@ -4,7 +4,6 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { bindStorageAPIs, clearStorageCaches } from '../src/browser/js/web-storage-bindings';
 import { Environment } from '../src/browser/js/values';
-import { createObject, createNativeFunction, toString, toNumber } from '../src/browser/js/values';
 
 function invoke(env: Environment, binding: string, method: string, args: unknown[]): unknown {
   const obj = env.get(binding) as any;

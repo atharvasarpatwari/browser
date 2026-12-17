@@ -1,11 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { SandboxManager } from '../src/browser/security/sandbox-manager';
 import { PrivilegeLevels } from '../src/browser/security/privilege-levels';
 import { SandboxEnforcer, createSandboxEnforcer } from '../src/browser/security/sandbox-enforcer';
-import { CapabilityGate, createCapabilityGate } from '../src/common/ipc/capability-gate';
+import { createCapabilityGate } from '../src/common/ipc/capability-gate';
 import { ProcessIsolator, createProcessIsolator } from '../src/browser/security/process-isolator';
 import { NetworkProxy, createNetworkProxy } from '../src/browser/security/network-proxy';
-import { PreloadBridge, createPreloadBridge } from '../src/browser/security/preload';
 import {
   createSandboxedContentConfig,
   createBrowserChromeConfig,
@@ -14,7 +13,6 @@ import {
   createSandboxForkOptions,
 } from '../src/browser/security/renderer-sandbox';
 import type { EnforcementContext } from '../src/browser/security/sandbox-enforcer';
-import type { PrivilegeLevel } from '../src/browser/security/privilege-levels';
 import type { ProxiedRequest } from '../src/browser/security/network-proxy';
 import type { PreloadCapabilityManifest } from '../src/browser/security/preload';
 

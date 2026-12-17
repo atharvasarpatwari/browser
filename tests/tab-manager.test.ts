@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TabManager } from '../src/browser/tabs/tab-manager';
-import type { TabManagerEventUnion } from '../src/browser/tabs/tab-manager';
 
 describe('TabManager', () => {
   let manager: TabManager;
