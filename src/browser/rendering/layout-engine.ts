@@ -890,7 +890,10 @@ class LayoutEngine implements ILayoutEngine {
         const floatVal = childStyle.get('float') ?? 'none';
         if (floatVal === 'left' || floatVal === 'right') {
           flushInlineRun();
-          this.layoutFloatElement(childEl, floatVal as 'left' | 'right', contentX, childY, availableWidth, parentFontSize, domTree);
+          // While a shrink-to-fit width is measured, a right float packs at the start like everything else: placed at the
+          // right edge of the whole available width it made the box measure that wide (Google's account bar, a block
+          // holding a `float: right` group, took the full header and squeezed the All / Images tabs into a column).
+          this.layoutFloatElement(childEl, this.measuringShrinkToFit ? 'left' : floatVal as 'left' | 'right', contentX, childY, availableWidth, parentFontSize, domTree);
           continue;
         }
 
@@ -2702,10 +2705,12 @@ class LayoutEngine implements ILayoutEngine {
       // A replaced box (an svg icon, an img) is its own width, never the line's: blockified in a flex container
       // an svg counted as an empty auto-width block, so an inline-flex button around one was as wide as its padding.
       // A grid item fills its track, not the line: its box is its extent (`inline-grid` with two 50px columns of
-      // empty items measured 0 once the items' stretch sizes no longer stayed in their styles).
+      // empty items measured 0 once the items' stretch sizes no longer stayed in their styles). A flex item is its content
+      // too: counted as filling the line it lost its right margin, so Google's wrapping tab strip came out one margin
+      // short and "Images" wrapped under "All".
       const parentDisplay = node !== el && node.parent?.nodeType === 'element' ? (node.parent as DomElement).computedStyle?.get('display') : undefined;
       const fills = (width === undefined || width === 'auto') && FILLS_LINE.has(style?.get('display') ?? 'inline')
-        && !REPLACED_TAGS.has(node.tagName.toLowerCase()) && parentDisplay !== 'grid' && parentDisplay !== 'inline-grid';
+        && !REPLACED_TAGS.has(node.tagName.toLowerCase()) && !['grid', 'inline-grid', 'flex', 'inline-flex'].includes(parentDisplay ?? '');
       // Its right margin is part of the content's extent (an auto margin isn't: it takes free space).
       // Left out, MDN's breadcrumb chevron (`margin-inline: .25rem`) measured 4px short, the list
       // shrank its first item and "Web" broke between letters.
