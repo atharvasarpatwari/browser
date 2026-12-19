@@ -1165,6 +1165,15 @@ class LayoutEngine implements ILayoutEngine {
       // caption wraps to that width instead of widening the table to its own line length.
       borderWidthBox = floatedTable ? room + frame : this.measureContentWidth(el, room, elFontSize, domTree, flex) + frame;
     }
+    // min-width / max-width cap a float too (CSS 2.2 §10.4); they were never read here, so Wikipedia's infobox
+    // (`float: right; max-width: 320px`) on a tablet took the whole column and squeezed the text beside it to a word.
+    {
+      const extras = boxSizing === 'border-box' ? 0 : paddingLeft + paddingRight + borderLeft + borderRight;
+      const maxW = elStyle.get('max-width');
+      if (maxW && maxW !== 'none' && !maxW.includes('content')) borderWidthBox = Math.min(borderWidthBox, resolve('max-width', '0') + extras);
+      const minW = elStyle.get('min-width');
+      if (minW && minW !== 'auto' && !minW.includes('content')) borderWidthBox = Math.max(borderWidthBox, resolve('min-width', '0') + extras);
+    }
 
     // Resolve height
     // A percentage of an auto-height parent is auto (it resolved against the available width).

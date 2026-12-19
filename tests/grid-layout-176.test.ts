@@ -65,6 +65,8 @@ const CASES: Array<[string, string, (b: (id: string) => B) => boolean]> = [
   ['wrapping flex strip of block items with margins keeps them on one row', d('c', 'display:flex;width:400px', d('m', 'width:56px;height:5px') + d('t', 'display:flex;flex-wrap:wrap;padding-left:16px', ['a1', 'a2'].map((id) => d(id, 'display:block;flex:0 0 auto;margin-right:8px;padding:0 8px', '<span style="display:inline-block;width:20px;height:5px"></span>')).join(''))), (b) => b('a2').y === b('a1').y && b('t').width === 104],
   // …and Google's account bar (a block holding a `float: right` group) measured the full header, squeezing the tabs.
   ['flex item holding a right float is as wide as the float', d('c', 'display:flex;width:400px', d('t', 'height:5px', '<span style="display:inline-block;width:150px;height:5px"></span>') + d('g', 'flex:0 0 auto', d('f', 'float:right;width:60px;height:5px'))), (b) => b('g').width === 60 && b('g').x === 150 && b('f').x === 150],
+  // Wikipedia's infobox on a tablet: `float: right; display: flex; max-width: 320px` took the whole 600px column.
+  ['floated flex box is capped by max-width', d('c', 'width:600px', d('ib', 'float:right;display:flex;flex-direction:column;max-width:320px', '<span style="display:inline-block;width:500px;height:5px"></span>') + d('p', '', 'text')), (b) => b('ib').width === 320 && b('ib').x === 280],
   ['inline image sized by width and aspect-ratio', g('grid-template-columns:1fr', d('a', '', '<img id="i" style="width:100%;aspect-ratio:16/9">') + d('b', 'height:5px')), (b) => Math.round(b('i').height) === 338 && b('b').y >= 337],
 ];
 
