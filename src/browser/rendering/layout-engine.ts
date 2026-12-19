@@ -2695,6 +2695,11 @@ class LayoutEngine implements ILayoutEngine {
       // A display:none subtree keeps the boxes of its last layout: httpforever's hidden theme icon
       // kept the right-edge x it had, and its fixed `right: .9rem` switcher measured page-wide.
       if (node !== el && node.computedStyle?.get('display') === 'none') return 0;
+      // Out-of-flow boxes size nothing (CSS 2.2 §10.3.5), and a measuring pass does not lay them out, so theirs are the
+      // last layout's, in page coordinates: Google's hidden `position: absolute` account panels made the header's
+      // right-floated account group measure the whole viewport once they had been laid out, and the tabs stacked.
+      const pos = node !== el ? node.computedStyle?.get('position') : undefined;
+      if (pos === 'absolute' || pos === 'fixed') return 0;
       const b = this.layoutBoxes.get(node.domId);
       let right = 0;
       for (const run of b?.textRuns ?? []) right = Math.max(right, run.x + (run.width ?? 0));

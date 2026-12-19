@@ -104,6 +104,21 @@ describe('images a script points or inserts after load', () => {
       i.src = '/square.png';`);
     expect(log).toBe('h:30;');
   });
+
+  // Google's account bar: its scripts add hidden absolute panels to a right-floated group; once laid out, their boxes
+  // (page coordinates, far right) were counted when the group was measured again, and it took the whole header.
+  it('absolute children laid out once do not widen a shrink-to-fit parent on the next layout', async () => {
+    const { log } = await run(`
+      var h = document.createElement('div'); h.style.cssText = 'display:flex;width:780px';
+      h.innerHTML = '<div style="flex:1 0 auto"></div><div id="gb" style="flex:0 0 auto;position:relative"><div id="oe" style="float:right"><span style="display:inline-block;width:60px;height:5px"></span></div></div>';
+      document.body.appendChild(h);
+      setTimeout(function () {
+        var p = document.createElement('div'); p.style.cssText = 'position:absolute;right:0;top:0;width:370px;height:0;visibility:hidden';
+        document.getElementById('oe').appendChild(p);
+        setTimeout(function () { document.getElementById('oe').appendChild(document.createElement('i')); setTimeout(function () { note('w:' + document.getElementById('gb').getBoundingClientRect().width); }, 200); }, 200);
+      }, 100);`);
+    expect(log).toBe('w:60;');
+  });
 });
 
 describe("APIs NPR's scripts use", () => {
