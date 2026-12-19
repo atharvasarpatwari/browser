@@ -1,8 +1,8 @@
-// Auto-generated 2026-12-13 07:22 by doc/gen-analytics-churn.mjs — do not edit by hand.
+// Auto-generated 2026-12-17 20:39 by doc/gen-analytics-churn.mjs — do not edit by hand.
 // Lines added/removed per day from `git log --numstat` (merges, build output,
 // vendored code and lockfiles excluded). Re-run: node doc/gen-analytics-churn.mjs
 window.CODE_CHURN = {
-  generated: "2026-12-13 07:22",
+  generated: "2026-12-17 20:39",
   days: [
     {"date":"2026-07-08","commits":2,"files":100,"added":21039,"removed":0,"net":21039,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-07-10","commits":1,"files":9,"added":1340,"removed":2,"net":1338,"authors":["Atharva Sarpatwari"]},
@@ -113,6 +113,10 @@ window.CODE_CHURN = {
     {"date":"2026-12-06","commits":7,"files":40,"added":2372,"removed":242,"net":2130,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-12-10","commits":3,"files":15,"added":670,"removed":21,"net":649,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-12-11","commits":9,"files":46,"added":2101,"removed":170,"net":1931,"authors":["Atharva Sarpatwari"]},
-    {"date":"2026-12-12","commits":4,"files":11,"added":301,"removed":25,"net":276,"authors":["Atharva Sarpatwari"]}
+    {"date":"2026-12-12","commits":4,"files":11,"added":301,"removed":25,"net":276,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-13","commits":9,"files":15,"added":520,"removed":56,"net":464,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-15","commits":5,"files":20,"added":1069,"removed":50,"net":1019,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-16","commits":5,"files":85,"added":283,"removed":895,"net":-612,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-17","commits":12,"files":17,"added":438,"removed":114,"net":324,"authors":["Atharva Sarpatwari","Claude"]}
   ]
 };
