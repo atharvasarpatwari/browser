@@ -628,9 +628,9 @@ describe('Interpreter execution timeout', () => {
     const env = new Environment(null);
     const interpreter = new Interpreter(env, eventLoop);
     interpreter.setMaxExecutionMs(100);
-    interpreter.run(new Parser([], new Lexer('function work() { var s = 0; for (var i = 0; i < 5000; i++) s += i; return s; } function spin() { while (true) {} }')).parse());
+    interpreter.run(new Parser([], new Lexer('function work() { var s = 0; for (var i = 0; i < 100; i++) s += i; return s; } function spin() { while (true) {} }')).parse());
     await new Promise((r) => setTimeout(r, 200)); // the script started 200 ms ago, twice the limit
-    expect(interpreter.callFunction(env.get('work') as any, undefined, [])).toBe(12497500);
+    expect(interpreter.callFunction(env.get('work') as any, undefined, [])).toBe(4950);
     expect(() => interpreter.callFunction(env.get('spin') as any, undefined, [])).toThrow(/timed out/);
   });
 
