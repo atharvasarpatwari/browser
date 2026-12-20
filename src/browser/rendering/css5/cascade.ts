@@ -2203,11 +2203,14 @@ export function computeComputedStyles(
   };
   processCSSWideKeywords(computed, kwCtx);
 
-  // 7. Inheritance from parent (also inherits custom properties).
+  // 7. Inheritance from parent (also inherits custom properties). A Map keeps insertion order, so the entries before
+  //    `ownEnd` are this element's own (and its inherited custom properties), the ones up to `inheritedEnd` came
+  //    from the parent already computed, and the rest are initial values (step 8). Step 10 resolves only what needs it.
+  const ownEnd = computed.size;
   applyInheritance(element, computed, parentComputed ?? null);
+  const inheritedEnd = computed.size;
 
-
-  // 8. Set initial values for properties still unset.
+  // 8. Set initial values for properties still unset (already resolved; see resolvedInitial).
   setInitialValues(computed);
 
   // 9. Custom properties for computed value resolution (var() in inherited values): the inherited
@@ -2242,7 +2245,7 @@ export function computeComputedStyles(
     parentFontSize, parentFontWeight, currentColor, customProperties: varScope,
     viewportWidth: vp.width, viewportHeight: vp.height, rootFontSize: rootFontSizePx,
   };
-  resolveAllComputedValues(computed, resCtx);
+  resolveAllComputedValues(computed, resCtx, ownEnd, inheritedEnd);
   if (!parentComputed) rootFontSizePx = parseFloat(computed.get('font-size') ?? '') || 16;
 
   // CSS 2.2 §9.7: an absolutely positioned or floated box is blockified (inline → block,
@@ -2293,18 +2296,11 @@ export function collectKeyframes(stylesheet: CssStylesheet): Map<string, CssKeyf
   return keyframes;
 }
 
-function setInitialValues(computed: Map<string, string>): void {
-  // Walk the computed map and fill in missing properties with their
-  // CSS-spec initial values from the authoritative registry.
-  // We iterate a snapshot of keys to avoid mutating during iteration.
-  const keys = [...computed.keys()];
-  for (const prop of keys) {
-    // Already set — skip
-  }
-
-  // Also set any well-known properties that aren't in the computed map yet.
-  // This ensures every property in the registry has a value after this step.
-  const ALL_PROPERTIES = [
+/**
+ * Every property layout and paint read, so each computed style has a value for it. Built once: it was an array literal
+ * inside setInitialValues, which also copied all ~350 keys of every element's style into an array it never used.
+ */
+const ALL_PROPERTIES: readonly string[] = [
     'display', 'position', 'float', 'clear', 'box-sizing',
     'width', 'height', 'min-width', 'min-height', 'max-width', 'max-height',
     'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
@@ -2342,13 +2338,31 @@ function setInitialValues(computed: Map<string, string>): void {
     'outline-width', 'outline-style', 'outline-color',
     'box-shadow', 'clip-path', 'filter',
     'orphans', 'widows', 'quotes',
-  ];
+];
 
+/** Fills every property in ALL_PROPERTIES that is still unset with its initial value. */
+function setInitialValues(computed: Map<string, string>): void {
   for (const prop of ALL_PROPERTIES) {
     if (!computed.has(prop)) {
-      computed.set(prop, getInitialValue(prop));
+      computed.set(prop, resolvedInitial(prop));
     }
   }
+}
+
+/**
+ * A property's initial value, resolved once: it is the same keyword or length for every element. Every element
+ * resolved ~100 of them again (with the ~50 it inherits, already computed by its parent): ~1 s of Wikipedia's
+ * Moon article's style pass. currentcolor and font-size stay as written; they depend on the element.
+ */
+const resolvedInitials = new Map<string, string>();
+function resolvedInitial(prop: string): string {
+  let v = resolvedInitials.get(prop);
+  if (v === undefined) {
+    const raw = getInitialValue(prop);
+    v = prop === 'font-size' || /currentcolor|\(/i.test(raw) ? raw : resolveComputedValue(prop, raw);
+    resolvedInitials.set(prop, v);
+  }
+  return v;
 }
 
 export function evaluatePrefersReducedMotion(viewport?: Viewport): boolean {

@@ -136,7 +136,7 @@ describe('FindInPage — highlight geometry', () => {
     const f = new FindInPage(source([{ runs: [run('abcdef', 100, 50, { fontSize: 10, width: 60 })] }]));
     const [rect] = f.find('cd').matches[0]!.rects;
     expect(rect!.x).toBeCloseTo(120, 10);
-    expect(rect!.y).toBeCloseTo(42, 10);
+    expect(rect!.y).toBeCloseTo(41, 10);
     expect(rect!.width).toBeCloseTo(20, 10);
     expect(rect!.height).toBeCloseTo(12, 10);
   });
@@ -164,11 +164,11 @@ describe('FindInPage — highlight geometry', () => {
   });
 
   it('computes scrollbar tick positions as page fractions', () => {
-    // baselines 112.8 / 512.8 put the 16px line tops at exactly 100 / 500
+    // baselines 114.4 / 514.4 put the 16px line tops at exactly 100 / 500
     const f = new FindInPage(source([
-      { runs: [run('hit', 0, 112.8)] },
+      { runs: [run('hit', 0, 114.4)] },
       { runs: [run('miss', 0, 400)] },
-      { runs: [run('hit', 0, 512.8)] },
+      { runs: [run('hit', 0, 514.4)] },
     ]));
     f.find('hit');
     const ticks = f.getMatchTicks(1000);

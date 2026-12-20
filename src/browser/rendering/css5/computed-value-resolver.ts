@@ -735,6 +735,9 @@ function resolveColor(value: string): string {
 export function resolveAllComputedValues(
   computed: Map<string, string>,
   context?: ResolutionContext,
+  /** Entries from this index on are not the element's own: inherited (already computed) up to `inheritedEnd`, then initial. */
+  ownEnd = Infinity,
+  inheritedEnd = ownEnd,
 ): Map<string, string> {
   let ctx = context ?? DEFAULT_CTX;
   // font-size first: the other properties' em (in calc()/min()/max()) are relative to it.
@@ -745,8 +748,13 @@ export function resolveAllComputedValues(
     const n = parseFloat(px);
     if (px.trim().endsWith('px') && isFinite(n)) ctx = { ...ctx, fontSize: n };
   }
+  let i = -1;
   for (const [prop, value] of computed) {
+    i++;
     if (prop === 'font-size') continue;
+    // Inherited values are the parent's computed values; initial ones come resolved, all but currentcolor (and any
+    // function) which depend on this element.
+    if (i >= ownEnd && (i < inheritedEnd || !(value.includes('(') || /currentcolor/i.test(value)))) continue;
     // Custom properties keep their tokens (resolveComputedValue returns them as is). Skipped here:
     // CNN's 1,782 inherited ones made this ~9 million calls per page.
     if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) continue;
