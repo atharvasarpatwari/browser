@@ -774,6 +774,15 @@ describe('CSS5 — Cascade', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('CSS5 — Shorthand Expansion', () => {
+  // NPR's `background: transparent` over an earlier icon background kept the icon, tiled, as a striped square.
+  it('background shorthand resets the longhands it leaves out', () => {
+    const e = expandShorthands(decls(['background', 'transparent']));
+    expect(['background-color', 'background-image', 'background-repeat', 'background-position', 'background-size'].map((p) => declVal(e, p)))
+      .toEqual(['transparent', 'none', 'repeat', '0% 0%', 'auto']);
+    expect(declVal(expandShorthands(decls(['background', 'none'])), 'background-color')).toBe('transparent');
+    expect(declVal(expandShorthands(decls(['background', 'inherit'])), 'background-image')).toBe('inherit');
+  });
+
   it('expands margin shorthand (4 values)', () => {
     const expanded = expandShorthands(decls(['margin', '10px 20px 30px 40px']));
     expect(declVal(expanded, 'margin-top')).toBe('10px');
