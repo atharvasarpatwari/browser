@@ -624,9 +624,9 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
   </div>
   <h1 class="masthead-title">Nova Browser — Documentation Analytics</h1>
   <p class="stat-line">
-    <span><span class="num" id="statDocs">510</span> Documents</span>
+    <span><span class="num" id="statDocs">514</span> Documents</span>
     <span><span class="num" id="statDays">109</span> Days</span>
-    <span><span class="num" id="statTests">90,519</span> Total Suite Tests</span>
+    <span><span class="num" id="statTests">12,240</span> Total Suite Tests</span>
     <span>Generated <span class="num" id="statGenerated">2026-12-20 03:17:26</span></span>
   </p>
 </header>
@@ -662,17 +662,17 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
 </div>
 
 <div class="kpi-row" id="kpis">
-  <div class="kpi cyan glass"><span class="icon">📄</span><div class="value" id="kpiDocs">510</div><div class="label">Total Documents <span class="info" title="Count of all documentation entries in the dataset, including planning docs.">i</span></div></div>
-  <div class="kpi purple glass"><span class="icon">🧪</span><div class="value" id="kpiTests">90,519</div><div class="label">Tests Added <span class="info" title="Sum of automated test cases added across all completed sessions.">i</span></div></div>
-  <div class="kpi red glass"><span class="icon">🐞</span><div class="value" id="kpiRootCauses">1,285</div><div class="label">Root Causes Fixed <span class="info" title="Count of distinct root-cause bugs diagnosed and resolved.">i</span></div></div>
-  <div class="kpi green glass"><span class="icon">📁</span><div class="value" id="kpiFiles">3,327</div><div class="label">Files Touched <span class="info" title="Total files modified plus files newly created across all sessions.">i</span></div></div>
+  <div class="kpi cyan glass"><span class="icon">📄</span><div class="value" id="kpiDocs">514</div><div class="label">Total Documents <span class="info" title="Count of all documentation entries in the dataset, including planning docs.">i</span></div></div>
+  <div class="kpi purple glass"><span class="icon">🧪</span><div class="value" id="kpiTests">12,240</div><div class="label">Tests Added <span class="info" title="Sum of automated test cases added across all completed sessions.">i</span></div></div>
+  <div class="kpi red glass"><span class="icon">🐞</span><div class="value" id="kpiRootCauses">1,290</div><div class="label">Root Causes Fixed <span class="info" title="Count of distinct root-cause bugs diagnosed and resolved.">i</span></div></div>
+  <div class="kpi green glass"><span class="icon">📁</span><div class="value" id="kpiFiles">3,342</div><div class="label">Files Touched <span class="info" title="Total files modified plus files newly created across all sessions.">i</span></div></div>
   <div class="kpi amber glass"><span class="icon">📐</span><div class="value" id="kpiCompliance">~78%</div><div class="label">Avg Spec Compliance <span class="info" title="Average compliance score across HTML5, CSS5, JS engine and DOM/Nav subsystems.">i</span></div></div>
 </div>
 
 <div class="kpi-row secondary">
   <div class="kpi blue glass">
     <span class="icon">⚡</span>
-    <div class="value" id="kpiAvgTests">—</div>
+    <div class="value" id="kpiAvgTests">35</div>
     <div class="label">Avg Tests / Session <span class="info" title="Total tests added divided by number of sessions that added at least one test.">i</span></div>
     <svg class="spark" id="sparkAvg"></svg>
   </div>
@@ -1160,13 +1160,17 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
 
 <script>
 const DOCS = [
+{file:"2026-12-18-analytics-test-counts.md",date:"2026-12-18",title:"Analytics Dashboard — Every Session's Test Count Checked: 155 Zeros Audited, 8 Counts Fixed, 4 Lost Entries Restored, Real Suite Total Shown",category:"UI",tests:0,status:"Completed",rootCauses:2,filesModified:2,filesCreated:1},
+{file:"2026-12-17-analytics-data-refresh.md",date:"2026-12-17",title:"Analytics Dashboard: Unregistered Docs Added, Test Counts Fixed Again, Churn and E2E Refreshed",category:"UI",tests:0,status:"Completed",rootCauses:2,filesModified:3,filesCreated:1},
+{file:"2026-12-17-e2e-dropdown-history-row-retry.md",date:"2026-12-17",title:"E2E: Dropdown History-Row Test Retries the Hover (PR #6 CI)",category:"Testing",tests:0,status:"Completed",rootCauses:0,filesModified:2,filesCreated:1},
+{file:"2026-12-17-nova-inline-image-aspect-ratio-and-floated-grid.md",date:"2026-12-17",title:"BBC's Lead Card: Inline Images Take Their Aspect Ratio; a Floated Grid Shrinks to Its Content",category:"Android",tests:3,status:"Completed",rootCauses:3,filesModified:5,filesCreated:1},
+{file:"2026-12-13-analytics-refresh.md",date:"2026-12-13",title:"Analytics Dashboard — Data Refresh: Fallbacks, Churn Data, 6 Suite-Sized Test Counts Corrected",category:"UI",tests:0,status:"Completed",rootCauses:1,filesModified:3,filesCreated:1},
+{file:"2026-12-18-nova-google-header-tabs.md",date:"2026-12-18",title:"Google Header Tabs (Flex Item Margin, Right Float Measuring)",category:"Android",tests:2,status:"Completed",rootCauses:2,filesModified:4,filesCreated:1,suite:11702},
 {file:"2026-12-20-nova-npr-bbc-tablet-fixes.md",date:"2026-12-20",title:"NPR and BBC Tablet Fixes (Background Shorthand, color-scheme, Script Budget, Stale Paint)",category:"Android",tests:4,status:"Completed",rootCauses:4,filesModified:9,filesCreated:1},
 {file:"2026-12-20-nova-float-min-max-width.md",date:"2026-12-20",title:"Floats Obey min-width / max-width (Wikipedia Infobox)",category:"Android",tests:1,status:"Completed",rootCauses:1,filesModified:4,filesCreated:1},
 {file:"2026-12-20-nova-google-tabs-stale-absolute-boxes.md",date:"2026-12-20",title:"Google Tabs: Stale Absolute Boxes in Shrink-to-Fit",category:"Android",tests:1,status:"Completed",rootCauses:1,filesModified:4,filesCreated:1},
 {file:"2026-12-20-nova-android-check3-2.06-release-pad.md",date:"2026-12-20",title:"Check #3 on the Rebuilt 2.06 Release (Pad)",category:"Android",tests:0,status:"Completed",rootCauses:0,filesModified:2,filesCreated:2},
-{file:"2026-12-18-nova-google-header-tabs.md",date:"2026-12-18",title:"Google Header Tabs (Flex Item Margin, Right Float Measuring)",category:"Android",tests:2,status:"Completed",rootCauses:2,filesModified:4,filesCreated:1},
 {file:"2026-12-18-nova-android-check3-release-apk-emulator.md",date:"2026-12-18",title:"Check #3 on the Emulator With a Signed Release APK",category:"Android",tests:0,status:"Completed",rootCauses:0,filesModified:2,filesCreated:1},
-{file:"2026-12-17-nova-inline-image-aspect-ratio-and-floated-grid.md",date:"2026-12-17",title:"Inline Image Aspect Ratio and Floated Grid (BBC)",category:"Android",tests:3,status:"Completed",rootCauses:3,filesModified:4,filesCreated:1},
 {file:"2026-12-17-omnibox-late-blur-hide.md",date:"2026-12-17",title:"Omnibox Dropdown Hidden by a Stale Blur Timer (Flaky 'dropdown rows' E2E)",category:"UI",tests:1,status:"Completed",rootCauses:1,filesModified:4,filesCreated:1},
 {file:"2026-12-16-ci-gate-typecheck-lint-fix.md",date:"2026-12-16",title:"CI Gate Green Again: Unused Service-Worker Files Removed, Lint Errors Fixed",category:"Tooling",tests:1,status:"Completed",rootCauses:3,filesModified:77,filesCreated:1},
 {file:"2026-12-16-pr13-merge-main-conflicts.md",date:"2026-12-16",title:"PR #13: Merge main, Resolve Conflicts",category:"Docs",tests:0,status:"Completed",rootCauses:2,filesModified:3,filesCreated:1},
@@ -1188,18 +1192,18 @@ const DOCS = [
 {file:"2026-12-06-nova-windows-smoke-test.md",date:"2026-12-06",title:"Windows App Smoke Test: E2E 20 of 21, Packaged App Healthy; Downloads Broken Since the 11-29 Merge",category:"Windows",tests:21,status:"Completed",rootCauses:1,filesModified:0,filesCreated:1},
 {file:"2026-12-06-nova-offline-site-fixes-google-cnn-microsoft.md",date:"2026-12-06",title:"Offline Site Sweep: Google, CNN, Microsoft Script Errors Fixed (Destructuring Assignment, CSS, element.attributes, Stale querySelector, …); BBC Needs Proxy",category:"JavaScript",tests:10,status:"Completed",rootCauses:8,filesModified:8,filesCreated:2},
 {file:"2026-12-05-nova-todo-sweep-crlf-statics-tla.md",date:"2026-12-05",title:"To-Do Sweep: CRLF Tag Parsing, Inherited Class Statics (MDN Lit), Module Top-Level Await; Bing Not Reproducible",category:"JavaScript",tests:6,status:"Completed",rootCauses:3,filesModified:9,filesCreated:2},
-{file:"2026-12-01-tsc-service-worker-idb-dead-code.md",date:"2026-12-01",title:"Remove Dead src/browser/service-worker/ (Phantom idb Dependency) — 19 tsc Errors Fixed",category:"Architecture",tests:10256,status:"Completed",rootCauses:1,filesModified:2,filesCreated:1},
+{file:"2026-12-01-tsc-service-worker-idb-dead-code.md",date:"2026-12-01",title:"Remove Dead src/browser/service-worker/ (Phantom idb Dependency) — 19 tsc Errors Fixed",category:"Architecture",tests:0,status:"Completed",rootCauses:1,filesModified:2,filesCreated:1},
 {file:"2026-12-11-nova-pad-cnn-error-google-timeout.md",date:"2026-12-11",title:"Pad: CNN \"undefined is not a function!\" and Google xjs Timeout Fixed (Function.call, String Search Positions, document.styleSheets, Selector Lists, Array/String Method Tables)",category:"JavaScript",tests:9,status:"Completed",rootCauses:8,filesModified:9,filesCreated:2},
 {file:"2026-12-11-nova-pad-site-errors-microsoft-cnn.md",date:"2026-12-11",title:"Pad Script Errors Fixed: Microsoft /echo Page, CNN (Named Function Expressions, Constructor Throws, new.target, jQuery Needs)",category:"JavaScript",tests:16,status:"Completed",rootCauses:11,filesModified:7,filesCreated:3},
 {file:"2026-12-11-nova-todo-check-crlf-live-and-done-flags.md",date:"2026-12-11",title:"To-Do Check (12-11 List): Pad Script Errors, Memory and Timings; MDN CRLF Test on the Live Branch; To-Do Feed Can Mark Tasks Done",category:"Testing",tests:0,status:"Completed",rootCauses:1,filesModified:3,filesCreated:1},
 {file:"2026-12-10-nova-array-length-html-crlf.md",date:"2026-12-10",title:"Array Index Writes Grow length; CRLF HTML Normalized Before Tokenizing",category:"JavaScript",tests:5,status:"Completed",rootCauses:2,filesModified:6,filesCreated:2},
 {file:"2026-12-01-nova-android-r8-release-smoke-test.md",date:"2026-12-01",title:"R8 Release APK Signed and Smoke-Tested (Emulator)",category:"Android",tests:10,status:"Completed",rootCauses:0,filesModified:0,filesCreated:1},
-{file:"2026-12-01-nova-bigint-and-dialog-element.md",date:"2026-12-01",title:"BigInt, HTMLDialogElement and AbortSignal",category:"JavaScript",tests:11543,status:"Completed",rootCauses:6,filesModified:7,filesCreated:2},
+{file:"2026-12-01-nova-bigint-and-dialog-element.md",date:"2026-12-01",title:"BigInt, HTMLDialogElement and AbortSignal",category:"JavaScript",tests:4,status:"Completed",rootCauses:6,filesModified:7,filesCreated:2},
 {file:"2026-12-01-nova-emulator-site-check-modules-xhr.md",date:"2026-12-01",title:"Site Check After ES Modules / XHR / DOM API Fixes (Emulator; Pad Pending)",category:"Android",tests:0,status:"In Progress",rootCauses:0,filesModified:0,filesCreated:1},
 {file:"2026-12-01-nova-mem-same-tab-script.md",date:"2026-12-01",title:"Memory Check Script mem-same-tab.mjs Restored (Pad Re-run Pending)",category:"Android",tests:0,status:"In Progress",rootCauses:0,filesModified:0,filesCreated:2},
-{file:"2026-12-01-nova-document-queryselector-head.md",date:"2026-12-01",title:"BBC Couldn't Find a Style Target: document.querySelector Searched From body",category:"JavaScript",tests:11539,status:"Completed",rootCauses:1,filesModified:1,filesCreated:2},
-{file:"2026-12-01-nova-ad-blocker-first-party-path-rules.md",date:"2026-12-01",title:"Microsoft: Own Scripts Blocked by the Generic /banner/ Rule (Sweep #9)",category:"Security",tests:11538,status:"Completed",rootCauses:1,filesModified:2,filesCreated:2},
-{file:"2026-11-30-nova-media-query-em-units.md",date:"2026-11-30",title:"Media Queries in em/rem (Plan Items 2.17 Gauge, 2.18 See the Tested Setups)",category:"Rendering",tests:11520,status:"Completed",rootCauses:1,filesModified:1,filesCreated:2},
+{file:"2026-12-01-nova-document-queryselector-head.md",date:"2026-12-01",title:"BBC Couldn't Find a Style Target: document.querySelector Searched From body",category:"JavaScript",tests:1,status:"Completed",rootCauses:1,filesModified:1,filesCreated:2},
+{file:"2026-12-01-nova-ad-blocker-first-party-path-rules.md",date:"2026-12-01",title:"Microsoft: Own Scripts Blocked by the Generic /banner/ Rule (Sweep #9)",category:"Security",tests:2,status:"Completed",rootCauses:1,filesModified:2,filesCreated:2},
+{file:"2026-11-30-nova-media-query-em-units.md",date:"2026-11-30",title:"Media Queries in em/rem (Plan Items 2.17 Gauge, 2.18 See the Tested Setups)",category:"Rendering",tests:1,status:"Completed",rootCauses:1,filesModified:1,filesCreated:2},
 {file:"2026-11-29-merge-main-into-live-engine-branch.md",date:"2026-11-29",title:"Merge origin/main into claude/ecstatic-fermi-f08bd5 (PR #13 Reconciliation, 18 Conflicts)",category:"Git",tests:0,status:"Completed",rootCauses:0,filesModified:18,filesCreated:1},
 {file:"2026-11-29-nova-invalidation-values-and-flex-zero-size.md",date:"2026-11-29",title:"Invalidation by Attribute Values, Decoded Class Escapes, Flex Zero-Size Leak; Regression Run (CNN style2 4.3 s to 83 ms offline)",category:"Performance",tests:2,status:"Completed",rootCauses:3,filesModified:3,filesCreated:0},
 {file:"2026-11-27-nova-attribute-invalidation.md",date:"2026-11-27",title:"Attribute Invalidation — Class and Inline-Style Changes Restyle Only What They Can Affect; Grid Stretch Sizes Restored",category:"Performance",tests:4,status:"Completed",rootCauses:5,filesModified:4,filesCreated:1},
@@ -1217,11 +1221,11 @@ const DOCS = [
 {file:"2026-11-24-nova-xhr-fonts-parse-error-url.md",date:"2026-11-24",title:"XMLHttpRequest Constructor Fixed (all page XHR), document.fonts, Regex After ${ in Templates, Parse Errors Name Their Script",category:"JavaScript",tests:5,status:"Completed",rootCauses:4,filesModified:5,filesCreated:1},
 {file:"2026-11-23-nova-memory-page-cleanup-hardening.md",date:"2026-11-23",title:"Memory Follow-up — Page Cleanup Registry, BroadcastChannel & Animation Registry Freed, console.assert Visible, CDP Client Fragments",category:"Performance",tests:2,status:"Completed",rootCauses:4,filesModified:6,filesCreated:0},
 {file:"2026-11-22-nova-android-memory-leaks-gpu-and-page-scripts.md",date:"2026-11-22",title:"Memory Leaks Fixed — Discarded GPU Work (800 MB GL) and Replaced Pages Kept Alive (DomTree listener, history, shared prototypes, DevTools console)",category:"Performance",tests:7,status:"Completed",rootCauses:6,filesModified:9,filesCreated:1},
-{file:"2026-11-22-full-test-sweep-open-root-causes.md",date:"2026-11-22",title:"Full Test Sweep — Open Root Causes (memory growth, ES modules, XHR events, document.fonts, Bing/CNN/Microsoft)",category:"Testing",tests:11647,status:"Completed",rootCauses:18,filesModified:2,filesCreated:1},
+{file:"2026-11-22-full-test-sweep-open-root-causes.md",date:"2026-11-22",title:"Full Test Sweep — Open Root Causes (memory growth, ES modules, XHR events, document.fonts, Bing/CNN/Microsoft)",category:"Testing",tests:0,status:"Completed",rootCauses:18,filesModified:2,filesCreated:1},
 {file:"2026-11-18-analytics-visual-reframe.md",date:"2026-11-18",title:"Analytics Dashboard — Visual Reframe: Editorial Masthead & Color-Capped KPI Cards",category:"UI",tests:1,status:"Completed",rootCauses:0,filesModified:1,filesCreated:1},
 {file:"2026-11-08-restore-auto-todos-merge.md",date:"2026-11-08",title:"Restore the Nightly Auto-To-Do Merge the main Reconciliation Dropped",category:"Tooling",tests:1,status:"Completed",rootCauses:1,filesModified:1,filesCreated:1},
 {file:"2026-11-05-nova-android-emulator-test-results.md",date:"2026-11-05",title:"Nova Android — Emulator Test Results (WHPX, Renderer Crash Recovery, Geolocation)",category:"Android",tests:23,status:"Completed",rootCauses:2,filesModified:3,filesCreated:1},
-{file:"2026-11-04-main-reconciliation.md",date:"2026-11-04",title:"Reconciling the Two Diverged main Histories — Merge, Dead-Code Purge Fallout, Clean-Clone Fix",category:"Architecture",tests:10255,status:"Completed",rootCauses:4,filesModified:13,filesCreated:5},
+{file:"2026-11-04-main-reconciliation.md",date:"2026-11-04",title:"Reconciling the Two Diverged main Histories — Merge, Dead-Code Purge Fallout, Clean-Clone Fix",category:"Architecture",tests:0,status:"Completed",rootCauses:4,filesModified:13,filesCreated:5},
 {file:"2026-11-04-project-gap-audit.md",date:"2026-11-04",title:"Project Gap Audit — Repository, Build, Security & Documented Deferrals",category:"Architecture",tests:0,status:"Completed",rootCauses:0,filesModified:1,filesCreated:1},
 {file:"2026-11-01-analytics-editorial-restyle.md",date:"2026-11-01",title:"Analytics Dashboard — Editorial Restyle, Space Grotesk, Cadence & Recent Sessions",category:"UI",tests:1,status:"Completed",rootCauses:0,filesModified:1,filesCreated:1},
 {file:"2026-07-18-application-bootstrap-wiring.md",date:"2026-07-18",title:"Application Bootstrap Wiring",category:"Architecture",tests:14,status:"Completed",rootCauses:0,filesModified:3,filesCreated:2},
@@ -1378,7 +1382,7 @@ const DOCS = [
 {file:"2026-08-01-android-icon-and-standalone-refresh.md",date:"2026-08-01",title:"Android Launcher Icon + Standalone Refresh",category:"UI",tests:0,status:"Completed",rootCauses:4,filesModified:4,filesCreated:2},
 {file:"2026-08-01-android-mobile-build-verification.md",date:"2026-08-01",title:"Android Mobile Build Verification",category:"UI",tests:0,status:"Completed",rootCauses:0,filesModified:0,filesCreated:0},
 {file:"2026-08-01-electron-ui-mount-fix.md",date:"2026-08-01",title:"Electron UI Mount Fix",category:"JavaScript",tests:0,status:"Completed",rootCauses:2,filesModified:2,filesCreated:0},
-{file:"2026-08-01-gap-implementations.md",date:"2026-08-01",title:"Gap Implementations",category:"Rendering",tests:0,status:"Completed",rootCauses:4,filesModified:5,filesCreated:1},
+{file:"2026-08-01-gap-implementations.md",date:"2026-08-01",title:"Gap Implementations",category:"Rendering",tests:11,status:"Completed",rootCauses:4,filesModified:5,filesCreated:1},
 {file:"2026-08-01-js-runtime-web-api-fixes.md",date:"2026-08-01",title:"JS Runtime Web API Fixes",category:"JavaScript",tests:0,status:"Completed",rootCauses:3,filesModified:5,filesCreated:1},
 {file:"2026-08-01-mobile-android-integration-summary.md",date:"2026-08-01",title:"Mobile Android Integration Summary",category:"UI",tests:0,status:"Completed",rootCauses:0,filesModified:0,filesCreated:0},
 {file:"2026-08-01-protocols-and-rendering-inventory.md",date:"2026-08-01",title:"Protocols & Rendering Tools Inventory",category:"Architecture",tests:0,status:"Completed",rootCauses:0,filesModified:0,filesCreated:0},
@@ -1734,7 +1738,8 @@ function animateCount(el,endValue,opts){
 
   animateCount(document.getElementById('statDocs'),totalDocs);
   animateCount(document.getElementById('statDays'),uniqueDays);
-  animateCount(document.getElementById('statTests'),totalTests);
+  const suiteRun=DOCS.filter(d=>d.suite).sort((a,b)=>a.date.localeCompare(b.date)||a.suite-b.suite).pop();
+  if(suiteRun){const el=document.getElementById('statTests');animateCount(el,suiteRun.suite);el.parentNode.title='Tests in the latest full npx vitest run logged in doc/: '+suiteRun.suite.toLocaleString('en-US')+' on '+suiteRun.date+' ('+suiteRun.file+')';}
   document.getElementById('statGenerated').textContent=lastDate+' '+GEN_TIME;
 })();
 
