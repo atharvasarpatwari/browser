@@ -1648,7 +1648,12 @@ class LayoutEngine implements ILayoutEngine {
         item.flexBasis = this.resolveLength(basis, fontSize, availableWidth);
       } else {
         const rawMain = childStyle.get(isHorizontal ? 'width' : 'height');
-        if (rawMain && rawMain !== 'auto' && !(isHorizontal && this.cyclicPercentage(rawMain))) item.flexBasis = rc(isHorizontal ? 'width' : 'height', '0');
+        // A column item's percentage height resolves against the column's definite height, and is auto when
+        // there is none (CSS 2.2 §10.5). It resolved against the width: CNN's `height: 100%` lead video in an
+        // auto-height column was as tall as it was wide (a 442 px square, blank above the headline).
+        const pctColumn = !isHorizontal && !!rawMain && rawMain.includes('%');
+        if (pctColumn && columnMainSize !== null && /^[\d.]+%$/.test(rawMain!.trim())) item.flexBasis = columnMainSize * parseFloat(rawMain!) / 100;
+        else if (rawMain && rawMain !== 'auto' && !pctColumn && !(isHorizontal && this.cyclicPercentage(rawMain))) item.flexBasis = rc(isHorizontal ? 'width' : 'height', '0');
         else autoBasis = true;
       }
       // flex-basis:auto with width:auto is the item's max-content width (CSS Flexbox §9.2.3.E).

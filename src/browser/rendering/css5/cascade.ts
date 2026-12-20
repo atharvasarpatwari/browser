@@ -1370,6 +1370,10 @@ const BLOCK_ELEMENTS = new Set([
 ]);
 
 /** CSS Display §2.7 blockification of inline-level display types. */
+/** Intrinsic sizing keywords; in the block axis they behave as the property's initial value (CSS Sizing 3 §3.2). */
+const INTRINSIC_SIZE_KEYWORD = /^\s*(-webkit-|-moz-)?(fit-content|min-content|max-content)(\(.*\))?\s*$/;
+const BLOCK_AXIS_SIZES: ReadonlyArray<readonly [string, string]> = [['height', 'auto'], ['min-height', 'auto'], ['max-height', 'none']];
+
 const BLOCKIFY: Readonly<Record<string, string>> = {
   'inline': 'block', 'inline-block': 'block', 'run-in': 'block', 'inline-flex': 'flex', 'inline-grid': 'grid',
   'inline-table': 'table', 'table-row-group': 'block', 'table-header-group': 'block', 'table-footer-group': 'block',
@@ -2261,6 +2265,15 @@ export function computeComputedStyles(
     const d = computed.get('display') ?? 'inline';
     const blockified = BLOCKIFY[d];
     if (blockified) computed.set('display', blockified);
+  }
+
+  // CSS Sizing 3 §3.2: in the block axis, min-content / max-content / fit-content heights behave as their
+  // initial value (height and min-height auto, max-height none). Layout resolved them as lengths, to 0:
+  // CNN's sticky header (`height: fit-content; min-height: 40px`) was 40 px tall, not its 318 px of content,
+  // so the page started under its 276 px ad slot and the top of the home page was blank on the tablet.
+  for (const [prop, initial] of BLOCK_AXIS_SIZES) {
+    const v = computed.get(prop);
+    if (v !== undefined && INTRINSIC_SIZE_KEYWORD.test(v)) computed.set(prop, initial);
   }
 
   // CSS Backgrounds §3.3: a border-*-width computes to 0 when its style is none or hidden.

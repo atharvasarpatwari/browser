@@ -1294,6 +1294,9 @@ const SITE_HIDING_SELECTORS: ReadonlyArray<readonly [site: string, selectors: re
   // an empty grey block under the menu.
   ['bbc.com', ['[data-component="ad-slot"]']],
   ['bbc.co.uk', ['[data-component="ad-slot"]']],
+  // CNN reserves its top ad in the sticky header (`.ad-slot-header__wrapper{min-height:276px}`, #0c0c0c at 1024 px and
+  // up): with the ad blocked it stayed, a black band over the top of the home page on the tablet.
+  ['cnn.com', ['.ad-slot-header__wrapper']],
   ['youtube.com', ['ytm-promoted-sparkles-web-renderer', 'ytm-promoted-video-renderer', 'ytm-companion-ad-renderer',
     'ad-slot-renderer', 'ytm-ad-slot-renderer', '.ytp-ad-overlay-container']],
 ];
