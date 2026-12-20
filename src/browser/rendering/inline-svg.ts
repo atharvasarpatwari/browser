@@ -61,7 +61,7 @@ function ruleStyle(el: DomElement): string {
   return out.join(';');
 }
 
-function serializeElement(el: DomElement, extra = ''): string {
+function serializeElement(el: DomElement, extra = '', defs = ''): string {
   const tag = cased(el.tagName.toLowerCase());
   if (tag === 'script' || tag === 'foreignObject') return '';
   let attrs = '';
@@ -71,7 +71,39 @@ function serializeElement(el: DomElement, extra = ''): string {
   }
   // The root's style comes in `extra`; a shape's is its rules' values, then its own style attribute (which wins).
   const style = extra ? '' : [ruleStyle(el), own].filter(Boolean).join(';');
-  return `<${tag}${attrs}${style ? ` style="${esc(style)}"` : ''}${extra}>${serializeChildren(el)}</${tag}>`;
+  return `<${tag}${attrs}${style ? ` style="${esc(style)}"` : ''}${extra}>${defs}${serializeChildren(el)}</${tag}>`;
+}
+
+/**
+ * The elements outside `svg` that its `<use href="#id">`s point at (an icon sprite elsewhere in the page), and those
+ * they point at in turn. The image is a standalone document, so without them it drew nothing: NPR's play buttons.
+ * ponytail: walks the page once per such reference; index the ids if pages with many sprite icons get slow.
+ */
+function externalRefs(svg: DomElement): DomElement[] {
+  const refs = (el: DomElement, out: string[]): string[] => {
+    const href = el.tagName.toLowerCase() === 'use' ? el.attributes.get('href') ?? el.attributes.get('xlink:href') : undefined;
+    if (href?.startsWith('#')) out.push(href.slice(1));
+    for (const c of el.children) if (c.nodeType === 'element') refs(c as DomElement, out);
+    return out;
+  };
+  const byId = (n: DomNode, id: string): DomElement | null => {
+    if (n.nodeType === 'element' && (n as DomElement).attributes.get('id') === id) return n as DomElement;
+    for (const c of (n as DomElement).children ?? []) { const f = byId(c, id); if (f) return f; }
+    return null;
+  };
+  let top: DomNode = svg;
+  while (top.parent) top = top.parent;
+  const todo = refs(svg, []);
+  const seen = new Set<string>();
+  const found: DomElement[] = [];
+  while (todo.length > 0) {
+    const id = todo.pop()!;
+    if (seen.has(id) || byId(svg, id)) continue;
+    seen.add(id);
+    const el = byId(top, id);
+    if (el) { found.push(el); refs(el, todo); }
+  }
+  return found;
 }
 
 /**
@@ -88,8 +120,12 @@ export function serializeInlineSvg(svg: DomElement, width: number, height: numbe
     .map((p) => [p, style?.get(p)] as const)
     .filter(([, v]) => v && v !== 'initial')
     .map(([p, v]) => `${p}:${v}`).join(';');
-  const extra = ` xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"${css ? ` style="${esc(css)}"` : ''}`;
-  return serializeElement(root, extra);
+  const ns = ' xmlns="http://www.w3.org/2000/svg"';
+  const extra = `${ns} width="${width}" height="${height}"${css ? ` style="${esc(css)}"` : ''}`;
+  const defs = externalRefs(svg).map((el) => serializeElement(el)).join('');
+  const out = serializeElement(root, extra, defs ? `<defs>${defs}</defs>` : '');
+  // xlink:href needs its namespace declared in a standalone document, which HTML never asked for: the image failed to parse.
+  return out.includes(' xlink:') && !out.includes('xmlns:xlink') ? out.replace(ns, `${ns} xmlns:xlink="http://www.w3.org/1999/xlink"`) : out;
 }
 
 /** Outermost `<svg>` elements in document order. */

@@ -20,8 +20,8 @@ android {
         applicationId "com.nova.browser"
         minSdk 26
         targetSdk 34
-        versionCode 117
-        versionName "2.16"
+        versionCode 118
+        versionName "2.17"
         resourceConfigurations += ['en']
     }
 

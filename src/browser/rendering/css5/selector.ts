@@ -308,19 +308,23 @@ function matchesDynamicPseudoClass(element: SelectableElement, name: string): bo
 
 function matchesStructuralPseudoClass(element: SelectableElement, name: string, value: string | null): boolean {
   const siblings = element.parent ? element.parent.children : [];
-  const sameTypeSiblings = element.parent
-    ? siblings.filter(s => s.tagName.toLowerCase() === element.tagName.toLowerCase())
-    : [];
-  const idx = siblings.indexOf(element);
-  const typeIdx = sameTypeSiblings.indexOf(element);
+  // Each case works out only what it needs. Every check (even :first-child, :lang, :empty) used to copy and filter
+  // the sibling list and search it twice: O(siblings) per check, O(n²) over a long list. On the tablet it was
+  // 1.25 s of Wikipedia's Moon article (its hundreds of references are one list).
+  const tag = element.tagName.toLowerCase();
+  const sameType = (): readonly SelectableElement[] => (element.parent ? siblings.filter((s) => s.tagName.toLowerCase() === tag) : []);
 
   switch (name) {
-    case 'first-child':  return idx === 0;
-    case 'last-child':   return idx === siblings.length - 1;
-    case 'first-of-type': return typeIdx === 0;
-    case 'last-of-type':  return typeIdx === sameTypeSiblings.length - 1;
+    case 'first-child':  return siblings[0] === element;
+    case 'last-child':   return element.parent ? siblings[siblings.length - 1] === element : true;
+    case 'first-of-type': return element.parent ? siblings.find((s) => s.tagName.toLowerCase() === tag) === element : false;
+    case 'last-of-type': {
+      if (!element.parent) return true;
+      for (let i = siblings.length - 1; i >= 0; i--) if (siblings[i]!.tagName.toLowerCase() === tag) return siblings[i] === element;
+      return false;
+    }
     case 'only-child':    return siblings.length === 1 || !element.parent;
-    case 'only-of-type':  return sameTypeSiblings.length === 1 || !element.parent;
+    case 'only-of-type':  return sameType().length === 1 || !element.parent;
 
     case 'nth-child':
     case 'nth-last-child': {
@@ -329,7 +333,7 @@ function matchesStructuralPseudoClass(element: SelectableElement, name: string, 
       const of = /^(.*?)\s+of\s+(.+)$/i.exec(value.trim());
       const anb = parseAnB(of ? of[1]! : value);
       if (!anb) return false;
-      let pool = siblings;
+      let pool: readonly SelectableElement[] = siblings;
       if (of) {
         const filter = parseSelectorListCached(of[2]!);
         if (!filter || !matchesSelectorList(element, filter)) return false;
@@ -351,14 +355,15 @@ function matchesStructuralPseudoClass(element: SelectableElement, name: string, 
       if (!value) return false;
       const anb = parseAnB(value);
       if (!anb) return false;
-      const pos = typeIdx + 1; // 1-based
+      const pos = sameType().indexOf(element) + 1; // 1-based
       return matchesAnB(anb, pos);
     }
     case 'nth-last-of-type': {
       if (!value) return false;
       const anb = parseAnB(value);
       if (!anb) return false;
-      const pos = sameTypeSiblings.length - typeIdx;
+      const same = sameType();
+      const pos = same.length - same.indexOf(element);
       return matchesAnB(anb, pos);
     }
 

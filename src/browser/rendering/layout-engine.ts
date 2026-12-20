@@ -701,6 +701,7 @@ class LayoutEngine implements ILayoutEngine {
     const clips = collapsed || (hasHeight && !['visible', undefined].includes(style.get('overflow-y') ?? style.get('overflow')));
     const contentHeight = this.clampContentHeight(style, clips ? specifiedContentHeight : Math.max(specifiedContentHeight, childY - contentY),
       resolve, boxSizing, paddingTop + paddingBottom + borderTop + borderBottom);
+    if (!/^(inline-)?(flex|grid)$/.test(fmtType)) this.centreButtonContent(node, contentHeight, childY - contentY);
 
     // ── Update LayoutBox with final height ───────────────────────────────
     box.height = contentHeight + paddingTop + paddingBottom + borderTop + borderBottom;
@@ -1720,12 +1721,13 @@ class LayoutEngine implements ILayoutEngine {
     }
 
     // ── Create flex context and resolve main sizes ──────────────────────
-    const flexCtx = new FlexFormattingContext({
+    const flexOptions = {
       direction, wrap, justifyContent, alignItems, alignContent,
       mainAxisGap, crossAxisGap,
       availableMainSize: isHorizontal ? availableWidth : columnMainSize!,
       availableCrossSize,
-    });
+    };
+    const flexCtx = new FlexFormattingContext(flexOptions);
 
     for (const item of flexItems) flexCtx.addItem(item);
     flexCtx.resolveMainSizes();
@@ -1794,6 +1796,17 @@ class LayoutEngine implements ILayoutEngine {
 
     // ── Update cross sizes from actual layout ───────────────────────────
     flexCtx.updateCrossSizesFromLayout();
+
+    // An auto-height row is its lines' height clamped by min-/max-height, and its lines are placed in that (CSS Flexbox
+    // §9.4 steps 8 and 15). They kept their content height, so NPR's `min-height: 30px; align-items: center` audio
+    // buttons centred their label in its own 21px and left it at the top of the button.
+    if (isHorizontal && availableCrossSize === null) {
+      const lines = flexCtx.getTotalCrossSize();
+      const frameV = resolve('padding-top', style.get('padding') ?? '0') + resolve('padding-bottom', style.get('padding') ?? '0')
+        + this.parseBorderWidth(style.get('border-top-width') ?? '0') + this.parseBorderWidth(style.get('border-bottom-width') ?? '0');
+      const clamped = this.clampContentHeight(style, lines, resolve, style.get('box-sizing') ?? 'content-box', frameV);
+      if (clamped !== lines) flexOptions.availableCrossSize = clamped;
+    }
 
     // ── Recompute positions with correct cross sizes ────────────────────
     flexCtx.computePositions();
@@ -2025,6 +2038,9 @@ class LayoutEngine implements ILayoutEngine {
       columnGap: colGap, rowGap: rowGap,
       availableWidth: availableWidth,
       availableHeight,
+      minHeight: availableHeight === null ? this.clampContentHeight(style, 0, resolve, style.get('box-sizing') ?? 'content-box',
+        resolve('padding-top', style.get('padding') ?? '0') + resolve('padding-bottom', style.get('padding') ?? '0')
+        + this.parseBorderWidth(style.get('border-top-width') ?? '0') + this.parseBorderWidth(style.get('border-bottom-width') ?? '0')) : undefined,
       fontSize,
       justifyItems: justifyContent,
       alignItems,
@@ -2085,6 +2101,10 @@ class LayoutEngine implements ILayoutEngine {
           - item.paddingTop - item.paddingBottom;
         origStyle.set('height', `${Math.max(0, stretchHeight)}px`);
       }
+      // A percentage height is of the grid area, the item's containing block (CSS Grid §6.1). It was of the container's
+      // auto height, so auto: the `height: 100%; align-items: center` content of NPR's audio buttons stayed at the top.
+      const rawH = origStyle?.get('height');
+      if (origStyle && rawH && /^[\d.]+%$/.test(rawH.trim())) origStyle.set('height', `${item.areaHeight * parseFloat(rawH) / 100}px`);
 
       // Layout at a neutral position — dimensions are what matter
       this.layoutNode(
@@ -2442,7 +2462,9 @@ class LayoutEngine implements ILayoutEngine {
     const inlineBox = {
       element: el,
       box,
-      baselineOffset: elFontSize * 0.8,
+      // Placed like text of its font (half-leading included), so an image keeps its place beside the line's text.
+      // ponytail: a replaced box's baseline is its bottom edge (CSS 2.2 §10.8.1); top-aligning keeps old layouts.
+      baselineOffset: (lineHeight - elFontSize) / 2 + elFontSize * 0.8,
       isAnonymous: false,
       lineAlign: va === 'middle' || va === 'top' || va === 'bottom' ? va as 'middle' | 'top' | 'bottom' : undefined,
     };
@@ -2580,13 +2602,16 @@ class LayoutEngine implements ILayoutEngine {
       contentHeight = Math.max(0, childBottom - childY);
     }
     contentHeight = this.clampContentHeight(elStyle, contentHeight, resolve, boxSizing, padT + padB + borderT + borderB);
+    if (innerDisplay !== 'inline-flex' && innerDisplay !== 'inline-grid') this.centreButtonContent(el, contentHeight, childBottom - childY);
 
     box.width = borderL + padL + innerWidth + padR + borderR;
     box.height = borderT + padT + Math.max(0, contentHeight) + padB + borderB;
 
     const va = elStyle.get('vertical-align');
     const lineAlign = va === 'middle' || va === 'top' || va === 'bottom' ? va : undefined;
-    ifc.addBox({ element: el, box, baselineOffset: Math.min(box.height, elFontSize * 0.8 + borderT + padT), isAnonymous: false, lineAlign },
+    // Its first line's baseline, half-leading included, like the text beside it.
+    const firstBaseline = (this.resolveLineHeight(elStyle, elFontSize) - elFontSize) / 2 + elFontSize * 0.8;
+    ifc.addBox({ element: el, box, baselineOffset: Math.min(box.height, firstBaseline + borderT + padT), isAnonymous: false, lineAlign },
       !!el.parent && el.parent.nodeType === 'element' && noWrap(el.parent as DomElement));
     this.pendingInlineBlocks.push(el);
   }
@@ -2727,10 +2752,11 @@ class LayoutEngine implements ILayoutEngine {
         && !REPLACED_TAGS.has(node.tagName.toLowerCase()) && !['grid', 'inline-grid', 'flex', 'inline-flex'].includes(parentDisplay ?? '');
       // Its right margin is part of the content's extent (an auto margin isn't: it takes free space).
       // Left out, MDN's breadcrumb chevron (`margin-inline: .25rem`) measured 4px short, the list
-      // shrank its first item and "Web" broke between letters.
+      // shrank its first item and "Web" broke between letters. A box filling the line keeps it too: NPR's
+      // `display: flex; margin: 0 15px` Donate button measured 15px short and its label ran out of it.
       const mr = style?.get('margin-right') === 'auto' ? 0 : Math.max(0, b.marginRight);
       if (!fills) return Math.max(right, b.x + b.width + mr);
-      return right > 0 ? right + b.paddingRight + b.borderRight : b.x + b.paddingLeft + b.borderLeft + b.paddingRight + b.borderRight;
+      return (right > 0 ? right + b.paddingRight + b.borderRight : b.x + b.paddingLeft + b.borderLeft + b.paddingRight + b.borderRight) + mr;
     };
     return visit(el);
   }
@@ -2746,6 +2772,15 @@ class LayoutEngine implements ILayoutEngine {
       const box = this.layoutBoxes.get(el.domId);
       if (box) this.translateContent(el, box.x, box.y);
     }
+  }
+
+  /**
+   * A <button> centres its content in its height (HTML §15.5.13; Chrome's anonymous button box is
+   * `align-content: safe center`). NPR's `min-height: 30px` audio buttons, blockified flex items,
+   * drew their 21px label at the top. Flex and grid buttons align their own items, so callers skip them.
+   */
+  private centreButtonContent(el: DomElement, contentHeight: number, laid: number): void {
+    if (el.tagName.toLowerCase() === 'button' && !skipsChildLayout(el) && contentHeight > laid) this.translateContent(el, 0, (contentHeight - laid) / 2);
   }
 
   private translateContent(el: DomElement, dx: number, dy: number): void {

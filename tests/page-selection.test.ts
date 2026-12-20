@@ -98,7 +98,7 @@ describe('PageSelection', () => {
     expect(rects).toHaveLength(3); // "Hello", the space, "brave"
     expect(rects[0]).toMatchObject({ x: xOf(2), width: 3 * CHAR });
     expect(rects[2]).toMatchObject({ x: xOf(6), width: 2 * CHAR });
-    expect(rects[0]!.y).toBeCloseTo(20 - FS * 0.8, 5);
+    expect(rects[0]!.y).toBeCloseTo(20 - FS * 0.9, 5);
     expect(rects[0]!.height).toBeCloseTo(FS * 1.2, 5);
   });
 

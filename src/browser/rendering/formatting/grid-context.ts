@@ -274,6 +274,8 @@ export interface GridFormattingContextOptions {
   availableWidth: number;
   /** Container available height (content area), or null if auto. */
   availableHeight: number | null;
+  /** An auto height's min-height (content area): auto rows still stretch to fill it (CSS Grid §11.8). */
+  minHeight?: number;
   /** Container font-size for resolving em/rem. */
   fontSize: number;
   /** justify-items for the grid container. */
@@ -557,6 +559,14 @@ export class GridFormattingContext {
       const frs = tracks.filter(isFr);
       const perFr = frs.reduce((m, t) => Math.max(m, t.baseSize / (parseFloat(t.def) || 1)), 0);
       for (const t of frs) t.baseSize = perFr * (parseFloat(t.def) || 1);
+      // An auto height with a min-height: auto rows stretch to fill that (CSS Grid §11.8). They kept their content
+      // height, so NPR's `display: inline-grid; min-height: 30px` audio buttons drew their label at the top.
+      const floor = axis === 'height' ? this.options.minHeight : undefined;
+      if (floor && (!content || content === 'normal' || content === 'stretch')) {
+        const autos = tracks.filter((t, i) => isAuto(t) && !collapsed.has(i));
+        const left = floor - gaps - tracks.reduce((n, t) => n + t.baseSize, 0);
+        if (autos.length > 0 && left > 0) for (const t of autos) t.baseSize += left / autos.length;
+      }
     }
     for (const t of tracks) t.size = t.baseSize;
   }

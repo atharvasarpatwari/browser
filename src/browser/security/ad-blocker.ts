@@ -1290,6 +1290,10 @@ const SITE_HIDING_SELECTORS: ReadonlyArray<readonly [site: string, selectors: re
   ['bing.com', ['li.b_ad', '.b_adTop', '.b_adBottom', '.b_adLastChild', '#b_ads_magazine_container', '.sb_adsWv2', '#b_results .ads']],
   ['duckduckgo.com', ['.result--ad', '[data-testid="ad"]', 'li[data-layout="ad"]', '.badge--ad', '#ads']],
   ['search.yahoo.com', ['.searchCenterTopAds', '.searchCenterBottomAds', '.searchRightTopAds', '.searchRightBottomAds']],
+  // BBC reserves each ad's box (`.eUnTEB{background-color:#f6f6f6;height:278px}` at the top): with the ad blocked it stayed,
+  // an empty grey block under the menu.
+  ['bbc.com', ['[data-component="ad-slot"]']],
+  ['bbc.co.uk', ['[data-component="ad-slot"]']],
   ['youtube.com', ['ytm-promoted-sparkles-web-renderer', 'ytm-promoted-video-renderer', 'ytm-companion-ad-renderer',
     'ad-slot-renderer', 'ytm-ad-slot-renderer', '.ytp-ad-overlay-container']],
 ];

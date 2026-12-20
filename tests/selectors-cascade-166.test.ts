@@ -33,6 +33,12 @@ const CASES: Array<[string, string, string, string, string, string]> = [
   ['nth-of-type(2)', 'p:nth-of-type(2){display:flex}', '<div><span>s</span><p>a</p><span>s</span><p id="t">b</p></div>', 't', 'display', 'flex'],
   ['first-of-type', 'p:first-of-type{display:flex}', '<div><span>s</span><p id="t">a</p><p>b</p></div>', 't', 'display', 'flex'],
   ['last-of-type', 'p:last-of-type{display:flex}', '<div><p>a</p><p id="t">b</p><span>s</span></div>', 't', 'display', 'flex'],
+  // 2.17: each structural check now works out only what it needs (it filtered and searched the siblings every time).
+  ['last-of-type, not an earlier one', 'p:last-of-type{display:flex}', '<div><p id="t">a</p><p>b</p><span>s</span></div>', 't', 'display', 'block'],
+  ['only-of-type', 'p:only-of-type{display:flex}', '<div><span>s</span><p id="t">a</p><span>s</span></div>', 't', 'display', 'flex'],
+  ['only-of-type, not with a sibling p', 'p:only-of-type{display:flex}', '<div><p id="t">a</p><span>s</span><p>b</p></div>', 't', 'display', 'block'],
+  ['nth-last-of-type(2)', 'p:nth-last-of-type(2){display:flex}', '<div><p id="t">a</p><span>s</span><p>b</p><span>s</span></div>', 't', 'display', 'flex'],
+  ['first-child, not the second', 'p:first-child{display:flex}', '<div><p>a</p><p id="t">b</p></div>', 't', 'display', 'block'],
   ['only-child', 'p:only-child{display:flex}', '<div><p id="t">a</p></div>', 't', 'display', 'flex'],
   ['first-child', 'p:first-child{display:flex}', '<div><p id="t">a</p><p>b</p></div>', 't', 'display', 'flex'],
   ['last-child', 'p:last-child{display:flex}', '<div><p>a</p><p id="t">b</p></div>', 't', 'display', 'flex'],
