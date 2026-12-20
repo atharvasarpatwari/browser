@@ -48,6 +48,12 @@ const CASES: Array<[string, string, (c: Ctx) => unknown]> = [
   ['min-height', '<p id="t" style="min-height:100px;margin:0">a</p>', (c) => c.box('t').height === 100],
   ['max-height clips box', '<p id="t" style="max-height:10px;overflow:hidden;margin:0;line-height:20px">a<br>b</p>', (c) => c.box('t').height === 10],
   ['tab in pre', '<pre style="margin:0">a\tb</pre>', (c) => { const b = c.text('b'); return b && b.x > 15; }], // a + 7 spaces to the 8-column stop
+  // Half-leading (CSS 2.2 §10.8.1): text sits in the middle of its line height. Its baseline was 0.8em from the
+  // line's top whatever the line height, so Google's tabs and NPR's Donate label hugged the top of their boxes.
+  ['tall line-height centres the text', '<p style="margin:0;font-size:12px;line-height:48px">abc</p>', (c) => { const t = c.text('abc'); return t && t.y >= 26 && t.y <= 30; }], // Chrome: 28
+  ['flex box with its line-height centres bare text', '<div style="display:flex;height:32px;line-height:32px;font-size:14px">abc</div>', (c) => { const t = c.text('abc'); return t && t.y >= 19 && t.y <= 22; }], // Chrome: 21
+  // A line is as tall as its highest top to its lowest bottom: an inline-block hanging below the text grows it.
+  ['inline-block below the baseline grows the line', '<p id="t" style="margin:0;font-size:12px;line-height:48px">a<span style="display:inline-block;height:40px;line-height:16px">b</span></p>', (c) => c.box('t').height >= 55 && c.box('t').height <= 58], // Chrome: 56
 ];
 
 describe('inline text layout', () => {

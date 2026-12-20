@@ -84,8 +84,9 @@ interface IFindInPage extends IDisposable {
 const MAX_MATCHES = 5000;
 const MAX_CORPUS_CHARS = 2_000_000;
 const CONTEXT_CHARS = 40;
-// Layout places the baseline 0.8 em below the line top and uses a 1.2 em line box.
-const ASCENT = 0.8;
+// Layout centres 1 em glyphs (0.8 em ascent) in the line, so a 1.2 em box centred on them, a normal line, starts
+// 0.9 em above the baseline.
+const ASCENT = 0.9;
 const LINE_HEIGHT = 1.2;
 const ESTIMATED_CHAR_WIDTH = 0.55;
 

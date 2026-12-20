@@ -146,11 +146,22 @@ export class InlineFormattingContext {
     this.currentLine.usedWidth += marginBoxWidth;
 
     // Update line height
-    const boxHeight = lb.height + lb.marginTop + lb.marginBottom;
-    this.currentLine.height = Math.max(this.currentLine.height, boxHeight);
-    if (!box.lineAlign) this.currentLine.baseline = Math.max(this.currentLine.baseline, box.baselineOffset);
+    if (box.lineAlign) this.currentLine.height = Math.max(this.currentLine.height, lb.height + lb.marginTop + lb.marginBottom);
+    else this.fitBaseline(box);
 
     return this.currentLine;
+  }
+
+  /**
+   * Puts a baseline-aligned box on the current line. The line is as tall as its highest top to its lowest
+   * bottom (CSS 2.2 §10.8); it was as tall as its tallest box, so a box hanging further below the baseline
+   * than the rest ran into the next line.
+   */
+  private fitBaseline(box: InlineLevelBox): void {
+    const line = this.currentLine;
+    line.baseline = Math.max(line.baseline, box.baselineOffset);
+    line.below = Math.max(line.below ?? -Infinity, box.box.height + box.box.marginTop + box.box.marginBottom - box.baselineOffset);
+    line.height = Math.max(line.height, line.baseline + line.below);
   }
 
   /**
@@ -313,8 +324,7 @@ export class InlineFormattingContext {
       m.box.y = this.startY + this.currentLine.y;
       this.currentLine.boxes.push(m);
       this.currentLine.usedWidth += m.box.width;
-      this.currentLine.height = Math.max(this.currentLine.height, m.box.height);
-      this.currentLine.baseline = Math.max(this.currentLine.baseline, m.baselineOffset);
+      this.fitBaseline(m);
     }
     return true;
   }
@@ -373,7 +383,9 @@ export class InlineFormattingContext {
         paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0,
         borderTop: 0, borderRight: 0, borderBottom: 0, borderLeft: 0,
       },
-      baselineOffset: fontSize * 0.8,
+      // Half-leading (CSS 2.2 §10.8.1): the glyphs (ascent 0.8em + descent 0.2em) sit in the middle of the
+      // line height. The baseline was 0.8em from the top whatever the line height.
+      baselineOffset: (lineHeight - fontSize) / 2 + fontSize * 0.8,
       isAnonymous: true,
       textContent: text,
       owner: this.textOwner,
@@ -384,8 +396,7 @@ export class InlineFormattingContext {
 
     this.currentLine.boxes.push(box);
     this.currentLine.usedWidth += width;
-    this.currentLine.height = Math.max(this.currentLine.height, lineHeight);
-    this.currentLine.baseline = Math.max(this.currentLine.baseline, fontSize * 0.8);
+    this.fitBaseline(box);
   }
 
   /**

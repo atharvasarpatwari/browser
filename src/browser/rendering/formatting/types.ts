@@ -122,6 +122,8 @@ export interface LineBox {
   spacer?: boolean;
   /** The baseline Y position (relative to the line box top). */
   baseline: number;
+  /** How far the lowest baseline-aligned box reaches below the baseline. */
+  below?: number;
   /** Inline-level boxes on this line. */
   boxes: InlineLevelBox[];
 }
