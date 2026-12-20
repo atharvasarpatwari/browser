@@ -2066,6 +2066,12 @@ class LayoutEngine implements ILayoutEngine {
         const flex = ['flex', 'inline-flex'].includes(st.get('display') ?? '');
         return this.measureContentWidth(item.element, 100000, this.resolveFontSize(st, fontSize), domTree, flex) + frame + item.marginLeft + item.marginRight;
       },
+      measureMinWidth: (item) => {
+        const st = item.element.computedStyle ?? new Map<string, string>();
+        const frame = item.paddingLeft + item.paddingRight + item.borderLeft + item.borderRight;
+        const flex = ['flex', 'inline-flex'].includes(st.get('display') ?? '');
+        return this.measureContentWidth(item.element, 1, this.resolveFontSize(st, fontSize), domTree, flex, true) + frame + item.marginLeft + item.marginRight;
+      },
       measureHeight: (item, width) => {
         this.measureLayout(item.element, () => this.layoutNode(item.element, 0, 0, Math.max(0, width), fontSize, domTree));
         const b = this.layoutBoxes.get(item.element.domId);

@@ -81,6 +81,9 @@ const CASES: Array<[string, string, (b: (id: string) => B) => boolean]> = [
   ['grid min-height reaches a 100%-tall flex item', d('c', 'display:inline-grid;min-height:30px', '<span id="i" style="display:flex;align-items:center;height:100%">' + d('t', 'width:10px;height:10px') + '</span>'), (b) => b('t').y === 10],
   // Wikipedia's infobox on a tablet: `float: right; display: flex; max-width: 320px` took the whole 600px column.
   ['floated flex box is capped by max-width', d('c', 'width:600px', d('ib', 'float:right;display:flex;flex-direction:column;max-width:320px', '<span style="display:inline-block;width:500px;height:5px"></span>') + d('p', '', 'text')), (b) => b('ib').width === 320 && b('ib').x === 280],
+  // The Guardian's highlights carousel: `repeat(6, 1fr)` of 300px cards in an overflowing row was squeezed to 170px columns.
+  ['1fr column is never narrower than its content', g('grid-template-columns:repeat(3,1fr);gap:10px', ['a', 'b', 'e'].map((id) => d(id, '', d(id + '2', 'width:300px;height:5px'))).join('')), (b) => b('b').x === 310 && b('e').x === 620],
+  ['minmax(0,1fr) column can be', g('grid-template-columns:repeat(3,minmax(0,1fr));gap:10px', ['a', 'b', 'e'].map((id) => d(id, '', d(id + '2', 'width:300px;height:5px'))).join('')), (b) => Math.round(b('b').x) === 203],
   ['inline image sized by width and aspect-ratio', g('grid-template-columns:1fr', d('a', '', '<img id="i" style="width:100%;aspect-ratio:16/9">') + d('b', 'height:5px')), (b) => Math.round(b('i').height) === 338 && b('b').y >= 337],
 ];
 
