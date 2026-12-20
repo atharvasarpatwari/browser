@@ -521,10 +521,13 @@ class PageRenderer implements IPageRenderer, IDisposable {
       const el = event.target as DomElement;
       // The page's own load / error listeners hear it too: `img.onload` never fired for images on the page.
       if (this.pageEventLoop && (event.type === 'load' || event.type === 'error')) this.dispatchPageEvent(el, event.type);
-      // An image laid out before it loaded has no size (NPR's `width: 100%` photos: 0 px tall); repainting a 0-px box
-      // drew nothing. ponytail: only zero-sized boxes re-lay out; one sized by a wrong guess keeps it.
-      const box = el.layoutBox;
-      if (event.type === 'load' && box && (box.width === 0 || box.height === 0)) this.reflowController?.invalidateLayout(el);
+      // An image laid out before it loaded was sized by a guess (NPR's `width: 100%` photos were 0 px tall, BBC's inline
+      // lead photo one line tall); repainting that box drew nothing or drew over the next block. Re-lay it out when its
+      // shape is not the image's.
+      const box = el.layoutBox, nw = el.naturalWidth ?? 0, nh = el.naturalHeight ?? 0;
+      if (event.type === 'load' && box && (box.width === 0 || box.height === 0 || (nw > 0 && nh > 0 && Math.abs(box.width / box.height - nw / nh) > 0.02))) {
+        this.reflowController?.invalidateLayout(el);
+      }
       this.reflowController?.invalidatePaint(el);
       this.reflowController?.requestFrame();
     });

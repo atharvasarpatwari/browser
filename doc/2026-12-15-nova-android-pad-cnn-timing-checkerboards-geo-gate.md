@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-15
 **Session:** Three Pad items from the to-do list: re-time CNN (2.02 speedup, `2026-11-09-nova-android-2.02-render-speed-style-pass.md`), re-check LinkedIn and image-heavy pages for the green/orange checkerboards (same doc, #4), and relax the `isEmulator` gate on feature-test check #5 (`2026-11-05-nova-android-emulator-test-results.md` #5).
-**Status:** Completed. The #5 device run was skipped by the user: Location is off on the Pad.
+**Status:** Completed. #5 run on the Pad 2026-12-15 (addendum): FAIL, the Pad has no position source indoors (network location off, no GPS fix); Nova prompts and reports the timeout correctly.
 
 ---
 
@@ -66,3 +66,13 @@ Check #5 script: node --check android/scripts/emulator-feature-test.mjs -> OK
 - Confirmed with `dumpsys power` that the Pad was awake for every timing run.
 - Restored the debug app's LinkedIn setting to compatibility mode afterwards.
 - **Not done:** check #5 on the Pad, which needs Location turned on. When it runs, run its steps by hand or accept that the script's setup uninstalls `com.nova.browser.debug` and wipes its data.
+
+## Addendum: check #5 run on the Pad (Location on)
+
+The check's steps were run by hand in `com.nova.browser.debug` over the devtools socket. The script's own setup wipes downloads and reinstalls the app, so it wasn't used.
+- Location services were turned on in Settings → Location. `cmd location set-location-enabled` is refused on this ColorOS build because the shell lacks WRITE_SECURE_SETTINGS. `location_mode` went from 0 to 3.
+- `getCurrentPosition` on `http://localhost:8765/links.html` (engine page) showed Android's location prompt, which was answered with "Only this time". No other dialog appeared.
+- Result: `error 3: Timeout expired`, both at 25 s (the check's timeout) and on a retry at 60 s. **FAIL, cause outside Nova:** the Pad itself had no position to give. `dumpsys location` shows the network provider `enabled=false` (Google Location Accuracy is off). It also shows GPS with 0 satellites used in a fix, no TTFF, and `last location=null` on every provider (the Pad was indoors).
+- Nova's side works: the prompt was raised, and the timeout came back to the page as a proper `PositionError` rather than hanging.
+- To pass, the Pad needs a position source: Google Location Accuracy on (Settings → Location), or a GPS fix by a window or outdoors.
+- Left on the device: Location on, and the debug app's one-time location grant (`ONE_TIME`, which Android revokes after the app is left).

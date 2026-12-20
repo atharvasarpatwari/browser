@@ -101,6 +101,32 @@ describe('dark mode default text colour (found on the phone, 1.37)', () => {
       setPreferredColorScheme('light');
     }
   });
+
+  // BBC on the tablet in dark mode: it declares no color-scheme, so its text stays black. Every element had a UA
+  // `color-scheme: light dark`, so the header (white bar, no colour of its own) got white text and vanished.
+  it('a page that declares no color-scheme keeps black text in dark mode, and inherits a declared one', async () => {
+    const { setPreferredColorScheme } = await import('../src/browser/rendering/color-scheme');
+    const colourOf = async (html: string) => {
+      const domTree = new DomTree();
+      const renderer = new PageRenderer({ htmlParser: new HtmlParser(), domTree, cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: new PaintEngine(),
+        resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''), loadImage: vi.fn(), getPriority: vi.fn(), setMaxConcurrent: vi.fn(), on: vi.fn(), off: vi.fn(), dispose: vi.fn() },
+        prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() } } as never);
+      renderer.setViewport(424, 800, 1);
+      await renderer.render({ url: 'https://example.com/', statusCode: 200, contentType: 'text/html', body: html, headers: new Map(), loadedAt: 0 } as never, new AbortController().signal);
+      renderer.dispose();
+      const p = domTree.getElementById('p');
+      return [p?.computedStyle?.get('color'), p?.computedStyle?.get('color-scheme')];
+    };
+    try {
+      setPreferredColorScheme('dark');
+      const [plain] = await colourOf('<html><head><style>header{background:#fff}</style></head><body><header><p id="p">BBC</p></header></body></html>');
+      expect(plain).toMatch(/#000000|^black$|0, ?0, ?0/i);
+      const [, inherited] = await colourOf('<html><head><style>:root{color-scheme:dark}</style></head><body><div><p id="p">x</p></div></body></html>');
+      expect(inherited).toBe('dark');
+    } finally {
+      setPreferredColorScheme('light');
+    }
+  });
 });
 
 describe('gradients', () => {

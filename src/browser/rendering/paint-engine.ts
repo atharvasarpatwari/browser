@@ -249,6 +249,8 @@ class PaintEngine implements IPaintEngine {
   private stackingTree: StackingContext | null = null;
   private renderTree: RenderObject | null = null;
   private readonly elementCommands = new Map<DomElement, PaintCommand[]>();
+  /** The box and text runs each element's cached commands were recorded from (their coordinates are absolute). */
+  private readonly recordedGeometry = new WeakMap<DomElement, { x: number; y: number; w: number; h: number; runs: unknown }>();
   private rasterizer: Rasterizer | GpuRasterizer;
   private scrollY = 0;
   private documentHeight = 0;
@@ -349,9 +351,15 @@ class PaintEngine implements IPaintEngine {
         continue;
       }
       const cached = this.elementCommands.get(el);
-      if (cached && !el._dirtyPaint) {
+      // Commands hold absolute coordinates, so an element layout moved or resized is recorded again even when it is
+      // not paint-dirty. A flex item shifted by a sibling inserted before it kept its old commands: NPR's
+      // "Newsletters" stayed where it was and the "Sign In" put in its place was drawn over it.
+      const was = this.recordedGeometry.get(el);
+      const moved = !!was && (was.x !== lb.x || was.y !== lb.y || was.w !== lb.width || was.h !== lb.height || was.runs !== lb.textRuns);
+      if (cached && !el._dirtyPaint && !moved) {
         continue;
       }
+      if (moved) paintDamage.addBox({ ...lb, x: was!.x, y: was!.y, width: was!.w, height: was!.h });
 
       this.elementCommands.delete(el);
       this.getElementPaintCommands(el);
@@ -978,6 +986,7 @@ class PaintEngine implements IPaintEngine {
     }
 
     this.elementCommands.set(node, commands);
+    if (layoutBox) this.recordedGeometry.set(node, { x: layoutBox.x, y: layoutBox.y, w: layoutBox.width, h: layoutBox.height, runs: layoutBox.textRuns });
     this.syncStackingBgCommands(node, commands);
 
     return commands;

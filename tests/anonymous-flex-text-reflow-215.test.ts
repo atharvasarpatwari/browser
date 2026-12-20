@@ -37,3 +37,28 @@ it('bare text in a centred flex item keeps its place across an incremental reflo
   expect(helloX()).toBe(before);
   r.dispose();
 });
+
+// NPR's header on the tablet: once its script put "Sign In" before "Get NPR+", the "Newsletters" item moved left but
+// its text was still painted where it had been, under the new item (the paint cache kept the old commands).
+it('text of a flex item moved by a sibling inserted before it is painted at its new place', async () => {
+  const domTree = new DomTree();
+  const paint = new PaintEngine();
+  const r = new PageRenderer({ htmlParser: new HtmlParser(), domTree, cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: paint, svgDecode: async () => null,
+    resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''), loadImage: vi.fn(), getPriority: vi.fn(), setMaxConcurrent: vi.fn(), on: vi.fn(), off: vi.fn(), dispose: vi.fn() },
+    prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() },
+    userStylesheet: () => '' } as never);
+  r.setViewport(800, 600, 1);
+  await r.render({ url: 'http://t.local/', statusCode: 200, contentType: 'text/html', headers: new Map(), loadedAt: 0,
+    body: '<html><head><style>body{margin:0} ul{display:flex;list-style:none;margin:0;padding:0} li{display:block} li.n{flex:1 0 auto} .in{display:flex;justify-content:flex-end} a{display:flex}</style></head>' +
+          '<body><ul id="u"><li style="width:100px">home</li><li class="n"><div class="in"><a>Newsletters</a></div></li><li id="p"><a>Plus</a></li></ul>' +
+          '<script>setTimeout(function () { var li = document.createElement("li"); li.style.width = "300px"; document.getElementById("u").insertBefore(li, document.getElementById("p")); }, 150);</script></body></html>' } as never, new AbortController().signal);
+  const newsX = () => {
+    const c = paint.compositeFrame().find((q) => q.type === 'fillText' && String(q.params[0]).startsWith('Newsletters'));
+    return c ? Math.round(Number(c.params[1])) : -1;
+  };
+  await new Promise((f) => setTimeout(f, 100));
+  const before = newsX();
+  await new Promise((f) => setTimeout(f, 450)); // the script inserts the item at 150 ms
+  expect(newsX()).toBe(before - 300); // the item lost 300px to the new one; right-aligned, its text moved with it
+  r.dispose();
+});

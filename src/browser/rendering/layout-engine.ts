@@ -510,24 +510,7 @@ class LayoutEngine implements ILayoutEngine {
     // specify a width/height, matching browser default sizing.
     const intrinsic = this.resolveIntrinsicSize(node);
 
-    // Parse aspect-ratio
-    const rawAspectRatio = style.get('aspect-ratio') ?? 'auto';
-    let aspectRatio: number | null = null;
-    if (rawAspectRatio !== 'auto') {
-      const parts = rawAspectRatio.split('/');
-      if (parts.length === 2) {
-        const w = parseFloat(parts[0]);
-        const h = parseFloat(parts[1]);
-        if (w > 0 && h > 0) aspectRatio = w / h;
-      } else {
-        const n = parseFloat(rawAspectRatio);
-        if (n > 0) aspectRatio = n;
-      }
-    }
-    // A loaded image's own ratio is its natural aspect ratio (CSS Sizing 4 §7.3). It was never read, so an image sized
-    // only by `width` (NPR's `width: 100%` photos) stayed 0 px tall after it loaded.
-    if (aspectRatio == null && node.tagName.toLowerCase() === 'img' && node.loadingState === 'loaded'
-      && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0) aspectRatio = node.naturalWidth! / node.naturalHeight!;
+    const aspectRatio = this.aspectRatioOf(node);
 
     // Auto margins take no space while the width is worked out (CSS 2.2 §10.3.3).
     // In a `text-align: -webkit-center` parent (<center>, <td align=center>) a block child without
@@ -907,7 +890,10 @@ class LayoutEngine implements ILayoutEngine {
         const floatVal = childStyle.get('float') ?? 'none';
         if (floatVal === 'left' || floatVal === 'right') {
           flushInlineRun();
-          this.layoutFloatElement(childEl, floatVal as 'left' | 'right', contentX, childY, availableWidth, parentFontSize, domTree);
+          // While a shrink-to-fit width is measured, a right float packs at the start like everything else: placed at the
+          // right edge of the whole available width it made the box measure that wide (Google's account bar, a block
+          // holding a `float: right` group, took the full header and squeezed the All / Images tabs into a column).
+          this.layoutFloatElement(childEl, this.measuringShrinkToFit ? 'left' : floatVal as 'left' | 'right', contentX, childY, availableWidth, parentFontSize, domTree);
           continue;
         }
 
@@ -1178,6 +1164,15 @@ class LayoutEngine implements ILayoutEngine {
       // A floated table starts at the room it has: table layout shrinks it to its columns, and a
       // caption wraps to that width instead of widening the table to its own line length.
       borderWidthBox = floatedTable ? room + frame : this.measureContentWidth(el, room, elFontSize, domTree, flex) + frame;
+    }
+    // min-width / max-width cap a float too (CSS 2.2 §10.4); they were never read here, so Wikipedia's infobox
+    // (`float: right; max-width: 320px`) on a tablet took the whole column and squeezed the text beside it to a word.
+    {
+      const extras = boxSizing === 'border-box' ? 0 : paddingLeft + paddingRight + borderLeft + borderRight;
+      const maxW = elStyle.get('max-width');
+      if (maxW && maxW !== 'none' && !maxW.includes('content')) borderWidthBox = Math.min(borderWidthBox, resolve('max-width', '0') + extras);
+      const minW = elStyle.get('min-width');
+      if (minW && minW !== 'auto' && !minW.includes('content')) borderWidthBox = Math.max(borderWidthBox, resolve('min-width', '0') + extras);
     }
 
     // Resolve height
@@ -2034,7 +2029,9 @@ class LayoutEngine implements ILayoutEngine {
       justifyItems: justifyContent,
       alignItems,
       alignContent: style.get('align-content'),
-      justifyContent: style.get('justify-content'),
+      // Packed at the start while a shrink-to-fit width is measured, as flex items are: BBC's floated LIVE badge (a grid,
+      // `justify-content: center`) measured to the middle of the line and pushed the headline half across.
+      justifyContent: this.measuringShrinkToFit ? 'start' : style.get('justify-content'),
       autoFlow: style.get('grid-auto-flow'),
       autoColumns: style.get('grid-auto-columns'),
       autoRows: style.get('grid-auto-rows'),
@@ -2434,7 +2431,7 @@ class LayoutEngine implements ILayoutEngine {
     // Register the element with a preliminary box for hit testing
     const box: LayoutBox = {
       x: 0, y: 0, width: marginL + padL + borderL + contentW + borderR + padR + marginR,
-      height: intrinsic.height != null ? intrinsic.height : lineHeight,
+      height: intrinsic.height ?? (REPLACED_TAGS.has(el.tagName.toLowerCase()) && this.aspectRatioOf(el) ? contentW / this.aspectRatioOf(el)! : lineHeight),
       marginTop: 0, marginRight: marginR, marginBottom: 0, marginLeft: marginL,
       paddingTop: 0, paddingRight: padR, paddingBottom: 0, paddingLeft: padL,
       borderTop: 0, borderRight: borderR, borderBottom: 0, borderLeft: borderL,
@@ -2707,6 +2704,11 @@ class LayoutEngine implements ILayoutEngine {
       // A display:none subtree keeps the boxes of its last layout: httpforever's hidden theme icon
       // kept the right-edge x it had, and its fixed `right: .9rem` switcher measured page-wide.
       if (node !== el && node.computedStyle?.get('display') === 'none') return 0;
+      // Out-of-flow boxes size nothing (CSS 2.2 §10.3.5), and a measuring pass does not lay them out, so theirs are the
+      // last layout's, in page coordinates: Google's hidden `position: absolute` account panels made the header's
+      // right-floated account group measure the whole viewport once they had been laid out, and the tabs stacked.
+      const pos = node !== el ? node.computedStyle?.get('position') : undefined;
+      if (pos === 'absolute' || pos === 'fixed') return 0;
       const b = this.layoutBoxes.get(node.domId);
       let right = 0;
       for (const run of b?.textRuns ?? []) right = Math.max(right, run.x + (run.width ?? 0));
@@ -2717,10 +2719,12 @@ class LayoutEngine implements ILayoutEngine {
       // A replaced box (an svg icon, an img) is its own width, never the line's: blockified in a flex container
       // an svg counted as an empty auto-width block, so an inline-flex button around one was as wide as its padding.
       // A grid item fills its track, not the line: its box is its extent (`inline-grid` with two 50px columns of
-      // empty items measured 0 once the items' stretch sizes no longer stayed in their styles).
+      // empty items measured 0 once the items' stretch sizes no longer stayed in their styles). A flex item is its content
+      // too: counted as filling the line it lost its right margin, so Google's wrapping tab strip came out one margin
+      // short and "Images" wrapped under "All".
       const parentDisplay = node !== el && node.parent?.nodeType === 'element' ? (node.parent as DomElement).computedStyle?.get('display') : undefined;
       const fills = (width === undefined || width === 'auto') && FILLS_LINE.has(style?.get('display') ?? 'inline')
-        && !REPLACED_TAGS.has(node.tagName.toLowerCase()) && parentDisplay !== 'grid' && parentDisplay !== 'inline-grid';
+        && !REPLACED_TAGS.has(node.tagName.toLowerCase()) && !['grid', 'inline-grid', 'flex', 'inline-flex'].includes(parentDisplay ?? '');
       // Its right margin is part of the content's extent (an auto margin isn't: it takes free space).
       // Left out, MDN's breadcrumb chevron (`margin-inline: .25rem`) measured 4px short, the list
       // shrank its first item and "Web" broke between letters.
@@ -2871,6 +2875,23 @@ class LayoutEngine implements ILayoutEngine {
     const min = style.get('min-height');
     if (min && min !== 'auto' && !min.endsWith('%')) height = Math.max(height, toContent(resolve('min-height', '0')));
     return Math.max(0, height);
+  }
+
+  /**
+   * The box's preferred aspect ratio: CSS `aspect-ratio`, else a loaded image's natural ratio (CSS Sizing 4 §7.3).
+   * The natural ratio was never read, so an image sized only by `width` (NPR's `width: 100%` photos) stayed 0 px
+   * tall after it loaded; and inline images read neither, so BBC's `img { aspect-ratio: 16/9 }` lead photo was one
+   * line tall and the headline below was laid over it.
+   */
+  private aspectRatioOf(node: DomElement): number | null {
+    const raw = node.computedStyle?.get('aspect-ratio') ?? 'auto';
+    if (raw !== 'auto') {
+      const [w, h = '1'] = raw.replace(/^auto\s+|\s+auto$/, '').split('/');
+      const r = parseFloat(w!) / parseFloat(h);
+      if (r > 0 && isFinite(r)) return r;
+    }
+    return node.tagName.toLowerCase() === 'img' && node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0
+      ? node.naturalWidth! / node.naturalHeight! : null;
   }
 
   private resolveIntrinsicSize(node: DomElement): { width: number | null; height: number | null } {

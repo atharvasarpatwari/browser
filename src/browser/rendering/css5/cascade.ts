@@ -860,6 +860,10 @@ function expandBorderRadiusShorthand(value: string): Map<string, string> {
 function expandBackgroundShorthand(value: string): Map<string, string> {
   const result = new Map<string, string>();
   const trimmed = value.trim();
+  if (/^(inherit|initial|unset|revert|revert-layer)$/i.test(trimmed)) {
+    for (const k of ['background-color', 'background-image', 'background-position', 'background-size', 'background-repeat', 'background-attachment']) result.set(k, trimmed);
+    return result;
+  }
 
   // Position / size / repeat / attachment / origin / clip / color / image
   // Simplified: pick out obvious tokens.
@@ -896,10 +900,13 @@ function expandBackgroundShorthand(value: string): Map<string, string> {
     }
   }
 
-  if (color) result.set('background-color', color);
-  if (image) result.set('background-image', image);
-  if (position.length > 0) result.set('background-position', position.join(' '));
-  if (size.length > 0) result.set('background-size', size.join(' '));
+  // Every longhand the shorthand leaves out is reset to its initial value (CSS Backgrounds §3.10). Only the ones
+  // named were set, so NPR's `background: transparent` over an earlier `background: … url(i.svg) …; background-size:
+  // 3px` kept the icon at 3px with `repeat`, and a striped square was drawn over the corner of every photo.
+  result.set('background-color', color && color !== 'none' ? color : 'transparent');
+  result.set('background-image', image ?? 'none');
+  result.set('background-position', position.length > 0 ? position.join(' ') : '0% 0%');
+  result.set('background-size', size.length > 0 ? size.join(' ') : 'auto');
   result.set('background-repeat', repeat);
   result.set('background-attachment', attachment);
   return result;
@@ -1566,7 +1573,9 @@ export function getUserAgentDefaults(
   // Shared defaults. box-sizing is left at its initial content-box: every element used to be
   // border-box, so pages without a `* { box-sizing: border-box }` reset lost their padding and
   // borders from every width (a 100px box with 10px padding was 100 wide, not 120).
-  styles.set('color-scheme', 'light dark');
+  // color-scheme is not set here: it inherits from what the page declares, else its initial `normal` (light only).
+  // Every element got `light dark`, so every page counted as opting into dark: on a phone in dark mode BBC's
+  // header, which sets no colour of its own, inherited white default text onto its white bar and vanished.
 
   switch (tag) {
     case 'body':
