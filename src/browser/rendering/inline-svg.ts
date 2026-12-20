@@ -9,6 +9,7 @@
  */
 import type { DomElement, DomNode } from './dom-tree';
 import { getInitialValue, isInheritedProperty } from './css5/property-definitions';
+import { resolveVarReferences } from './css5/computed-value-resolver';
 
 /** HTML lowercases names; SVG needs them back (HTML spec, "adjust SVG attributes / tag names"). */
 const CASED = new Map(
@@ -67,7 +68,10 @@ function serializeElement(el: DomElement, extra = '', defs = ''): string {
   let attrs = '';
   let own = '';
   for (const [k, v] of el.attributes) {
-    if (k === 'style' && !extra) own = v; else attrs += ` ${cased(k)}="${esc(v)}"`;
+    // A var() in an attribute (`fill="var(--masthead-nav-link-text)"`) is the page's value: the image has no page
+    // variables, so the fill failed and the Guardian's white logo was drawn black.
+    const val = v.includes('var(') && el.computedStyle ? resolveVarReferences(v, el.computedStyle) : v;
+    if (k === 'style' && !extra) own = val; else attrs += ` ${cased(k)}="${esc(val)}"`;
   }
   // The root's style comes in `extra`; a shape's is its rules' values, then its own style attribute (which wins).
   const style = extra ? '' : [ruleStyle(el), own].filter(Boolean).join(';');

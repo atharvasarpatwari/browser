@@ -1778,6 +1778,11 @@ class LayoutEngine implements ILayoutEngine {
           : item.paddingTop + item.paddingBottom + item.borderTop + item.borderBottom;
         origStyle.set(mainSizeProp, `${Math.max(0, item.mainSize - frame)}px`);
       }
+      // The flex algorithm has applied min/max-width against the container (§9.7). Applied again here, a percentage
+      // was of the item's own main size: the Guardian's `max-width: 74%` section title shrank to 74% of "News" and broke
+      // it into "Ne / ws".
+      const minMax = isHorizontal && origStyle && item.mainSize >= 0 ? (['min-width', 'max-width'] as const).map((k) => [k, origStyle.get(k)] as const) : [];
+      for (const [k] of minMax) origStyle!.delete(k);
 
       this.layoutNode(
         item.element,
@@ -1792,6 +1797,7 @@ class LayoutEngine implements ILayoutEngine {
       if (origStyle && item.mainSize >= 0) {
         if (authored === undefined) origStyle.delete(mainSizeProp); else origStyle.set(mainSizeProp, authored);
       }
+      for (const [k, v] of minMax) if (v !== undefined) origStyle!.set(k, v);
     }
 
     // ── Update cross sizes from actual layout ───────────────────────────
@@ -1832,10 +1838,11 @@ class LayoutEngine implements ILayoutEngine {
       if (itemStyle) {
         const itemPosition = itemStyle.get('position') ?? 'static';
         if (itemPosition === 'relative') {
-          const relLeft = this.resolveLength(itemStyle.get('left') ?? '0', fontSize, availableWidth);
-          const relTop = this.resolveLength(itemStyle.get('top') ?? '0', fontSize, availableWidth);
-          finalX += relLeft;
-          finalY += relTop;
+          // right / bottom too: only left / top were applied.
+          const at = { x: finalX, y: finalY } as LayoutBox;
+          applyInFlowOffset(at, itemStyle, fontSize, availableWidth, availableWidth);
+          finalX = at.x;
+          finalY = at.y;
         }
       }
 
@@ -2075,7 +2082,10 @@ class LayoutEngine implements ILayoutEngine {
     for (const item of gridItems) {
       // Compute available width for the item
       let itemAvailWidth = item.areaWidth;
-      if (item.hasExplicitWidth) {
+      const rawItemW = item.element.computedStyle?.get('width')?.trim();
+      // fit-content / max-content / min-content are sized by layoutNode against the area; resolved here as lengths they
+      // were 0, so the Guardian's `width: fit-content` edition switcher had no width.
+      if (item.hasExplicitWidth && !(rawItemW && INTRINSIC_WIDTH.test(rawItemW))) {
         const rawW = item.element.computedStyle?.get('width');
         itemAvailWidth = rawW && rawW !== 'auto'
           ? this.resolveLength(rawW, fontSize, availableWidth)
@@ -2091,6 +2101,10 @@ class LayoutEngine implements ILayoutEngine {
           - item.borderLeft - item.borderRight
           - item.paddingLeft - item.paddingRight;
         origStyle.set('width', `${Math.max(0, stretchWidth)}px`);
+      } else if (effJustify !== 'stretch' && (effJustify as string) !== 'normal' && !item.hasExplicitWidth && origStyle) {
+        // Any other justify-self sizes an auto-width item to fit its content (CSS Grid §11.3). It filled the area, so the
+        // Guardian's `justify-self: end` flex logo was 940px wide, started at the left and covered the section links.
+        origStyle.set('width', 'fit-content');
       }
 
       // Temporarily override height if stretch
@@ -2129,10 +2143,14 @@ class LayoutEngine implements ILayoutEngine {
 
       // The item's content moves with it. Only the box moved, without its text runs, so a grid
       // item's own text vanished (a label <span>) and its children stayed at the grid's origin.
-      const newX = contentX + item.colOffset;
-      const newY = contentY + item.rowOffset;
-      this.translateContent(item.element, newX - box.x, newY - box.y);
-      const newBox: LayoutBox = { ...box, x: newX, y: newY };
+      const at = { x: contentX + item.colOffset, y: contentY + item.rowOffset } as LayoutBox;
+      // The relative offset layoutNode applied was overwritten here: the Guardian's `right: 354px` menu button sat
+      // at the area's right edge, on the section links.
+      const st = item.element.computedStyle;
+      if (st?.get('position') === 'relative') applyInFlowOffset(at, st, fontSize, item.areaWidth, item.areaHeight);
+      this.translateContent(item.element, at.x - box.x, at.y - box.y);
+      // Copied after the move, so the copy has the moved text runs.
+      const newBox: LayoutBox = { ...box, x: at.x, y: at.y };
       this.layoutBoxes.set(item.element.domId, newBox);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (item.element as any).layoutBox = newBox;

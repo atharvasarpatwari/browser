@@ -68,6 +68,11 @@ const CASES: Array<[string, string, (b: (id: string) => B) => boolean]> = [
   // NPR's Donate button: a block-level flex box in a shrink-to-fit item lost its right margin when the item was measured, so
   // the item came out a margin short, the button was squeezed and "DONATE" ran past its red background.
   ['block flex box keeps its right margin in a shrink-to-fit item', d('c', 'display:flex;width:400px', d('m', 'flex-shrink:0', d('a', 'display:flex;margin:0 15px;padding:0 10px', '<span style="display:inline-block;width:40px;height:5px"></span>'))), (b) => b('a').width === 60 && b('m').width === 90],
+  // The Guardian header (1133px tablet): a `justify-self: end` flex logo, a `width: fit-content` item, a `right: 354px` menu button.
+  ['justify-self end sizes a flex item to its content', g('grid-template-columns:100px 400px', d('a', 'grid-column:2;display:flex;justify-self:end', d('e', 'width:150px;height:5px'))), (b) => b('a').width === 150 && b('a').x === 350],
+  ['width fit-content grid item', g('grid-template-columns:300px', d('a', 'width:fit-content;justify-self:end', d('e', 'width:80px;height:5px'))), (b) => b('a').width === 80 && b('a').x === 220],
+  ['position relative right in a grid item', g('grid-template-columns:300px', d('a', 'position:relative;right:100px;width:50px;height:5px;justify-self:end')), (b) => b('a').x === 150],
+  ['flex item max-width % is of the container (Guardian section title)', d('c', 'display:flex;width:600px', d('a', 'max-width:50%', d('e', 'width:100px;height:5px'))), (b) => b('a').width === 100],
   // NPR's audio buttons (`display: flex; align-items: center; min-height: 30px`): the line kept its content height, so the
   // label was centred in its own 21px and sat at the top of the button.
   ['flex row centres its items in its min-height', d('c', 'display:flex;align-items:center;min-height:30px;width:200px', d('a', 'width:10px;height:10px')), (b) => b('a').y === 10 && b('c').height === 30],

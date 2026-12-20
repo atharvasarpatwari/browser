@@ -4,6 +4,7 @@
 
 | Date | File | Summary |
 |------|------|---------|
+| 2026-12-20 | [2026-12-20-nova-guardian-header.md](2026-12-20-nova-guardian-header.md) | The Guardian's header on the tablet: justify-self:end grid items fit their content (logo at the right), fit-content grid items have a width, grid/flex items keep relative offsets (menu button), flex max-width % not re-applied ("Ne/ws"), var() in SVG attributes (logo was black). |
 | 2026-12-20 | [2026-12-20-nova-npr-audio-buttons.md](2026-12-20-nova-npr-audio-buttons.md) | NPR's audio buttons (▶ 7:34, + PLAYLIST) drew their label at the top: a <button> now centres its content in its height like Chrome (block and inline-block paths); real markup captured from the Pad with the app's save-page snapshot. |
 | 2026-12-20 | [2026-12-20-android-2.17-release-merge-main.md](2026-12-20-android-2.17-release-merge-main.md) | The four 2.17 commits (style pass, BBC ad slot, text centring/NPR icons, versionCode 118) merged onto claude/android-2.17-release from main after PR #21; only the doc indexes conflicted (both sides kept). |
 | 2026-12-20 | [2026-12-20-nova-android-2.17-release.md](2026-12-20-nova-android-2.17-release.md) | Nova Android 2.17 release (versionCode 118): release APK built (57 unit tests pass), signed with the same local debug key as 2.16, saved as Nova-2.17.apk, installed over com.nova.browser on the OnePlus Pad keeping its data. Smoke test Tier 1 passes; Tier 2 finds no devtools socket on a user build (expected, settles check #3 on real hardware); NPR loaded in the release app. |
