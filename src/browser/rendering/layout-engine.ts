@@ -701,6 +701,7 @@ class LayoutEngine implements ILayoutEngine {
     const clips = collapsed || (hasHeight && !['visible', undefined].includes(style.get('overflow-y') ?? style.get('overflow')));
     const contentHeight = this.clampContentHeight(style, clips ? specifiedContentHeight : Math.max(specifiedContentHeight, childY - contentY),
       resolve, boxSizing, paddingTop + paddingBottom + borderTop + borderBottom);
+    if (!/^(inline-)?(flex|grid)$/.test(fmtType)) this.centreButtonContent(node, contentHeight, childY - contentY);
 
     // ── Update LayoutBox with final height ───────────────────────────────
     box.height = contentHeight + paddingTop + paddingBottom + borderTop + borderBottom;
@@ -2601,6 +2602,7 @@ class LayoutEngine implements ILayoutEngine {
       contentHeight = Math.max(0, childBottom - childY);
     }
     contentHeight = this.clampContentHeight(elStyle, contentHeight, resolve, boxSizing, padT + padB + borderT + borderB);
+    if (innerDisplay !== 'inline-flex' && innerDisplay !== 'inline-grid') this.centreButtonContent(el, contentHeight, childBottom - childY);
 
     box.width = borderL + padL + innerWidth + padR + borderR;
     box.height = borderT + padT + Math.max(0, contentHeight) + padB + borderB;
@@ -2770,6 +2772,15 @@ class LayoutEngine implements ILayoutEngine {
       const box = this.layoutBoxes.get(el.domId);
       if (box) this.translateContent(el, box.x, box.y);
     }
+  }
+
+  /**
+   * A <button> centres its content in its height (HTML §15.5.13; Chrome's anonymous button box is
+   * `align-content: safe center`). NPR's `min-height: 30px` audio buttons, blockified flex items,
+   * drew their 21px label at the top. Flex and grid buttons align their own items, so callers skip them.
+   */
+  private centreButtonContent(el: DomElement, contentHeight: number, laid: number): void {
+    if (el.tagName.toLowerCase() === 'button' && !skipsChildLayout(el) && contentHeight > laid) this.translateContent(el, 0, (contentHeight - laid) / 2);
   }
 
   private translateContent(el: DomElement, dx: number, dy: number): void {

@@ -54,6 +54,9 @@ const CASES: Array<[string, string, (c: Ctx) => unknown]> = [
   ['flex box with its line-height centres bare text', '<div style="display:flex;height:32px;line-height:32px;font-size:14px">abc</div>', (c) => { const t = c.text('abc'); return t && t.y >= 19 && t.y <= 22; }], // Chrome: 21
   // A line is as tall as its highest top to its lowest bottom: an inline-block hanging below the text grows it.
   ['inline-block below the baseline grows the line', '<p id="t" style="margin:0;font-size:12px;line-height:48px">a<span style="display:inline-block;height:40px;line-height:16px">b</span></p>', (c) => c.box('t').height >= 55 && c.box('t').height <= 58], // Chrome: 56
+  // NPR audio button: a block-flow <button> centres its content in its min-height (label baseline 4.2px below the middle).
+  ['button centres its content in its min-height', '<p style="margin:0"><button id="t" style="min-height:30px;padding:0 10px;font-size:14px;line-height:1.5"><b style="display:flex;align-items:center;height:100%"><b style="line-height:1">LISTEN</b></b></button></p>', (c) => { const t = c.text('LISTEN'); const b = c.box('t'); return t && Math.abs(t.y - (b.y + b.height / 2) - 4.2) < 2; }],
+  ['button in a flex row centres its content', '<div style="display:flex;align-items:center"><button id="t" style="min-height:30px;padding:0 10px;font-size:14px;line-height:1.5"><b style="display:flex;align-items:center;height:100%"><b style="line-height:1">LISTEN</b></b></button></div>', (c) => { const t = c.text('LISTEN'); const b = c.box('t'); return t && Math.abs(t.y - (b.y + b.height / 2) - 4.2) < 2; }],
 ];
 
 describe('inline text layout', () => {
