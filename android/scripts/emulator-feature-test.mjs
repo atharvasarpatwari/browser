@@ -384,9 +384,12 @@ async function main() {
     // `adb emu geo fix` exists only on the emulator. On a device the position comes from the real GPS/network
     // provider, so the check runs there too: it needs location services on (not changed by this script).
     if (isEmulator) adb(['emu', 'geo', 'fix', '-122.0840', '37.4220']);
+    // WebView maps the default low accuracy to a fused BALANCED request, which never turns the GPS on: a device
+    // with network location off then times out. Ask for high accuracy, and give a real GPS fix time (~20-40 s).
+    const geoTimeout = isEmulator ? 25000 : 60000;
     await js(`window.__geo = null; navigator.geolocation.getCurrentPosition(
       (p) => { window.__geo = { lat: p.coords.latitude, lon: p.coords.longitude }; },
-      (e) => { window.__geo = { err: e.code + ': ' + e.message }; }, { timeout: 25000, maximumAge: 0 }); 'started'`);
+      (e) => { window.__geo = { err: e.code + ': ' + e.message }; }, { timeout: ${geoTimeout}, maximumAge: 0, enableHighAccuracy: true }); 'started'`);
     const dlg = await answerPermission(() => true);
     // `geo fix` reaches only listeners that are already registered: while the
     // GPS provider sits at ProviderRequest[OFF] it keeps no last-known location,
@@ -395,7 +398,7 @@ async function main() {
     const geo = await poll(async () => {
       if (isEmulator) adb(['emu', 'geo', 'fix', '-122.0840', '37.4220']);
       return js('window.__geo');
-    }, 25000, 1000);
+    }, geoTimeout + 5000, 1000);
     // The emulator must return the injected fix; a device returns wherever it is, so any real coordinate counts.
     const ok = !!geo && (isEmulator
       ? Math.abs((geo.lat ?? 0) - 37.422) < 0.01
