@@ -1,11 +1,13 @@
 /**
  * @file src/browser/image/decoder.ts
  *
- * Image decoder that converts binary image data (PNG, JPEG) into raw RGBA
- * pixel data suitable for the rasterizer's drawImage() command.
+ * Image decoder that converts binary image data into raw RGBA pixel data
+ * suitable for the rasterizer's drawImage() command.
  *
- * Uses the `pngjs` and `jpeg-js` libraries for format-specific decoding.
- * Unknown or unsupported MIME types produce a synthetic fallback (checkerboard).
+ * The platform's own codecs are tried first (createImageBitmap + OffscreenCanvas:
+ * every format the WebView knows, SVG included). Where there are none (Node, tests),
+ * `pngjs`, `jpeg-js` and the WebP decoder handle PNG, JPEG and WebP.
+ * Any other type, or bytes that fail to decode, return null: the caller draws nothing.
  */
 
 import type { PNG } from 'pngjs';
@@ -122,7 +124,7 @@ export class ImageDecoder implements IImageDecoder {
   /**
    * Decode a binary image buffer into RGBA pixel data.
    *
-   * @param buffer The raw image bytes (PNG or JPEG).
+   * @param buffer The raw image bytes (any format the platform decodes; PNG, JPEG or WebP without one).
    * @param mimeType The content type (e.g. "image/png", "image/jpeg").
    * @returns DecodedImage with RGBA data, or null if decoding fails.
    */
