@@ -87,8 +87,8 @@ describe('parsers behind those layouts', () => {
     expect(resolveMathFunctions('max(10px, 20px)')).toBe('20px');
   });
   it('track lists: repeat, auto-fill and minmax expand to plain tracks', () => {
-    expect(expandTrackList('repeat(3, minmax(0, 1fr))', 600, 0, 16)).toEqual(['1fr', '1fr', '1fr']);
-    expect(expandTrackList('repeat(auto-fill,minmax(150px,1fr))', 600, 0, 16)).toEqual(['1fr', '1fr', '1fr', '1fr']);
+    expect(expandTrackList('repeat(3, minmax(0, 1fr))', 600, 0, 16)).toEqual(Array(3).fill('minmax(0,1fr)')); // a definite minimum is kept: it lets an fr column shrink below its content
+    expect(expandTrackList('repeat(auto-fill,minmax(150px,1fr))', 600, 0, 16)).toEqual(Array(4).fill('minmax(150px,1fr)'));
     expect(expandTrackList('repeat(auto-fill, minmax(150px, 1fr))', 600, 20, 16)).toHaveLength(3);
     expect(expandTrackList('[a] 100px [b] fit-content(200px) 1fr', 600, 0, 16)).toEqual(['100px', 'auto', '1fr']);
   });

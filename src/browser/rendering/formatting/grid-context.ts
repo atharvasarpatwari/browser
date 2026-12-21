@@ -174,11 +174,21 @@ function splitTopLevel(value: string, sep: RegExp, limit = Infinity): string[] {
 
 const isDefiniteTrack = (t: string): boolean => /^-?[\d.]+(px|r?em|%)$/.test(t);
 
+/**
+ * The flex factor of `Xfr` or `minmax(<length>,Xfr)`, else NaN. A bare `Xfr` is minmax(auto, Xfr): it is never
+ * narrower than its items' min-content; `minmax(0,1fr)` (Tailwind's grid-cols-N) can be.
+ */
+export const flexOf = (def: string): number => {
+  const m = /^(?:minmax\([^,]+,)?([\d.]+)fr\)?$/.exec(def.trim());
+  return m ? parseFloat(m[1]!) : NaN;
+};
+
 /** A track as one size the grid resolves: minmax(a, b) → b when it is fr or a length, else a. */
 function simplifyTrack(track: string): string {
   const mm = /^minmax\((.*)\)$/i.exec(track);
   if (mm) {
     const [min = 'auto', max = 'auto'] = splitTopLevel(mm[1]!, /,/);
+    if (max.endsWith('fr') && /^-?[\d.]+(px|r?em|%)?$/.test(min)) return `minmax(${min},${max})`;
     return max.endsWith('fr') || isDefiniteTrack(max) ? max : isDefiniteTrack(min) ? min : 'auto';
   }
   if (/^fit-content\(/i.test(track) || track === 'min-content' || track === 'max-content') return 'auto';
@@ -234,9 +244,9 @@ export function resolveTrackBase(
   fontSize: number,
   containerSize: number,
 ): { px: number; isFr: boolean; fr: number } {
-  if (def.endsWith('fr')) {
-    const fr = parseFloat(def);
-    return { px: 0, isFr: true, fr: isNaN(fr) ? 1 : fr };
+  if (!isNaN(flexOf(def))) {
+    const min = /^minmax\(([^,]+),/.exec(def)?.[1];
+    return { px: min ? resolveTrackBase(min, fontSize, containerSize).px : 0, isFr: true, fr: flexOf(def) };
   }
   if (def === 'auto') {
     return { px: 0, isFr: false, fr: 0 };
@@ -295,6 +305,8 @@ export interface GridFormattingContextOptions {
   autoFitColumns?: ReadonlySet<number>;
   /** An item's max-content margin-box width (for auto/max-content columns). */
   measureWidth?: (item: GridItem) => number;
+  /** An item's min-content margin-box width (the floor of a bare fr column). */
+  measureMinWidth?: (item: GridItem) => number;
   /** An item's margin-box height when laid out at `width` (for auto rows). */
   measureHeight?: (item: GridItem, width: number) => number;
 }
@@ -485,7 +497,7 @@ export class GridFormattingContext {
   }
 
   private sizeAxis(tracks: GridTrack[], axis: 'width' | 'height', container: number | null, gap: number, content: string | undefined, collapsed: ReadonlySet<number>): void {
-    const isFr = (t: GridTrack) => t.def.trim().endsWith('fr');
+    const isFr = (t: GridTrack) => !isNaN(flexOf(t.def));
     const isAuto = (t: GridTrack) => t.def.trim() === 'auto';
     const range = (it: GridItem) => axis === 'width'
       ? [it.placement.columnStart - 1, it.placement.columnEnd - 1] as const
@@ -508,7 +520,17 @@ export class GridFormattingContext {
       if (!t || collapsed.has(s)) continue;
       if (isAuto(t) || (isFr(t) && indefinite)) {
         t.baseSize = Math.max(t.baseSize, contribution(it));
-      } else if (!isFr(t)) {
+      } else if (isFr(t)) {
+        // A bare fr column is minmax(auto, 1fr): never narrower than its item's min-content (a scroll container's is 0).
+        // The Guardian's highlights (`repeat(6, 1fr)` of 300px cards) were squeezed to 170px columns, overlapping.
+        const st = it.element.computedStyle;
+        const scrolls = !['visible', 'clip', undefined].includes(st?.get('overflow-x') ?? st?.get('overflow'));
+        if (axis === 'width' && !t.def.startsWith('minmax') && !scrolls) {
+          const raw = st?.get('width');
+          const min = raw && /^[\d.]+(px|r?em)$/.test(raw) ? contribution(it) : this.options.measureMinWidth?.(it) ?? 0;
+          t.baseSize = Math.max(t.baseSize, min);
+        }
+      } else {
         // A fixed track still grows to an explicit item size larger than itself (as before).
         const st = it.element.computedStyle?.get(axis);
         if (st && st !== 'auto' && !st.endsWith('%')) t.baseSize = Math.max(t.baseSize, this.resolveLength(st));
@@ -541,10 +563,10 @@ export class GridFormattingContext {
         let fixed = tracks.filter((t) => !isFr(t)).reduce((n, t) => n + t.baseSize, 0);
         let pool = frs.slice();
         for (let pass = 0; pass < 4; pass++) {
-          const totalFr = pool.reduce((n, t) => n + (parseFloat(t.def) || 1), 0);
+          const totalFr = pool.reduce((n, t) => n + (flexOf(t.def) || 1), 0);
           const per = Math.max(0, container - gaps - fixed) / (totalFr || 1);
-          const tooSmall = pool.filter((t) => (parseFloat(t.def) || 1) * per < t.baseSize);
-          if (tooSmall.length === 0) { for (const t of pool) t.baseSize = (parseFloat(t.def) || 1) * per; break; }
+          const tooSmall = pool.filter((t) => (flexOf(t.def) || 1) * per < t.baseSize);
+          if (tooSmall.length === 0) { for (const t of pool) t.baseSize = (flexOf(t.def) || 1) * per; break; }
           for (const t of tooSmall) fixed += t.baseSize;
           pool = pool.filter((t) => !tooSmall.includes(t));
         }
@@ -557,8 +579,8 @@ export class GridFormattingContext {
     } else {
       // Indefinite: fr tracks take the same size per fr, enough for the largest.
       const frs = tracks.filter(isFr);
-      const perFr = frs.reduce((m, t) => Math.max(m, t.baseSize / (parseFloat(t.def) || 1)), 0);
-      for (const t of frs) t.baseSize = perFr * (parseFloat(t.def) || 1);
+      const perFr = frs.reduce((m, t) => Math.max(m, t.baseSize / (flexOf(t.def) || 1)), 0);
+      for (const t of frs) t.baseSize = perFr * (flexOf(t.def) || 1);
       // An auto height with a min-height: auto rows stretch to fill that (CSS Grid §11.8). They kept their content
       // height, so NPR's `display: inline-grid; min-height: 30px` audio buttons drew their label at the top.
       const floor = axis === 'height' ? this.options.minHeight : undefined;

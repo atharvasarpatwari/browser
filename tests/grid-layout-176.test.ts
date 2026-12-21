@@ -68,6 +68,11 @@ const CASES: Array<[string, string, (b: (id: string) => B) => boolean]> = [
   // NPR's Donate button: a block-level flex box in a shrink-to-fit item lost its right margin when the item was measured, so
   // the item came out a margin short, the button was squeezed and "DONATE" ran past its red background.
   ['block flex box keeps its right margin in a shrink-to-fit item', d('c', 'display:flex;width:400px', d('m', 'flex-shrink:0', d('a', 'display:flex;margin:0 15px;padding:0 10px', '<span style="display:inline-block;width:40px;height:5px"></span>'))), (b) => b('a').width === 60 && b('m').width === 90],
+  // The Guardian header (1133px tablet): a `justify-self: end` flex logo, a `width: fit-content` item, a `right: 354px` menu button.
+  ['justify-self end sizes a flex item to its content', g('grid-template-columns:100px 400px', d('a', 'grid-column:2;display:flex;justify-self:end', d('e', 'width:150px;height:5px'))), (b) => b('a').width === 150 && b('a').x === 350],
+  ['width fit-content grid item', g('grid-template-columns:300px', d('a', 'width:fit-content;justify-self:end', d('e', 'width:80px;height:5px'))), (b) => b('a').width === 80 && b('a').x === 220],
+  ['position relative right in a grid item', g('grid-template-columns:300px', d('a', 'position:relative;right:100px;width:50px;height:5px;justify-self:end')), (b) => b('a').x === 150],
+  ['flex item max-width % is of the container (Guardian section title)', d('c', 'display:flex;width:600px', d('a', 'max-width:50%', d('e', 'width:100px;height:5px'))), (b) => b('a').width === 100],
   // NPR's audio buttons (`display: flex; align-items: center; min-height: 30px`): the line kept its content height, so the
   // label was centred in its own 21px and sat at the top of the button.
   ['flex row centres its items in its min-height', d('c', 'display:flex;align-items:center;min-height:30px;width:200px', d('a', 'width:10px;height:10px')), (b) => b('a').y === 10 && b('c').height === 30],
@@ -76,6 +81,9 @@ const CASES: Array<[string, string, (b: (id: string) => B) => boolean]> = [
   ['grid min-height reaches a 100%-tall flex item', d('c', 'display:inline-grid;min-height:30px', '<span id="i" style="display:flex;align-items:center;height:100%">' + d('t', 'width:10px;height:10px') + '</span>'), (b) => b('t').y === 10],
   // Wikipedia's infobox on a tablet: `float: right; display: flex; max-width: 320px` took the whole 600px column.
   ['floated flex box is capped by max-width', d('c', 'width:600px', d('ib', 'float:right;display:flex;flex-direction:column;max-width:320px', '<span style="display:inline-block;width:500px;height:5px"></span>') + d('p', '', 'text')), (b) => b('ib').width === 320 && b('ib').x === 280],
+  // The Guardian's highlights carousel: `repeat(6, 1fr)` of 300px cards in an overflowing row was squeezed to 170px columns.
+  ['1fr column is never narrower than its content', g('grid-template-columns:repeat(3,1fr);gap:10px', ['a', 'b', 'e'].map((id) => d(id, '', d(id + '2', 'width:300px;height:5px'))).join('')), (b) => b('b').x === 310 && b('e').x === 620],
+  ['minmax(0,1fr) column can be', g('grid-template-columns:repeat(3,minmax(0,1fr));gap:10px', ['a', 'b', 'e'].map((id) => d(id, '', d(id + '2', 'width:300px;height:5px'))).join('')), (b) => Math.round(b('b').x) === 203],
   ['inline image sized by width and aspect-ratio', g('grid-template-columns:1fr', d('a', '', '<img id="i" style="width:100%;aspect-ratio:16/9">') + d('b', 'height:5px')), (b) => Math.round(b('i').height) === 338 && b('b').y >= 337],
 ];
 

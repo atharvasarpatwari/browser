@@ -624,10 +624,10 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
   </div>
   <h1 class="masthead-title">Nova Browser — Documentation Analytics</h1>
   <p class="stat-line">
-    <span><span class="num" id="statDocs">523</span> Documents</span>
-    <span><span class="num" id="statDays">110</span> Days</span>
-    <span title="Tests in the latest full npx vitest run logged in doc/: 12,064 on 2026-12-19 (2026-12-19-critical-security-fixes.md)"><span class="num" id="statTests">12,640</span> Total Suite Tests</span>
-    <span>Generated <span class="num" id="statGenerated">2026-12-20 14:30:11</span></span>
+    <span><span class="num" id="statDocs">529</span> Documents</span>
+    <span><span class="num" id="statDays">111</span> Days</span>
+    <span title="Tests in the latest full npx vitest run logged in doc/: 12,064 on 2026-12-19 (2026-12-19-critical-security-fixes.md)"><span class="num" id="statTests">12,666</span> Total Suite Tests</span>
+    <span>Generated <span class="num" id="statGenerated">2026-12-21 06:30:47</span></span>
   </p>
 </header>
 
@@ -662,10 +662,10 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
 </div>
 
 <div class="kpi-row" id="kpis">
-  <div class="kpi cyan glass"><span class="icon">📄</span><div class="value" id="kpiDocs">523</div><div class="label">Total Documents <span class="info" title="Count of all documentation entries in the dataset, including planning docs.">i</span></div></div>
-  <div class="kpi purple glass"><span class="icon">🧪</span><div class="value" id="kpiTests">12,640</div><div class="label">Tests Added <span class="info" title="Sum of automated test cases added across all completed sessions.">i</span></div></div>
-  <div class="kpi red glass"><span class="icon">🐞</span><div class="value" id="kpiRootCauses">1,310</div><div class="label">Root Causes Fixed <span class="info" title="Count of distinct root-cause bugs diagnosed and resolved.">i</span></div></div>
-  <div class="kpi green glass"><span class="icon">📁</span><div class="value" id="kpiFiles">3,395</div><div class="label">Files Touched <span class="info" title="Total files modified plus files newly created across all sessions.">i</span></div></div>
+  <div class="kpi cyan glass"><span class="icon">📄</span><div class="value" id="kpiDocs">529</div><div class="label">Total Documents <span class="info" title="Count of all documentation entries in the dataset, including planning docs.">i</span></div></div>
+  <div class="kpi purple glass"><span class="icon">🧪</span><div class="value" id="kpiTests">12,666</div><div class="label">Tests Added <span class="info" title="Sum of automated test cases added across all completed sessions.">i</span></div></div>
+  <div class="kpi red glass"><span class="icon">🐞</span><div class="value" id="kpiRootCauses">1,324</div><div class="label">Root Causes Fixed <span class="info" title="Count of distinct root-cause bugs diagnosed and resolved.">i</span></div></div>
+  <div class="kpi green glass"><span class="icon">📁</span><div class="value" id="kpiFiles">3,425</div><div class="label">Files Touched <span class="info" title="Total files modified plus files newly created across all sessions.">i</span></div></div>
   <div class="kpi amber glass"><span class="icon">📐</span><div class="value" id="kpiCompliance">~78%</div><div class="label">Avg Spec Compliance <span class="info" title="Average compliance score across HTML5, CSS5, JS engine and DOM/Nav subsystems.">i</span></div></div>
 </div>
 
@@ -1160,6 +1160,12 @@ header#top .stat-line span:first-child{padding-left:0;border-left:none}
 
 <script>
 const DOCS = [
+{file:"2026-12-20-nova-linkedin-stylesheets.md",date:"2026-12-20",title:"LinkedIn's Stylesheet in Nova: an Attachment Header Is a Download Only for a Page",category:"Android",tests:1,status:"Completed",rootCauses:1,filesModified:2,filesCreated:1},
+{file:"2026-12-21-decoder-stale-comment.md",date:"2026-12-21",title:"Image Decoder: Stale Checkerboard Comment",category:"Android",tests:0,status:"Completed",rootCauses:1,filesModified:3,filesCreated:1},
+{file:"2026-12-21-nova-video-default-size.md",date:"2026-12-21",title:"Video and Canvas Default Size; Percentage Widths on Replaced Elements",category:"Android",tests:13,status:"Completed",rootCauses:3,filesModified:4,filesCreated:2},
+{file:"2026-12-20-nova-cnn-blank-top.md",date:"2026-12-20",title:"CNN's Blank Top: fit-content Heights, Column Percentage Heights, the Header Ad Slot",category:"Android",tests:5,status:"Completed",rootCauses:3,filesModified:5,filesCreated:2},
+{file:"2026-12-20-nova-guardian-carousel.md",date:"2026-12-20",title:"The Guardian's Highlights Carousel: fr Columns Keep Their Content Width",category:"Android",tests:2,status:"Completed",rootCauses:1,filesModified:4,filesCreated:1},
+{file:"2026-12-20-nova-guardian-header.md",date:"2026-12-20",title:"The Guardian's Header: Grid Self-Alignment, Relative Offsets, SVG var(), Flex max-width %",category:"Android",tests:5,status:"Completed",rootCauses:5,filesModified:4,filesCreated:1},
 {file:"2026-12-20-nova-npr-audio-buttons.md",date:"2026-12-20",title:"NPR Audio Buttons: Button Content Centred in Its Height",category:"Android",tests:2,status:"Completed",rootCauses:1,filesModified:2,filesCreated:1},
 {file:"2026-12-20-android-2.17-release-merge-main.md",date:"2026-12-20",title:"Android 2.17 Release Branch: 2.17 Work Merged Onto main",category:"Android",tests:0,status:"Completed",rootCauses:0,filesModified:2,filesCreated:1},
 {file:"2026-12-20-nova-android-2.17-release.md",date:"2026-12-20",title:"Nova Android 2.17 Release",category:"Android",tests:0,status:"Completed",rootCauses:0,filesModified:1,filesCreated:3},
@@ -1688,8 +1694,8 @@ const DOCS = [
 
 /* Last-updated stamp: when the DOCS dataset is refreshed, bump these so the header
    stat-line and footer always show exactly when this dashboard version was generated. */
-const GEN_DATE='2026-12-20';
-const GEN_TIME='14:30:11';
+const GEN_DATE='2026-12-21';
+const GEN_TIME='06:30:47';
 
 const CAT_COLORS={CSS:'#60a5fa',HTML5:'#f472b6',JavaScript:'#fbbf24',Layout:'#34d399',Rendering:'#a855f7',Security:'#f87171','IPC/Networking':'#00f0ff',UI:'#f472b6',Architecture:'#94a3b8',Plan:'#fbbf24'};
 const CAT_CLASS={CSS:'cat-css',HTML5:'cat-html5',JavaScript:'cat-javascript',Layout:'cat-layout',Rendering:'cat-rendering',Security:'cat-security','IPC/Networking':'cat-ipc',UI:'cat-ui',Architecture:'cat-architecture',Plan:'cat-plan'};

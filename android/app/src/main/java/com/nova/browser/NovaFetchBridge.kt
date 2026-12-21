@@ -110,7 +110,8 @@ class NovaFetchBridge(private val webView: WebView, private val downloader: Nati
                 // memory) and resolve the engine's fetch with a benign empty page.
                 val contentDisposition = connection.getHeaderField("Content-Disposition") ?: ""
                 val contentType = connection.getHeaderField("Content-Type") ?: ""
-                if (code in 200..399 && contentDisposition.contains("attachment", ignoreCase = true)) {
+                val accept = requestHeadersMap(headersJson).entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value
+                if (code in 200..399 && isDownload(contentDisposition, accept)) {
                     handedOff = true
                     active.remove(id)
                     downloader.startFromConnection(
@@ -262,6 +263,16 @@ class NovaFetchBridge(private val webView: WebView, private val downloader: Nati
         return buffer.toByteArray()
     }
 }
+
+/**
+ * Whether a response is a download: `Content-Disposition: attachment` on a request for a page
+ * (the engine asks for documents with `Accept: text/html,...`). A stylesheet, image or script a
+ * page loads (asked for as any type) is used, not saved, as in other browsers. static.licdn.com
+ * sends LinkedIn's CSS and SVGs as attachments: they became downloads and the page was unstyled.
+ */
+internal fun isDownload(contentDisposition: String, accept: String?): Boolean =
+    contentDisposition.contains("attachment", ignoreCase = true) &&
+        (accept == null || accept.contains("text/html", ignoreCase = true))
 
 /**
  * Charset to decode a response body to a JS string with, or null to pass it as raw
