@@ -44,6 +44,8 @@ else autoBasis = true;
 
 Nova's engine does not paint `<video>`, so the unplayable clip now has no height and the headline sits under the header. Chrome would play the clip there.
 
+*Update 2026-12-21:* with the default object size (`2026-12-21-nova-video-default-size.md`), the clip is now 442 × 221, as in Chrome. It is still blank, because Nova paints no video.
+
 ### 3. The blocked ad's reserved box stayed
 **File:** `src/browser/security/ad-blocker.ts` (`SITE_HIDING_SELECTORS`)
 **Problem:** CNN reserves the top ad's space: `.ad-slot-header__wrapper{min-height:276px}` and a `#0c0c0c` background at 1024 px and wider. Nova blocks the ad, so the box stayed as a black band at the top of the page. This is the same pattern as BBC's slot (`2026-12-20-nova-bbc-empty-ad-slot.md`).

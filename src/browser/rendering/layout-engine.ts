@@ -239,6 +239,12 @@ function effectiveTextAlign(el: DomElement): string | undefined {
 }
 
 /** Elements whose content is outside CSS (replaced, CSS 2.2 §3.1) or drawn as a control. */
+/** A canvas's bitmap size: its width/height attributes, else 300×150 (HTML §4.12.5). */
+function canvasSize(node: DomElement): { width: number; height: number } {
+  const attr = (n: string, d: number) => { const v = (node.attributes.get(n) ?? '').trim(); return /^\d+$/.test(v) && +v > 0 ? +v : d; };
+  return { width: attr('width', 300), height: attr('height', 150) };
+}
+
 const REPLACED_TAGS = new Set(['img', 'video', 'canvas', 'iframe', 'embed', 'object', 'svg', 'input', 'select', 'textarea', 'button', 'audio', 'meter', 'progress', 'picture']);
 /** Replaced elements whose content width is their intrinsic width (resolveIntrinsicSize), never their children's. */
 const MEASURED_AS_REPLACED = new Set(['img', 'video', 'canvas', 'iframe', 'embed', 'object', 'svg']);
@@ -586,6 +592,12 @@ class LayoutEngine implements ILayoutEngine {
       specifiedContentHeight = boxSizing === 'border-box'
         ? outer - paddingTop - paddingBottom - borderTop - borderBottom
         : outer;
+    } else if (intrinsic.height != null && intrinsic.width != null && specWidth !== undefined && /^[\d.]+%$/.test(specWidth.trim())
+        && MEASURED_AS_REPLACED.has(node.tagName.toLowerCase())) {
+      // A percentage width: the intrinsic height belongs to the intrinsic width, so the auto height follows the
+      // ratio at the used width (CSS 2.2 §10.6.2). A `width: 100%` video in a column was 442×150, not 442×221.
+      const ratio = aspectRatio ?? intrinsic.width / intrinsic.height;
+      specifiedContentHeight = Math.max(0, borderWidthBox - paddingLeft - paddingRight - borderLeft - borderRight) / ratio;
     } else if (intrinsic.height != null) {
       // height attribute supplies the intrinsic height (box-sizing aware).
       specifiedContentHeight = boxSizing === 'border-box'
@@ -1694,6 +1706,18 @@ class LayoutEngine implements ILayoutEngine {
       if (autoBasis && !isHorizontal) {
         this.measureLayout(childEl, () => this.layoutNode(childEl, 0, 0, availableWidth, fontSize, domTree));
         item.flexBasis = this.layoutBoxes.get(childEl.domId)?.height ?? 0;
+        // A replaced item with a percentage width is as tall as its ratio at that width: the column's width is
+        // definite, but the measuring pass treats percentages as cyclic and sized it at its intrinsic width
+        // (a `width: 100%` video in a 442 px column was 150 tall, not 221).
+        const rawItemW = (childStyle.get('width') ?? '').trim();
+        const ratio = MEASURED_AS_REPLACED.has(childEl.tagName.toLowerCase()) && /^[\d.]+%$/.test(rawItemW) ? this.replacedRatio(childEl) : null;
+        if (ratio) {
+          const frameW = item.paddingLeft + item.paddingRight + item.borderLeft + item.borderRight;
+          const frameH = item.paddingTop + item.paddingBottom + item.borderTop + item.borderBottom;
+          let w = parseFloat(rawItemW) / 100 * availableWidth;
+          if ((childStyle.get('box-sizing') ?? 'content-box') === 'border-box') w -= frameW;
+          item.flexBasis = Math.max(0, w) / ratio + frameH;
+        }
       }
       // min-height: auto is the content height in a column (§4.5), so `flex: 1 1 0` items in an
       // auto-height column are as tall as their content. They were 0 tall: IANA's home panels
@@ -2471,7 +2495,20 @@ class LayoutEngine implements ILayoutEngine {
 
     // Replaced elements (img, iframe, ...) size to their intrinsic
     // width/height attributes when CSS does not override them.
-    const intrinsic = this.resolveIntrinsicSize(el);
+    let intrinsic = this.resolveIntrinsicSize(el);
+    // A percentage width on an inline replaced element is a share of the line's width, and an auto height follows
+    // the element's ratio (CSS 2.2 §10.3.2, §10.6.2). It was ignored: a `width: 100%` <video> or unloaded <img>
+    // kept its 300×150 default size.
+    const rawW = (elStyle.get('width') ?? '').trim();
+    if (MEASURED_AS_REPLACED.has(el.tagName.toLowerCase()) && /^[\d.]+%$/.test(rawW) && !this.cyclicPercentage(rawW)) {
+      let w = parseFloat(rawW) / 100 * availableWidth;
+      if ((elStyle.get('box-sizing') ?? 'content-box') === 'border-box') w -= padL + padR + borderL + borderR;
+      w = Math.max(0, w);
+      const rawH = (elStyle.get('height') ?? 'auto').trim();
+      const ratio = this.aspectRatioOf(el) ?? (intrinsic.width && intrinsic.height ? intrinsic.width / intrinsic.height : null);
+      const h = rawH === 'auto' || rawH.includes('%') ? (ratio ? w / ratio : intrinsic.height) : intrinsic.height;
+      intrinsic = { width: w, height: h };
+    }
 
     const contentW = intrinsic.width != null
       ? intrinsic.width
@@ -2954,8 +2991,21 @@ class LayoutEngine implements ILayoutEngine {
       const r = parseFloat(w!) / parseFloat(h);
       if (r > 0 && isFinite(r)) return r;
     }
-    return node.tagName.toLowerCase() === 'img' && node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0
+    const tag = node.tagName.toLowerCase();
+    // A <video> before its metadata, and a <canvas>, have the 300×150 default object size and its ratio (HTML §15.4.1;
+    // a canvas's own width/height attributes give its bitmap size). Without it a `width: 100%` video was a line tall.
+    if (tag === 'video') return 2;
+    if (tag === 'canvas') { const s = canvasSize(node); return s.width / s.height; }
+    return tag === 'img' && node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0
       ? node.naturalWidth! / node.naturalHeight! : null;
+  }
+
+  /** A replaced element's width / height ratio: aspect-ratio, its natural ratio, else its width/height attributes. */
+  private replacedRatio(node: DomElement): number | null {
+    const r = this.aspectRatioOf(node);
+    if (r) return r;
+    const i = this.resolveIntrinsicSize(node);
+    return i.width && i.height ? i.width / i.height : null;
   }
 
   private resolveIntrinsicSize(node: DomElement): { width: number | null; height: number | null } {
@@ -2998,6 +3048,14 @@ class LayoutEngine implements ILayoutEngine {
       : viewBox.length === 4 && viewBox[2]! > 0 && viewBox[3]! > 0 ? viewBox[2]! / viewBox[3]! : null;
     const cssW = cssLen('width');
     const cssH = cssLen('height');
+    if (tag === 'video' || tag === 'canvas') {
+      // The default object size (300×150, a canvas's attributes) and its ratio; width/height attributes are only box sizes.
+      const natural = tag === 'canvas' ? canvasSize(node) : { width: 300, height: 150 };
+      const r = natural.width / natural.height;
+      const w = cssW ?? (cssH != null ? cssH * r : (tag === 'video' ? attrW : null) ?? (attrH != null && tag === 'video' ? attrH * r : natural.width));
+      const h = cssH ?? (cssW != null ? cssW / r : (tag === 'video' ? attrH : null) ?? w / r);
+      return { width: w, height: h };
+    }
     const width = cssW ?? (cssH != null && ratio ? cssH * ratio : attrW);
     const height = cssH ?? (cssW != null && ratio ? cssW / ratio : attrH);
     return { width, height };
