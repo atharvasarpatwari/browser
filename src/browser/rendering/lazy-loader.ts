@@ -4,6 +4,10 @@ import { FrameScheduler } from './frame-scheduler';
 import type { IResourceLoader } from '../networking/resource-loader';
 import { ImageDecoder } from '../image/decoder';
 
+/** The picture an element shows: an image's src, a video's poster (drawn until it is played). */
+const imageSrc = (el: DomElement): string =>
+  (el.tagName.toLowerCase() === 'video' ? el.attributes.get('poster') : el.attributes.get('src') ?? el.attributes.get('data-src')) ?? '';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
 // ─────────────────────────────────────────────────────────────────────────────
@@ -109,7 +113,7 @@ export class LazyLoader {
       if (el.loadingState === 'lazy') {
         this.pendingElements.add(el);
         this.observer.observe(el);
-      } else if (el.loadingState === 'none' && el.tagName.toLowerCase() === 'img') {
+      } else if (el.loadingState === 'none' && (el.tagName.toLowerCase() === 'img' || (el.tagName.toLowerCase() === 'video' && el.attributes.has('poster')))) {
         // Eager images load immediately (placeholder first, async decode
         // kicks off in the background and updates imageData on completion).
         this.loadElement(el);
@@ -222,7 +226,7 @@ export class LazyLoader {
     this.observer?.unobserve(el);
 
     const tagName = el.tagName.toLowerCase();
-    if (tagName === 'img') {
+    if (tagName === 'img' || tagName === 'video') {
       this.loadImage(el);
     } else if (tagName === 'iframe') {
       this.loadIframe(el);
@@ -233,7 +237,7 @@ export class LazyLoader {
   }
 
   private loadImage(el: DomElement): void {
-    const src = el.attributes.get('src') ?? el.attributes.get('data-src') ?? '';
+    const src = imageSrc(el);
     if (!src) {
       el.loadingState = 'error';
       this.emit({ type: 'error', target: el });
@@ -272,7 +276,7 @@ export class LazyLoader {
 
   private async loadImageAsync(el: DomElement, src: string, fallbackW: number, fallbackH: number): Promise<void> {
     // A later src replaced this request: its result must not overwrite the newer image.
-    const stale = (): boolean => (el.attributes.get('src') ?? el.attributes.get('data-src') ?? '') !== src;
+    const stale = (): boolean => imageSrc(el) !== src;
     try {
       const resolvedUrl = this.resolveUrl(src);
       const result = await this.resourceLoader!.loadImage(resolvedUrl);

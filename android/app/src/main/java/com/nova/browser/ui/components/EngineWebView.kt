@@ -14,9 +14,20 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewFeature
@@ -44,6 +55,23 @@ fun EngineWebView(
     viewModel: BrowserViewModel,
     modifier: Modifier = Modifier
 ) {
+    // Fullscreen video (the tap-to-play player in browser-window.ts). WebView only offers it when the
+    // client shows its view. The dialog covers the app, and Back dismisses it, which asks the page to exit.
+    var fullscreen by remember { mutableStateOf<Pair<View, WebChromeClient.CustomViewCallback>?>(null) }
+    fullscreen?.let { (view, callback) ->
+        Dialog(
+            onDismissRequest = { callback.onCustomViewHidden() },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            // The system bars stay hidden while the dialog is up; black shows where it doesn't reach (a camera cutout).
+            (LocalView.current.parent as? DialogWindowProvider)?.window?.run {
+                setDimAmount(1f)
+                WindowCompat.getInsetsController(this, decorView).hide(WindowInsetsCompat.Type.systemBars())
+            }
+            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+        }
+    }
+
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -139,6 +167,14 @@ fun EngineWebView(
                 }
 
                 webChromeClient = object : WebChromeClient() {
+                    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                        fullscreen = view to callback
+                    }
+
+                    override fun onHideCustomView() {
+                        fullscreen = null
+                    }
+
                     override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                         Log.d(TAG, "[engine:${msg.messageLevel().name}] ${msg.message()} @ ${msg.sourceId()}:${msg.lineNumber()}")
                         return true

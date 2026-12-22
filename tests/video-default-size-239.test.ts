@@ -5,24 +5,30 @@
  * See doc/2026-12-21-nova-video-default-size.md.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { DomTree } from '../src/browser/rendering/dom-tree';
+import { DomTree, type DomElement } from '../src/browser/rendering/dom-tree';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
+import { isShown, videoAt, videoSources } from '../src/browser/rendering/form-controls';
 
-async function size(html: string): Promise<string> {
+async function load(html: string, loadImage = vi.fn().mockRejectedValue(new Error('none'))) {
   const domTree = new DomTree(); const layout = new LayoutEngine(); const paint = new PaintEngine();
   const r = new PageRenderer({ htmlParser: new HtmlParser(), domTree, cssParser: new CssParser(), layoutEngine: layout, paintEngine: paint, svgDecode: async () => null,
-    resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''), loadImage: vi.fn().mockRejectedValue(new Error('none')), getPriority: vi.fn(), setMaxConcurrent: vi.fn(), on: vi.fn(), off: vi.fn(), dispose: vi.fn() },
+    resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''), loadImage, getPriority: vi.fn(), setMaxConcurrent: vi.fn(), on: vi.fn(), off: vi.fn(), dispose: vi.fn() },
     prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() } } as never);
   r.setViewport(600, 760, 1);
   await r.render({ url: 'http://t.local/', statusCode: 200, contentType: 'text/html', headers: new Map(), loadedAt: 0,
     body: `<html><body style="margin:0">${html}</body></html>` } as never, new AbortController().signal);
-  const b = layout.getLayoutBox(domTree.getElementById('v')!.domId)!;
+  return { r, domTree, layout };
+}
+
+async function size(html: string, loadImage?: ReturnType<typeof vi.fn>): Promise<string> {
+  const { r, domTree, layout } = await load(html, loadImage);
+  const b = layout.getLayoutBox(domTree.getElementById('v')!.domId);
   r.dispose();
-  return `${Math.round(b.width)}x${Math.round(b.height)}`;
+  return !b ? 'not shown' : `${Math.round(b.width)}x${Math.round(b.height)}`;
 }
 
 // [name, html, Chrome's size]
@@ -41,6 +47,56 @@ const CASES: Array<[string, string, string]> = [
   ['unloaded img width:100% follows its attributes', '<div style="width:442px"><img id="v" width="300" height="150" style="width:100%"></div>', '442x221'],
   ['unloaded img width:100% in a column', '<div style="width:442px;display:flex;flex-direction:column"><img id="v" width="300" height="150" style="width:100%"></div>', '442x221'],
 ];
+
+// Tap-to-play (doc/2026-12-22-nova-tap-to-play-video.md): a tap finds its <video> and media URL; the poster is drawn.
+describe('tap-to-play video', () => {
+  const el = (tag: string, attrs: Record<string, string> = {}, children: unknown[] = [], y = 0): never => {
+    const e = { nodeType: 'element', tagName: tag, attributes: new Map(Object.entries(attrs)), children, parent: null, layoutBox: { x: 0, y, width: 300, height: 150 } } as { children: Array<{ parent: unknown }> };
+    for (const c of e.children) c.parent = e;
+    return e as never;
+  };
+  it('plays its src, else every <source src> in order; nothing for a script-fed player', () => {
+    const own = el('video', { src: 'a.mp4' }, [el('source', { src: 'b.mp4' })]);
+    expect(videoSources(own)).toEqual([own]);
+    const dash = el('source', { src: 'c.mpd', type: 'application/dash+xml' }), webm = el('source', { src: 'c.webm' });
+    expect(videoSources(el('video', {}, [el('source', { src: ' ' }), dash, webm]))).toEqual([dash, webm]);
+    expect(videoSources(el('video', { src: 'blob:https://t.local/1' }))).toEqual([]);
+    expect(videoSources(el('video', { poster: 'p.jpg' }))).toEqual([]);
+  });
+  it.each([
+    ['the video', '<video src="m.mp4"></video>', 'm.mp4'],
+    ['an autoplaying video itself', '<video autoplay src="m.mp4"></video>', 'm.mp4'],
+    ['a custom player\'s button over it', '<div style="position:relative"><video src="m.mp4"></video><a style="position:absolute;left:0;top:0;width:300px;height:150px"></a></div><p style="height:3000px"></p>', 'm.mp4'],
+    ['a page header that covers it', '<header style="position:absolute;left:0;top:0;width:300px;height:150px"></header><video src="m.mp4"></video><p style="height:3000px"></p>', undefined],
+    ['a heading over a backdrop', '<div style="position:relative"><video autoplay src="m.mp4"></video><h1 style="position:absolute;left:0;top:0;width:300px;height:150px">Hi</h1></div>', undefined],
+    ['a player its scripts feed', '<video src="blob:http://t.local/1"></video>', undefined],
+    ['beside it', '<video src="m.mp4" style="margin-left:100px"></video>', undefined],
+  ])('tapping %s', async (_name, html, plays) => {
+    const { r, layout } = await load(html);
+    expect(videoAt(layout.getElementAtPoint(20, 60)!, 20, 60)?.attributes.get('src')).toBe(plays);
+    r.dispose();
+  });
+  it('is gone once a script hides or removes what it is in', async () => {
+    const { r, domTree } = await load('<div id="v"><video src="m.mp4"></video></div>');
+    const popup = domTree.getElementById('v')!, video = popup.children[0] as DomElement;
+    expect(isShown(video)).toBe(true);
+    (popup.computedStyle as Map<string, string>).set('display', 'none');
+    expect(isShown(video)).toBe(false);
+    (popup.computedStyle as Map<string, string>).set('display', 'block');
+    domTree.removeChild(popup.parent as DomElement, popup);
+    expect(isShown(video)).toBe(false);
+    r.dispose();
+  });
+  it('does not show what is inside it for browsers without video', async () => {
+    expect(await size('<video src="m.mp4">No video here. <a id="v" href="m.mp4">Link to it</a></video>')).toBe('not shown');
+    expect(await size('<video id="v" src="m.mp4">No video here. <p>Link to it</p></video>')).toBe('300x150');
+  });
+  it('loads the poster as its picture', async () => {
+    const loadImage = vi.fn().mockRejectedValue(new Error('none'));
+    expect(await size('<video id="v" src="m.mp4" poster="p.jpg"></video>', loadImage)).toBe('300x150');
+    expect(loadImage).toHaveBeenCalledWith('http://t.local/p.jpg');
+  });
+});
 
 describe('video and canvas default size, percentage widths on replaced elements', () => {
   it.each(CASES)('%s', async (_name, html, chrome) => {

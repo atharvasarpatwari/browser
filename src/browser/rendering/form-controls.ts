@@ -48,7 +48,8 @@ export function isDisabled(el: DomElement): boolean {
 export function skipsChildLayout(el: DomElement): boolean {
   const tag = tagOf(el);
   // An <svg>'s children are its picture (inline-svg.ts), not boxes: laid out, a <path> each made it a line taller.
-  return tag === 'textarea' || tag === 'select' || tag === 'input' || tag === 'svg';
+  // A <video>'s are for browsers without video: "Your browser doesn't support…" was painted over it, and its link took the taps.
+  return tag === 'textarea' || tag === 'select' || tag === 'input' || tag === 'svg' || tag === 'video';
 }
 
 const textOf = (node: DomNode): string =>
@@ -138,6 +139,44 @@ function descendants(root: DomElement): DomElement[] {
 export function formOf(el: DomElement): DomElement | null {
   for (let n: DomNode | null = el.parent; n; n = n.parent) {
     if (n.nodeType === 'element' && tagOf(n as DomElement) === 'form') return n as DomElement;
+  }
+  return null;
+}
+
+/**
+ * The elements naming a <video>'s media: itself if it has `src`, else each <source src>, all of them, since the
+ * platform picks what it can play (Wikipedia lists a DASH stream before its WebM). None for a player fed by its
+ * scripts (no URL, or a blob: one), which Nova can't play.
+ */
+export function videoSources(video: DomElement): DomElement[] {
+  const src = (el: DomElement): string => el.attributes.get('src')?.trim() ?? '';
+  const named = src(video) ? [video] : video.children.filter((c): c is DomElement => tagOf(c as DomElement) === 'source');
+  return named.filter((el) => src(el) && !/^blob:/i.test(src(el)));
+}
+
+/** Whether an element is on the page and showing. One that a script took out or hid keeps its last layout box. */
+export function isShown(el: DomElement): boolean {
+  if (el.computedStyle?.get('visibility') === 'hidden') return false;
+  let n: DomNode = el;
+  for (; n.parent; n = n.parent) if ((n as DomElement).computedStyle?.get('display') === 'none') return false;
+  return n.nodeType === 'document';
+}
+
+/**
+ * The <video> a tap at page point x,y plays. The tap may have landed on something laid over it (`hit`), such as a custom
+ * player's play button, so look up from there to the first ancestor with a video at that point: the player's frame. If
+ * that is much taller than the video it is the page itself, and `hit` a header or menu that happens to cover the video.
+ * An autoplaying video under something else is a backdrop.
+ */
+export function videoAt(hit: DomElement, x: number, y: number): DomElement | null {
+  const playsHere = (v: DomElement): boolean => {
+    const b = v.layoutBox;
+    return tagOf(v) === 'video' && !!b && x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height
+      && (v === hit || !v.attributes.has('autoplay')) && videoSources(v).length > 0 && isShown(v);
+  };
+  for (let n: DomNode | null = hit; n && n.nodeType === 'element'; n = n.parent) {
+    const frame = n as DomElement, video = [frame, ...descendants(frame)].find(playsHere);
+    if (video) return frame === hit || (frame.layoutBox?.height ?? 0) <= 2 * video.layoutBox!.height ? video : null;
   }
   return null;
 }

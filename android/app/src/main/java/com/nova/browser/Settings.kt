@@ -40,10 +40,16 @@ class NovaSettings(private val prefs: SharedPreferences) {
         get() = prefs.getStringSet(KEY_COMPAT_OFF, null)?.toSet() ?: emptySet()
         set(value) { prefs.edit().putStringSet(KEY_COMPAT_OFF, value).apply() }
 
+    /** Private mode was on, so the WebView's disk cache may hold video files from it (see BrowserViewModel.applySnapshot). */
+    var privateCache: Boolean
+        get() = prefs.getBoolean(KEY_PRIVATE_CACHE, false)
+        set(value) { prefs.edit().putBoolean(KEY_PRIVATE_CACHE, value).apply() }
+
     private companion object {
         const val KEY_SEARCH_ENGINE = "searchEngine"
         const val KEY_COMPAT_ON = "compatOn"
         const val KEY_COMPAT_OFF = "compatOff"
         const val KEY_NOVA_SEARCH_SWITCH = "novaSearchSwitchDone"
+        const val KEY_PRIVATE_CACHE = "privateCache"
     }
 }
