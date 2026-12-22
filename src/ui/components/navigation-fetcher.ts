@@ -2,6 +2,8 @@ import type { IDisposable } from '../../app/dependency-container';
 import type { IBrowserEngine, EngineEvent, PageLoadSession } from '../../browser/engine/browser-engine';
 import type { IContentRenderer } from './content-renderer/content-renderer';
 import type { IPaintEngine } from '../../browser/rendering/paint-engine';
+import type { DomDocument } from '../../browser/rendering/dom-tree';
+import { NavigationType } from '../../browser/navigation/navigation-controller';
 import type { INavigationController, NavigationEvent } from '../../browser/navigation/navigation-controller';
 import { isEngineRendered } from '../../browser/navigation/router';
 
@@ -16,9 +18,14 @@ class NavigationFetcher implements INavigationFetcher {
   private readonly paintEngine: IPaintEngine;
   private readonly navController: INavigationController;
   private disposed = false;
-  /** Where each history entry was scrolled to when it was left, so Back / Forward return to the same place. */
+  /** Where the reader last had each history entry, so Back / Forward and a reload return to the same place. */
   private readonly scrolls = new Map<string, number>();
-  private shownEntryId: string | null = null;
+  /** The page on screen: its entry, its document, and the offset it was last put at or scrolled to. */
+  private shownEntryId = '';
+  private shownDocument: DomDocument | null = null;
+  private shownAt = 0;
+  /** The entry navigated to last: on screen, or still loading. */
+  private committedEntryId = '';
 
   private readonly engineHandler: (e: EngineEvent) => void;
   private readonly navHandler: (e: NavigationEvent) => void;
@@ -62,16 +69,29 @@ class NavigationFetcher implements INavigationFetcher {
       case 'pageLoadReady':
         // A navigation commits a new page: replace the content canvas.
         if (this.rendersBitmap(e.session)) {
-          this.paintEngine.setScroll(this.scrolls.get(e.session.entry.id) ?? 0); // a new page starts at the top
-          this.shownEntryId = e.session.entry.id;
+          this.placePage(e.session.entry.id); // again, if it was shown before: it may have been too short for its offset
           this.renderFromEngine(e.session, true);
         }
         break;
-      case 'pageRepainted':
+      case 'pageRepainted': {
+        if (!e.session || !this.rendersBitmap(e.session)) break;
+        const { document, setTo } = this.paintEngine.getScroll();
+        if (document !== this.shownDocument) {
+          // The first bitmap of a page. The session does not tell: it is the new one from the start of the load, while
+          // the previous page is still on screen, repainting and being scrolled.
+          this.placePage(e.session.entry.id);
+          this.engine.notifyPageRepainted(); // the scrollbar listens before this class: it has read the previous offset
+          break;
+        }
+        if (setTo !== this.shownAt) { // the reader scrolled
+          this.shownAt = setTo;
+          this.scrolls.set(this.shownEntryId, setTo);
+        }
         // In-place repaint (animation frames, async image loads): update the
         // existing canvas so the DOM element stays stable while animating.
-        if (e.session && this.rendersBitmap(e.session)) this.renderFromEngine(e.session, false);
+        this.renderFromEngine(e.session, false);
         break;
+      }
       case 'pageLoadError':
         this.contentRenderer.renderError(
           'Page Load Failed',
@@ -87,13 +107,27 @@ class NavigationFetcher implements INavigationFetcher {
   private handleNavEvent(e: NavigationEvent): void {
     switch (e.kind) {
       case 'navigationStarted':
-        // The page on screen is about to be left (the engine still holds it): remember where it was scrolled to.
-        if (this.shownEntryId !== null) this.scrolls.set(this.shownEntryId, this.paintEngine.getScroll().y);
         // Built-in pages (about:, nova:) are drawn by the window and never fetched, so nothing would replace a spinner:
         // the first tab's about:blank left "Loading ..." over the home page.
         if (!/^(about|nova):/i.test(e.request.url)) this.contentRenderer.renderLoading(e.request.url);
         break;
+      case 'navigationCommitted':
+        // A reload is a new entry in place of the last one: it takes over that one's offset, and its page if that is
+        // the one on screen. (Going back to an entry that was a reload once is not a reload: it has an offset.)
+        if (e.entry.type === NavigationType.Reload && !this.scrolls.has(e.entry.id)) {
+          this.scrolls.set(e.entry.id, this.scrolls.get(this.committedEntryId) ?? 0);
+          if (this.shownEntryId === this.committedEntryId) this.shownEntryId = e.entry.id;
+        }
+        this.committedEntryId = e.entry.id;
+        break;
     }
+  }
+
+  /** Puts the page painted last where the reader had it, or at the top: the paint engine still has the previous page's offset. */
+  private placePage(entryId: string): void {
+    this.shownAt = this.paintEngine.setScroll(this.scrolls.get(entryId) ?? 0);
+    this.shownEntryId = entryId;
+    this.shownDocument = this.paintEngine.getScroll().document;
   }
 
   /**

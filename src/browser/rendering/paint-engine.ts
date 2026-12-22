@@ -108,7 +108,11 @@ interface PaintConfig {
 
 /** The page's vertical scroll: the bitmap shows `viewportHeight` rows of a `documentHeight` tall page, starting at `y`. */
 interface PageScroll {
+  /** The page: the document painted last. */
+  readonly document: DomDocument | null;
   readonly y: number;
+  /** Where `setScroll` last put it, for this page or the one before. `y` is less while the page is too short for that. */
+  readonly setTo: number;
   /** The largest `y` the page can scroll to. */
   readonly max: number;
   readonly viewportHeight: number;
@@ -253,6 +257,7 @@ class PaintEngine implements IPaintEngine {
   private readonly recordedGeometry = new WeakMap<DomElement, { x: number; y: number; w: number; h: number; runs: unknown }>();
   private rasterizer: Rasterizer | GpuRasterizer;
   private scrollY = 0;
+  private document: DomDocument | null = null;
   private documentHeight = 0;
   /** The page's own canvas colour (root, else body background); null → config.backgroundColor. */
   private canvasBackground: string | null = null;
@@ -293,6 +298,7 @@ class PaintEngine implements IPaintEngine {
     const root = document.htmlElement ?? document.bodyElement;
     if (!root) return;
 
+    this.document = document;
     this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
     this.renderTree = buildRenderObject(root);
     this.documentHeight = measureDocumentHeight(document);
@@ -335,6 +341,7 @@ class PaintEngine implements IPaintEngine {
     const root = document.htmlElement ?? document.bodyElement;
     if (!root) return paintDamage;
 
+    this.document = document;
     this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
     this.renderTree = buildRenderObject(root);
     this.documentHeight = measureDocumentHeight(document);
@@ -526,7 +533,10 @@ class PaintEngine implements IPaintEngine {
 
   getScroll(): PageScroll {
     const max = this.maxScroll();
-    return { y: Math.min(this.scrollY, max), max, viewportHeight: this.config.height, documentHeight: this.documentHeight };
+    return {
+      document: this.document, y: Math.min(this.scrollY, max), setTo: this.scrollY, max,
+      viewportHeight: this.config.height, documentHeight: this.documentHeight,
+    };
   }
 
   private maxScroll(): number {
@@ -1085,6 +1095,7 @@ class PaintEngine implements IPaintEngine {
   dispose(): void {
     this.layers.length = 0;
     this.elementCommands.clear();
+    this.document = null;
     this.stackingTree = null;
     this.renderTree = null;
     this.eventListeners.clear();

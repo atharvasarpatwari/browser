@@ -115,6 +115,22 @@ describe('BrowserWindowPage.activateAt', () => {
     expect(playing()).toBe(false);
   });
 
+  it('a video started on the old page while the next one downloads closes when that one appears, and does not scroll it', async () => {
+    const { byId } = await renderPage('<html><body><video id="v" src="m.mp4"></video></body></html>');
+    const video = byId('v'), { page } = await pageWith(video);
+    const w = page as unknown as { paintEngine: unknown; enginePageHandler: (e: unknown) => void };
+    const scroll = { document: 'old page', y: 900 }, setScroll = vi.fn();
+    w.paintEngine = { getScroll: () => scroll, setScroll };
+    const playing = () => !!document.querySelector('.nova-video-player video');
+    video.layoutBox!.y = 950;
+    page.activateAt(video.layoutBox!.x + 10, 60);
+    w.enginePageHandler({ kind: 'pageRepainted' });
+    expect(playing()).toBe(true);
+    Object.assign(scroll, { document: 'next page', y: 0 }); // its first bitmap, put at the top by NavigationFetcher
+    w.enginePageHandler({ kind: 'pageRepainted' });
+    expect([playing(), setScroll.mock.calls]).toEqual([false, []]);
+  });
+
   it('a field or a video in a fixed box opens where it is painted, however far the page is scrolled', async () => {
     const { byId } = await renderPage('<html><body><div style="position:fixed;top:50px;left:0"><input id="q"><video id="v" src="m.mp4" style="display:block"></video></div></body></html>');
     for (const [id, overlay] of [['q', '.nova-field-editor'], ['v', '.nova-video-player video']] as const) {

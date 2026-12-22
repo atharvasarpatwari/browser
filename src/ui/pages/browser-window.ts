@@ -2077,6 +2077,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
    */
   private openVideoPlayer(el: DomElement): void {
     this.videoPlayer?.close();
+    const page = this.paintEngine?.getScroll().document;
     const host = document.createElement('div');
     host.className = 'nova-video-player';
     host.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:6;';
@@ -2105,7 +2106,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
       if (document.fullscreenElement === player) return;
       const canvas = this.contentArea?.querySelector('canvas:not(.nova-find-overlay)') as HTMLCanvasElement | null;
       const box = isShown(el) ? el.layoutBox : null;
-      if (!host.isConnected || !canvas || !box) { close(); return; }
+      // Another page: the video was started on the old one after the navigation, while the next one was downloading.
+      if (!host.isConnected || !canvas || !box || this.paintEngine?.getScroll().document !== page) { close(); return; }
       const rect = canvas.getBoundingClientRect(), area = host.getBoundingClientRect();
       const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.scrollOf(el));
       const r = mapRect({ x: box.x + box.borderLeft, y: box.y + box.borderTop, width: box.width - box.borderLeft - box.borderRight, height: box.height - box.borderTop - box.borderBottom }, view);

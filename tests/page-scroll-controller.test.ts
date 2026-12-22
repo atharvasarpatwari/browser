@@ -251,6 +251,18 @@ describe('PageScrollController', () => {
       expect(frames).toHaveLength(0); // it stops
     });
 
+    it('a fling ends with its page: the next one, put at the top meanwhile, does not coast on', () => {
+      state.y = 1000;
+      touch('touchstart', 400, 0);
+      touch('touchmove', 380, 10);
+      touch('touchmove', 340, 20);
+      touch('touchend', 340, 21);
+      runFrames();
+      state.y = 0; // the next page has come (NavigationFetcher)
+      for (let n = 0; n < 300 && frames.length; n++) runFrames();
+      expect(state.y).toBe(0);
+    });
+
     describe('pull to refresh', () => {
       let onPullRefresh: ReturnType<typeof vi.fn<() => void>>;
       beforeEach(() => {
