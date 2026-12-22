@@ -25,7 +25,7 @@ async function render(html: string, css = '', width = 600) {
   await r.render({ url: 'http://t.local/', statusCode: 200, contentType: 'text/html', headers: new Map(), loadedAt: 0, body: html } as never, new AbortController().signal);
   const el = (id: string) => domTree.getElementById(id)!;
   const box = (id: string) => layout.getLayoutBox(el(id).domId)!;
-  return { el, box, r };
+  return { el, box, r, domTree, layout };
 }
 const page = (body: string) => `<!doctype html><html><body style="margin:0;font:16px/20px sans-serif">${body}</body></html>`;
 const parentTag = (e: DomElement) => (e.parent as DomElement).tagName.toLowerCase();
@@ -121,6 +121,20 @@ describe('Hacker News front page (saved 2026-11-04)', () => {
     r.dispose();
     function layoutHeight(e: DomElement) { return e.layoutBox!.height; }
     function layoutY(e: DomElement) { return e.layoutBox!.y; }
+  }, 60000);
+  it('every link takes its own tap (the top menu was looked for where a first layout pass had put it)', async () => {
+    const dir = 'tests/fixtures/hn-2026/';
+    const { domTree, layout, r } = await render(readFileSync(dir + 'index.html', 'utf8'), readFileSync(dir + 'news.css', 'utf8'), 1070);
+    const links = domTree.querySelectorAll('a').filter((a) => (a.layoutBox?.width ?? 0) > 0);
+    const missed = links.filter((a) => {
+      const b = a.layoutBox!;
+      let hit = layout.getElementAtPoint(b.x + b.width / 2, b.y + b.height / 2);
+      while (hit && hit !== a) hit = hit.parent as DomElement | null;
+      return !hit;
+    });
+    expect(links.length).toBeGreaterThan(190);
+    expect(missed.map((a) => a.attributes.get('href'))).toEqual([]);
+    r.dispose();
   }, 60000);
 });
 

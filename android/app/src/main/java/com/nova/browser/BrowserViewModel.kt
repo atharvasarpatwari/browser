@@ -423,6 +423,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         searchTemplate.value = obj.optString("searchTemplate", "https://www.google.com/search?q=%s")
         incognito.value = obj.optBoolean("incognito", false)
         cookies.incognito = incognito.value
+        // The tap-to-play player's files land in the WebView's disk cache, unlike the engine's own downloads. They go
+        // when private mode ends, or on the next start if the app was killed in it.
+        if (incognito.value) settings.privateCache = true
+        else if (settings.privateCache) { webView?.clearCache(true); settings.privateCache = false }
 
         engineReady = true
         pendingExternalUrl?.let { pendingExternalUrl = null; openInNewTab(it) }
@@ -816,6 +820,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         navigatingTo.value = null
         compat.value = CompatPage(activeTabId.value, url, "", 0, false)
         compatView?.loadUrl(url)
+        // The engine page stays loaded underneath: a video playing there would go on, unseen.
+        callEngine("document.querySelector('.nova-video-player video')?.pause()")
     }
 
     /** Leaves compatibility mode: the tab shows its Nova engine page again. */

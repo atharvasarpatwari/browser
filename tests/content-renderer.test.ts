@@ -9,6 +9,21 @@ function makeContainer(): HTMLElement {
 }
 
 describe('ContentRenderer', () => {
+  it('a page that finished loading gets a fresh canvas, and a video playing over it stays (taken out, it would stop)', () => {
+    const container = makeContainer();
+    const renderer = new ContentRenderer();
+    renderer.attach(container);
+    const image = { width: 2, height: 2, data: new Uint8ClampedArray(16) } as unknown as ImageData;
+    renderer.renderFromImageData(image);
+    const first = container.querySelector('canvas');
+    const player = document.createElement('div');
+    player.className = 'nova-video-player';
+    container.append(player, document.createElement('input'));
+    renderer.renderFromImageData(image, true);
+    expect(container.querySelector('canvas')).not.toBe(first);
+    expect([...container.children].map((c) => c.className || c.tagName)).toEqual(['nova-video-player', 'CANVAS']);
+  });
+
   describe('attach / renderHtml', () => {
     it('should render raw HTML into the container', () => {
       const container = makeContainer();

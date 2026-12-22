@@ -16,7 +16,7 @@ import type { IBrowserEngine, EngineEvent, IPageLoader } from '../../browser/eng
 import { computeViewTransform, mapRect, pointToFrame } from '../components/find-bar/find-overlay';
 import {
   controlKind, controlValue, setControlValue, isTextEditable, isSubmitButton, isDisabled, toggleControl,
-  formOf, formDataEntries, firstMissingRequired,
+  formOf, formDataEntries, firstMissingRequired, isShown, videoAt, videoSources,
 } from '../../browser/rendering/form-controls';
 import type { INavigationController, PostData } from '../../browser/navigation/navigation-controller';
 import { setActivationHandler } from '../../browser/js/dom-bindings';
@@ -55,7 +55,7 @@ import { dnsPrefetchHint } from '../../browser/search/speculative-loader';
 import { IncognitoManager, type IIncognitoManager } from '../../browser/settings/incognito';
 import { setCookieIncognito } from '../../browser/networking/cookie-service';
 import type { DomDocument, DomElement, DomNode, DomTextNode } from '../../browser/rendering/dom-tree';
-import type { ILayoutEngine } from '../../browser/rendering/layout-engine';
+import { inFixedBox, type ILayoutEngine } from '../../browser/rendering/layout-engine';
 import type { NavigationEvent } from '../../browser/navigation/navigation-controller';
 import { parseResearchUrl } from '../../browser/omnibox/ai-research-provider';
 import { SettingsPage } from './settings-page';
@@ -301,6 +301,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
    */
   private readonly onNavigationCommitted = (event: NavigationEvent): void => {
     if (event.kind !== 'navigationCommitted') return;
+    this.videoPlayer?.close();
     const parsed = event.entry.parsedUrl;
     if (this.drawnOnCommit(parsed)) this.handleContentForUrl(event.entry.url);
     else if (!parsed.isSpecialPage) this.cleanupContentPanel();
@@ -349,14 +350,16 @@ class BrowserWindowPage implements IBrowserWindowPage {
   private readonly enginePageHandler = (event: EngineEvent): void => {
     if (event.kind === 'pageLoadReady') this.search?.onContentReplaced();
     else if (event.kind === 'pageRepainted') this.search?.onPageRepainted();
-    if (event.kind === 'pageLoadReady' || event.kind === 'pageRepainted') this.pageScroll?.update();
+    if (event.kind === 'pageLoadReady' || event.kind === 'pageRepainted') { this.pageScroll?.update(); this.videoPlayer?.place(); }
   };
 
   /** Scrolls the page on screen to `y` (the paint engine clamps it) and repaints; every scroll route ends here. */
   private scrollPageTo(y: number): void {
     if (!this.paintEngine) return;
     this.paintEngine.setScroll(y);
+    this.scrolling = true;
     this.browserEngine?.notifyPageRepainted();
+    this.scrolling = false;
   }
 
   /**
@@ -748,7 +751,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
           area: () => this.contentArea,
           activeTabId: () => this.tabManager?.activeTabId ?? null,
           isIncognito: () => this.isIncognito(),
-          stopEngine: () => this.navigationBridge?.stop(),
+          stopEngine: () => { this.videoPlayer?.close(); this.navigationBridge?.stop(); },
           engineBack: () => this.navigationBridge?.goBack(),
           navigateEngine: (url) => { void this.navigate(url); },
           onState: (tabId, state) => this.onCompatState(tabId, state),
@@ -1955,6 +1958,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
   // ── Incognito (private browsing) ───────────────────────────────────────────
 
   setIncognitoExternal(enabled: boolean): void {
+    this.videoPlayer?.close(); // the shell clears the files it cached when private mode ends: nothing may still be adding to them
     if (!this.incognitoManager) this.incognitoManager = new IncognitoManager();
     if (enabled) {
       if (!this.incognitoManager.isActive()) this.incognitoManager.activate();
@@ -1993,6 +1997,11 @@ class BrowserWindowPage implements IBrowserWindowPage {
     return pointToFrame({ x: x - rect.left, y: y - rect.top }, view, frame);
   }
 
+  /** How far the page's scroll has moved an element: a fixed box, or anything in one, stays where it is. */
+  private scrollOf(el: DomElement): number {
+    return inFixedBox(el) ? 0 : this.paintEngine?.getScroll().y ?? 0;
+  }
+
   /**
    * The page is one painted bitmap, so nothing happened on a tap: links could only be opened
    * from the long-press menu. Now a tap hit-tests the layout, fires `click` through the page's
@@ -2003,11 +2012,17 @@ class BrowserWindowPage implements IBrowserWindowPage {
     const layout: ILayoutEngine | null = this.browserEngine?.getPageLayoutEngine?.() ?? null;
     const point = this.clientToPage(clientX, clientY);
     if (!layout || !point) return 'none';
-    const hit = layout.getElementAtPoint(point.x, point.y, this.paintEngine?.getScroll().y ?? 0);
+    const scroll = this.paintEngine?.getScroll().y ?? 0;
+    const hit = layout.getElementAtPoint(point.x, point.y, scroll);
     if (!hit) return 'none';
     const notCanceled = this.browserEngine?.dispatchPageEvent(hit, 'click') ?? true;
-    if (!notCanceled) return 'scripted';
-    return this.activateElement(hit);
+    const did = notCanceled ? this.activateElement(hit) : 'scripted';
+    // Nothing else to do here: play the video under the tap. That includes a click its scripts cancelled (a custom
+    // player's play button), since they can't play it: Nova's media is simulated.
+    const video = did === 'none' || did === 'scripted' ? videoAt(hit, point.x, point.y - scroll + this.scrollOf(hit)) : null;
+    if (!video) return did;
+    this.openVideoPlayer(video);
+    return 'field';
   }
 
   /**
@@ -2050,6 +2065,66 @@ class BrowserWindowPage implements IBrowserWindowPage {
   // ── Form fields: a real input over the painted one, form submission ─────────
 
   private fieldEditor: { el: DomElement; field: HTMLElement; close: () => void } | null = null;
+  private videoPlayer: { place: () => void; close: () => void } | null = null;
+  private scrolling = false;
+
+  /**
+   * The page is a bitmap and its <video> only a painted poster, so a tap lays the platform's own
+   * player over the video's box (controls, seeking and fullscreen come with it). It follows the page as
+   * it scrolls, and closes on a navigation or tab switch, or when the video is scrolled out of view, hidden or removed.
+   * Turning the device lays the page out anew: the page scrolls to the video if that moved it out of view.
+   * ponytail: plain media URLs only; MSE/blob: players (YouTube, CNN) need compatibility mode.
+   */
+  private openVideoPlayer(el: DomElement): void {
+    this.videoPlayer?.close();
+    const host = document.createElement('div');
+    host.className = 'nova-video-player';
+    host.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:6;';
+    const player = document.createElement('video');
+    player.controls = player.autoplay = player.playsInline = true;
+    // Formats the platform is sure of go first: WebView says "maybe" to Wikipedia's HLS stream, listed before its WebM, then hangs on it.
+    const unsure = (s: DomElement): number => (player.canPlayType(s.attributes.get('type') ?? '') === 'probably' ? 0 : 1);
+    for (const s of videoSources(el).sort((p, q) => unsure(p) - unsure(q))) {
+      const source = document.createElement('source');
+      for (const a of ['type', 'media']) if (s.attributes.get(a)) source.setAttribute(a, s.attributes.get(a)!);
+      source.src = this.resolveContextUrl(s.attributes.get('src')!.trim());
+      player.appendChild(source);
+    }
+    const poster = el.attributes.get('poster')?.trim();
+    if (poster) player.poster = this.resolveContextUrl(poster);
+    host.appendChild(player);
+
+    const close = (): void => {
+      if (this.videoPlayer?.close === close) this.videoPlayer = null;
+      player.pause();
+      player.replaceChildren();
+      player.load(); // no sources left: lets go of the download and the decoder now, not at some later clean-up
+      host.remove();
+    };
+    const place = (): void => {
+      if (document.fullscreenElement === player) return;
+      const canvas = this.contentArea?.querySelector('canvas:not(.nova-find-overlay)') as HTMLCanvasElement | null;
+      const box = isShown(el) ? el.layoutBox : null;
+      if (!host.isConnected || !canvas || !box) { close(); return; }
+      const rect = canvas.getBoundingClientRect(), area = host.getBoundingClientRect();
+      const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.scrollOf(el));
+      const r = mapRect({ x: box.x + box.borderLeft, y: box.y + box.borderTop, width: box.width - box.borderLeft - box.borderRight, height: box.height - box.borderTop - box.borderBottom }, view);
+      if (r.y + r.height <= 0 || r.y >= rect.height) {
+        if (this.scrolling || inFixedBox(el)) close(); else this.scrollPageTo(box.y);
+        return;
+      }
+      // Chrome keeps touches on the controls from the page, so a swipe on the player can't scroll it: leave a strip that can.
+      const height = Math.min(r.height, rect.height - 64);
+      player.style.cssText = [
+        'position:absolute', `left:${rect.left - area.left + r.x}px`, `top:${rect.top - area.top + r.y}px`,
+        `width:${r.width}px`, `height:${height}px`, 'pointer-events:auto', 'background:#000', 'object-fit:contain',
+      ].join(';');
+    };
+    this.videoPlayer = { place, close };
+    player.addEventListener('fullscreenchange', place);
+    this.contentArea?.appendChild(host);
+    place();
+  }
 
   /**
    * Lays a real <input>/<textarea>/<select> exactly over the painted control so the platform
@@ -2062,7 +2137,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     const box = el.layoutBox;
     if (!canvas || !box) return;
     const rect = canvas.getBoundingClientRect();
-    const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.paintEngine?.getScroll().y ?? 0);
+    const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.scrollOf(el));
     const inner = mapRect({ x: box.x + box.borderLeft, y: box.y + box.borderTop, width: box.width - box.borderLeft - box.borderRight, height: box.height - box.borderTop - box.borderBottom }, view);
     const style = el.computedStyle ?? new Map<string, string>();
     const kind = controlKind(el);

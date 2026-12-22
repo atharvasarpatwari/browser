@@ -41,7 +41,7 @@ import { parseFilter } from './css-filters';
 import { parseClipPath, parseMask } from './clip-mask';
 import { parseTransform, isPureTranslation4x4 } from './transform-parser';
 import type { BlendMode } from './blend-modes';
-import { paintControlContent } from './form-controls';
+import { paintControlContent, videoSources } from './form-controls';
 import { EMPTY_CLIP, clipFromAncestors, overflowClipRect } from './clip';
 import { cssOpacity } from './formatting/stacking';
 
@@ -792,7 +792,8 @@ class PaintEngine implements IPaintEngine {
       // ── Image (lazy-loaded or eager) ────────────────────────────────────
       if (node.imageData && node.loadingState === 'loaded') {
         const imgData = node.imageData;
-        const objectFit = style.get('object-fit') ?? 'fill';
+        // A video's poster keeps its ratio inside the box (ponytail: Chrome honours object-fit on video too; add when a site sets it).
+        const objectFit = node.tagName.toLowerCase() === 'video' ? 'contain' : style.get('object-fit') ?? 'fill';
         const contentX = layoutBox.x + layoutBox.borderLeft + layoutBox.paddingLeft;
         const contentY = layoutBox.y + layoutBox.borderTop + layoutBox.paddingTop;
         const contentW = layoutBox.width - layoutBox.borderLeft - layoutBox.borderRight - layoutBox.paddingLeft - layoutBox.paddingRight;
@@ -848,6 +849,20 @@ class PaintEngine implements IPaintEngine {
         const iconX = contentX + (contentW - iconW) / 2;
         const iconY = contentY + (contentH - iconH) / 2;
         commands.push({ type: 'fillRect', params: [iconX, iconY, iconW, iconH] });
+      }
+
+      // ── Video: a ▶ badge where a tap plays it (the page UI lays a real player over the box), not on a backdrop ──
+      if (node.tagName.toLowerCase() === 'video' && layoutBox.width >= 24 && layoutBox.height >= 24
+        && !node.attributes.has('autoplay') && videoSources(node).length > 0) {
+        const s = Math.min(56, layoutBox.width / 3, layoutBox.height / 3);
+        const cx = layoutBox.x + layoutBox.width / 2, cy = layoutBox.y + layoutBox.height / 2;
+        commands.push({ type: 'setFillStyle', params: ['rgba(0,0,0,0.6)'] });
+        commands.push({ type: 'fillRect', params: [cx - s / 2, cy - s / 2, s, s] });
+        commands.push({ type: 'setFillStyle', params: ['#fff'] });
+        commands.push({ type: 'setFont', params: [`${Math.round(s * 0.6)}px sans-serif`] });
+        commands.push({ type: 'setTextAlign', params: ['center'] });
+        commands.push({ type: 'fillText', params: ['▶\uFE0E', cx, cy + s * 0.2] }); // FE0E: the text glyph, not a phone's emoji
+        commands.push({ type: 'setTextAlign', params: ['left'] });
       }
 
       // ── Form control content: value/placeholder, tick, chosen option ──

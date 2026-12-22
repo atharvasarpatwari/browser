@@ -90,7 +90,8 @@ class ContentRenderer implements IContentRenderer {
       : null;
 
     if (!canvas) {
-      this.container.innerHTML = '';
+      // Everything but a video playing over the page, which has just finished loading: taken out, it stops and leaves fullscreen.
+      for (const c of [...this.container.childNodes]) if ((c as Element).className !== 'nova-video-player') c.remove();
     }
 
     const target = canvas ?? (() => {

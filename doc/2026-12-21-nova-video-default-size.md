@@ -35,7 +35,7 @@ Fixing this showed that a replaced element with a percentage width kept its intr
 
 ## Not Fixed
 - **Stretched replaced items:** a video with an auto width in a column (default `align-items: stretch`) stays 300 × 150. Chrome stretches it to the column's width and sizes its height by the ratio.
-- **No video painting:** Nova's engine still draws no video. CNN's lead clip, which had no height after the CNN fix, is now 442 × 221 as in Chrome, and that box is blank.
+- **No video painting:** Nova's engine still draws no video. CNN's lead clip, which had no height after the CNN fix, is now 442 × 221 as in Chrome, and that box is blank. Since 2026-12-22 a video shows its poster and plays on a tap: `2026-12-22-nova-tap-to-play-video.md`.
 
 ## Files Modified
 | File | Change |

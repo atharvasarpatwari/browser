@@ -97,4 +97,32 @@ describe('BrowserWindowPage.activateAt', () => {
     (page as unknown as { paintEngine: unknown }).paintEngine = { getScroll: () => ({ y: 250 }) };
     expect(page.clientToPage(10, 20)).toEqual({ x: 10, y: 270 });
   });
+
+  it('the page follows a playing video when turning the device moves it, and closes it when the reader scrolls past', async () => {
+    const { byId } = await renderPage('<html><body><video id="v" src="m.mp4"></video></body></html>');
+    const video = byId('v'), { page } = await pageWith(video);
+    const w = page as unknown as { paintEngine: unknown; browserEngine: Record<string, () => void>; enginePageHandler: (e: unknown) => void; scrollPageTo: (y: number) => void };
+    let y = 0;
+    w.paintEngine = { getScroll: () => ({ y, max: 5000, viewportHeight: 400, documentHeight: 5400 }), setScroll: (to: number) => (y = to) };
+    w.browserEngine.notifyPageRepainted = () => w.enginePageHandler({ kind: 'pageRepainted' });
+    const playing = () => !!document.querySelector('.nova-video-player video');
+    page.activateAt(video.layoutBox!.x + 10, video.layoutBox!.y + 10);
+    expect(playing()).toBe(true);
+    video.layoutBox!.y = 900; // the new layout has it further down
+    w.browserEngine.notifyPageRepainted!();
+    expect([y, playing()]).toEqual([900, true]);
+    w.scrollPageTo(0);
+    expect(playing()).toBe(false);
+  });
+
+  it('a field or a video in a fixed box opens where it is painted, however far the page is scrolled', async () => {
+    const { byId } = await renderPage('<html><body><div style="position:fixed;top:50px;left:0"><input id="q"><video id="v" src="m.mp4" style="display:block"></video></div></body></html>');
+    for (const [id, overlay] of [['q', '.nova-field-editor'], ['v', '.nova-video-player video']] as const) {
+      const { page } = await pageWith(byId(id));
+      (page as unknown as { paintEngine: unknown }).paintEngine = { getScroll: () => ({ y: 700 }) };
+      const box = byId(id).layoutBox!;
+      page.activateAt(box.x + 5, box.y + 5);
+      expect([id, (document.querySelector(overlay) as HTMLElement | null)?.style.top]).toEqual([id, `${box.y + box.borderTop}px`]);
+    }
+  });
 });
