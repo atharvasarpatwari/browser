@@ -83,6 +83,7 @@ import type { ExtensionLoader } from '../../browser/extensions/extension-loader'
 import type { Permissions } from '../../browser/extensions/permissions';
 import { ExtensionsPage } from './extensions-page';
 import type { IExtensionsPage } from './extensions-page';
+import { escapeHtml } from '../../browser/devtools/devtools-page';
 
 const PRIVACY_POLICY_HTML = `<html><body style="font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:40px auto;padding:0 24px;line-height:1.6;color:#2d2d2d;">
   <h1 style="font-size:22px;">Privacy</h1>
@@ -920,7 +921,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
       // Data URLs
       if (parsed.protocol === 'data:') {
         this.contentRenderer?.renderHtml(
-          `<html><body style="margin:0;"><iframe src="${url}" style="width:100%;height:100vh;border:none;"></iframe></body></html>`,
+          `<html><body style="margin:0;"><iframe src="${escapeHtml(url)}" style="width:100%;height:100vh;border:none;"></iframe></body></html>`,
           { title: 'Data URL' },
         );
         return;
@@ -933,7 +934,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
             <div style="text-align:center;color:#5f6368;">
               <div style="font-size:48px;margin-bottom:16px;">📁</div>
               <h2 style="margin:0 0 8px;">Local File</h2>
-              <p style="margin:0;word-break:break-all;max-width:500px;">${parsed.pathname}</p>
+              <p style="margin:0;word-break:break-all;max-width:500px;">${escapeHtml(parsed.pathname)}</p>
             </div>
           </body></html>`,
           { title: parsed.pathname || 'Local File' },
@@ -948,8 +949,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
           this.contentRenderer?.renderHtml(
             `<html><body style="font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8f9fa;">
               <div style="text-align:center;color:#5f6368;">
-                <h2 style="margin:0 0 8px;">${parsed.hostname}</h2>
-                <p style="margin:0;word-break:break-all;max-width:500px;">${url}</p>
+                <h2 style="margin:0 0 8px;">${escapeHtml(parsed.hostname)}</h2>
+                <p style="margin:0;word-break:break-all;max-width:500px;">${escapeHtml(url)}</p>
                 <p style="margin:0;font-size:12px;color:#9aa0a6;">Engine not connected</p>
               </div>
             </body></html>`,
@@ -964,8 +965,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
         `<html><body style="font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8f9fa;">
           <div style="text-align:center;color:#5f6368;">
             <div style="font-size:48px;margin-bottom:16px;">🔗</div>
-            <h2 style="margin:0 0 8px;">${parsed.protocol.replace(':', '').toUpperCase()} Protocol</h2>
-            <p style="margin:0;word-break:break-all;max-width:500px;">${url}</p>
+            <h2 style="margin:0 0 8px;">${escapeHtml(parsed.protocol.replace(':', '').toUpperCase())} Protocol</h2>
+            <p style="margin:0;word-break:break-all;max-width:500px;">${escapeHtml(url)}</p>
           </div>
         </body></html>`,
         { title: parsed.protocol + url },
@@ -1038,8 +1039,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
         this.contentRenderer?.renderHtml(
           `<html><body style="font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8f9fa;">
             <div style="text-align:center;color:#5f6368;">
-              <h2 style="margin:0 0 8px;">${this.browserName?.name ?? 'Nova Browser'}</h2>
-              <p style="margin:0;">${page}</p>
+              <h2 style="margin:0 0 8px;">${escapeHtml(this.browserName?.name ?? 'Nova Browser')}</h2>
+              <p style="margin:0;">${escapeHtml(page)}</p>
             </div>
           </body></html>`,
           { title: page },

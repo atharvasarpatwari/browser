@@ -30,6 +30,20 @@ import {
   CredentialType,
   base64urlDecode,
 } from './auth-provider';
+import { shaDigest } from '../media/subresource-integrity';
+
+/** HMAC (RFC 2104) on the engine's synchronous SHA-256/512: Web Crypto's is async, and verify() is not. */
+function hmac(hash: 'sha256' | 'sha512', key: Uint8Array, data: Uint8Array): Uint8Array {
+  const block = hash === 'sha512' ? 128 : 64;
+  const k = new Uint8Array(block);
+  k.set(key.length > block ? shaDigest(hash, key) : key);
+  const inner = new Uint8Array(block + data.length);
+  const outer = new Uint8Array(block + (hash === 'sha512' ? 64 : 32));
+  for (let i = 0; i < block; i++) { inner[i] = k[i]! ^ 0x36; outer[i] = k[i]! ^ 0x5c; }
+  inner.set(data, block);
+  outer.set(shaDigest(hash, inner), block);
+  return shaDigest(hash, outer);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // VALUE OBJECTS
@@ -222,16 +236,15 @@ class JwtManager implements IJwtManager {
       }
     }
 
-    // ── Issuer check ──────────────────────────────────────────────────────
-    if (options?.issuer && jwt.payload.iss !== undefined) {
-      if (jwt.payload.iss !== options.issuer) {
-        return { valid: false, payload: jwt.payload, reason: `Issuer mismatch: expected "${options.issuer}", got "${jwt.payload.iss}".` };
-      }
+    // ── Issuer check (a token without iss must not pass it) ───────────────
+    if (options?.issuer && jwt.payload.iss !== options.issuer) {
+      return { valid: false, payload: jwt.payload, reason: `Issuer mismatch: expected "${options.issuer}", got "${jwt.payload.iss ?? '(none)'}".` };
     }
 
-    // ── Audience check ────────────────────────────────────────────────────
-    if (options?.audience && jwt.payload.aud !== undefined) {
-      const audiences = Array.isArray(jwt.payload.aud) ? jwt.payload.aud : [jwt.payload.aud];
+    // ── Audience check (a token without aud must not pass it) ─────────────
+    if (options?.audience) {
+      const aud = jwt.payload.aud;
+      const audiences = aud === undefined ? [] : Array.isArray(aud) ? aud : [aud];
       if (!audiences.includes(options.audience)) {
         return { valid: false, payload: jwt.payload, reason: `Audience mismatch: expected "${options.audience}".` };
       }
@@ -312,64 +325,20 @@ class JwtManager implements IJwtManager {
     const signingInput = `${jwt.rawHeader}.${jwt.rawPayload}`;
     const algorithm = jwt.header.alg;
 
-    switch (algorithm) {
-      case 'HS256':
-      case 'HS512': {
-        return this.verifyHmac(signingInput, secret, algorithm, jwt.rawSignature);
-      }
-      default:
-        // For RS256, ES256, etc. — in a real browser with Web Crypto API,
-        // we would verify asynchronously. For now, fall back to HMAC-like
-        // comparison for known algorithms.
-        console.warn(`[JwtManager] Algorithm "${algorithm}" not fully implemented; skipping signature check.`);
-        return true;
-    }
-  }
-
-  private verifyHmac(input: string, secret: string, algorithm: string, expectedSig: string): boolean {
-    // In a browser environment with Web Crypto, use SubtleCrypto.
-    // For synchronous operation, we fall back to a simple comparison.
-    // A production implementation would use crypto.subtle.importKey / sign.
-    if (typeof crypto !== 'undefined' && crypto.subtle) {
-      // SubtleCrypto is async — for sync verify, we use a fallback.
-      // The sign() method produces HMAC synchronously for HS256/HS512.
-    }
-    // Simple comparison for now — real implementation uses SubtleCrypto.
-    const computed = this.hmacSign(input, secret, algorithm);
-    return this.timingSafeEqual(computed, expectedSig);
+    // Only the HMAC algorithms can be checked with a shared secret. Anything else, "none" included,
+    // is refused: the token's own header must never switch the check off.
+    if (algorithm !== 'HS256' && algorithm !== 'HS512') return false;
+    return this.timingSafeEqual(this.hmacSign(signingInput, secret, algorithm), jwt.rawSignature);
   }
 
   private signInput(input: string, secret: string, algorithm: string): string {
-    switch (algorithm) {
-      case 'HS256':
-      case 'HS512':
-        return this.hmacSign(input, secret, algorithm);
-      default:
-        // Fallback: treat unknown algorithms as HMAC for dev/testing.
-        return this.hmacSign(input, secret, 'HS256');
-    }
+    if (algorithm !== 'HS256' && algorithm !== 'HS512') throw new Error(`Unsupported JWT algorithm "${algorithm}" (HS256 and HS512 only).`);
+    return this.hmacSign(input, secret, algorithm);
   }
 
-  private hmacSign(input: string, secret: string, algorithm: string): string {
-    // Synchronous HMAC using Web Crypto API when available.
-    // For test environments without SubtleCrypto, use a simple hash.
-    if (typeof crypto !== 'undefined' && crypto.subtle) {
-      // Note: crypto.subtle.sign is async. For sync JWT signing, we use
-      // a polyfill approach. In production, sign() should be async.
-    }
-    // Deterministic HMAC approximation for testing.
-    // Real implementation uses SubtleCrypto.importKey + sign().
-    const key = new TextEncoder().encode(secret);
-    const data = new TextEncoder().encode(input);
-    const hashLen = algorithm === 'HS512' ? 64 : 32;
-    const result = new Uint8Array(hashLen);
-
-    // Simple XOR-based HMAC for non-crypto environments.
-    for (let i = 0; i < result.length; i++) {
-      result[i] = (key[i % key.length]! ^ data[i % data.length]!) & 0xFF;
-    }
-
-    return this.base64urlEncodeBytes(result);
+  private hmacSign(input: string, secret: string, algorithm: 'HS256' | 'HS512'): string {
+    const enc = new TextEncoder();
+    return this.base64urlEncodeBytes(hmac(algorithm === 'HS512' ? 'sha512' : 'sha256', enc.encode(secret), enc.encode(input)));
   }
 
   private timingSafeEqual(a: string, b: string): boolean {

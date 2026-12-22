@@ -197,6 +197,12 @@ const IV512: bigint[] = [
   0x510e527fade682d1n, 0x9b05688c2b3e6c1fn, 0x1f83d9abfb41bd6bn, 0x5be0cd19137e2179n,
 ];
 
+/** SHA-384 is SHA-512 from these starting values, cut to 48 bytes (FIPS 180-4 §5.3.4). */
+const IV384: bigint[] = [
+  0xcbbb9d5dc1059ed8n, 0x629a292a367cd507n, 0x9159015a3070dd17n, 0x152fecd8f70e5939n,
+  0x67332667ffc00b31n, 0x8eb44a8768581511n, 0xdb0c2e0d64f98fa7n, 0x47b5481dbefa4fa4n,
+];
+
 function bytesToWords(bytes: Uint8Array, wordBits: 32 | 64): bigint[] {
   const byteLen = wordBits / 8;
   const words: bigint[] = [];
@@ -247,11 +253,11 @@ function sha256Core(input: Uint8Array): Uint8Array {
   return wordsToBytes(h, 4);
 }
 
-function sha512Core(input: Uint8Array): Uint8Array {
+function sha512Core(input: Uint8Array, iv: bigint[]): Uint8Array {
   const padding = padMessage(input, 128, 16);
   const words = bytesToWords(padding, 64);
-  let h = [...IV512];
-  for (let chunk = 0; chunk < words.length; chunk += 80) {
+  let h = [...iv];
+  for (let chunk = 0; chunk < words.length; chunk += 16) { // 16 words per 128-byte block
     const w: bigint[] = [];
     for (let t = 0; t < 16; t++) w.push(words[chunk + t]);
     for (let t = 16; t < 80; t++) {
@@ -310,18 +316,9 @@ function shaDigest(algorithm: IntegrityAlgorithm, content: Uint8Array): Uint8Arr
     if (nodeCrypto) {
       return new Uint8Array(nodeCrypto.createHash(algorithm).update(content).digest());
     }
-    const digest = algorithm === 'sha256' ? sha256Core(content) : sha512Core(content);
-    if (algorithm === 'sha384') {
-      return digest.slice(0, 48);
-    }
-    return digest;
-  } catch {
-    const digest = algorithm === 'sha256' ? sha256Core(content) : sha512Core(content);
-    if (algorithm === 'sha384') {
-      return digest.slice(0, 48);
-    }
-    return digest;
-  }
+  } catch { /* no usable Node crypto (the Android WebView): the pure-JS digests below */ }
+  if (algorithm === 'sha256') return sha256Core(content);
+  return algorithm === 'sha384' ? sha512Core(content, IV384).slice(0, 48) : sha512Core(content, IV512);
 }
 
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -340,5 +337,5 @@ function bytesToBase64(bytes: Uint8Array): string {
   return out;
 }
 
-export { SubresourceIntegrityService, SUPPORTED_ALGORITHMS, bytesToBase64 };
+export { SubresourceIntegrityService, SUPPORTED_ALGORITHMS, bytesToBase64, shaDigest };
 export type { ISubresourceIntegrityService, IntegrityAlgorithm, IntegrityHash, IntegrityVerificationResult, IntegrityVerificationState, SubresourceIntegrityEvent, SubresourceIntegrityEventKind, SubresourceIntegrityEventHandler };
