@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-22
 **Session:** Approved plan "Tap-to-play video": a real player on tap, and the poster with a play mark in place of the blank box.
-**Status:** Completed. The final build is checked in desktop Chromium; on Android only earlier builds were (see Verification).
+**Status:** Completed. The final build is checked in desktop Chromium and, for the most part, on the Android emulator (see Verification).
 
 ---
 
@@ -88,7 +88,8 @@ return inFixedBox(el) ? 0 : this.paintEngine?.getScroll().y ?? 0;
 - **Windows:** the poster and ▶ are painted there too, but clicks on a page aren't wired in the Windows app, so ▶ does nothing there yet.
 
 ## Found, Not Fixed
-All three are older than this change.
+All four are older than this change.
+- **An old page can paint over the new one:** seen once, after a cold start of the app: the video played over Google's page while the address bar showed the test page. Five tries on a running app didn't repeat it. From reading the code: `render()` in `page-renderer.ts` goes on after its waits (stylesheets, scripts, CSS images) without checking whether another page has taken over, then paints and replaces the frame loop. A site could show itself under another site's address this way, so fix this one first. The check has to be "has another document replaced this one", not "was the load aborted": Stop aborts too, and that page has to stay usable.
 - **Pages that can't be scrolled on a phone:** any page with `html, body { height: 100% }` at a phone's width, which includes every Wikipedia article. `measureDocumentHeight` (`paint-engine.ts`) uses only the html and body boxes: 781 px for 5,994 px of content. The layout code from `907827c` and `a55aa69` gives the same.
 - **Whatever is floated itself is 0 px tall:** `<img width="100" height="50" style="float:left">` is laid out 100×0. So are floated videos, canvases, iframes, SVGs and form fields. `layoutFloatElement` takes the height from children only. Inside a floated box they are fine.
 - **A new page keeps the old page's scroll offset until its load ends:** the reset to the top is in `pageLoadReady` (`navigation-fetcher.ts`), but a page is painted long before that. Following a link from halfway down a page shows the next one scrolled down, and it jumps to the top when the load ends. Scrolling done during the load is lost the same way. If a video is playing, the page returns to it.
@@ -152,10 +153,21 @@ cd android && ./gradlew --no-daemon -q --max-workers=2 :app:testDebugUnitTest :a
 | Turned to landscape and back while playing | Plays on, page scrolled to it. Before the fix it closed |
 | Turned in fullscreen (simulated) | Untouched until fullscreen ends, then placed in the new layout |
 
+**On the Android emulator, final code** (own clip):
+
+| Check | Result |
+|-------|--------|
+| Tap plays in place; the screen stays on while it plays | Pass |
+| Touch on the timeline jumps to a part that isn't loaded yet | Pass |
+| Turned to landscape and back while playing | Plays on, in view |
+| Turned in fullscreen | Stays fullscreen, plays on |
+| Back leaves fullscreen (portrait) | Plays on, in view. Android's one-time "Viewing full screen" notice swallows Back until "Got it" is tapped |
+| A video watched in private mode: its files in the WebView's cache | 2 while playing, 0 after leaving private mode, 0 on the next start after the app was killed |
+
 **On the Android emulator**, with builds from before the last fixes (fallback text, floats, fixed boxes, load end, rotation):
 - A tap plays, and the player follows scrolling. Switching tabs closes it, compatibility mode pauses it.
 - Fullscreen covers the screen, and Back returns with the video still playing. Home pauses it, coming back resumes it.
 - An autoplaying backdrop has no ▶, and its link works.
 - The video's host gets no referrer.
 
-**Not checked yet:** the final build on Android, in particular seeking by touch, turning the device, and the cache being cleared after private mode. The emulator was taken by other work, and the OnePlus Pad was in use.
+**Not checked yet on Android with the final code:** Wikipedia's source list (HLS before WebM), leaving fullscreen while the device is turned, and whether the video stops for a moment on entering fullscreen: a reading right after showed it paused and the screen black, and it was playing again at the next reading about 10 s later. The emulator quit by itself twice during these checks (exit code 0, no error). The OnePlus Pad was in use.
