@@ -362,7 +362,8 @@ describe('A. Page script cannot escape into the host (WebView / Electron window)
     const p = vmPage();
     expect(p.run(iife(`function r() { return r(); } try { r(); return 'no error'; } catch (e) { return 'caught'; }`))).toMatch(/^(caught|ERR)/);
     expect(p.run(iife(`try { 'x'.repeat(2 ** 31); return 'no error'; } catch (e) { return 'caught'; }`))).toMatch(/^(caught|ERR)/);
-    expect(p.run(iife(`try { new ArrayBuffer(2 ** 40); return 'no error'; } catch (e) { return 'caught'; }`))).toMatch(/^(caught|ERR)/);
+    // 2 ** 53 is past V8's own limit. A smaller size only asks the OS: Node on macOS grants 2 ** 40, Electron and WebView never do.
+    expect(p.run(iife(`try { new ArrayBuffer(2 ** 53); return 'no error'; } catch (e) { return 'caught'; }`))).toMatch(/^(caught|ERR)/);
   });
 
   it('A7 deeply nested code is refused, not a crash', () => {
