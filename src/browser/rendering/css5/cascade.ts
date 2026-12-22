@@ -860,6 +860,10 @@ function expandBorderRadiusShorthand(value: string): Map<string, string> {
 function expandBackgroundShorthand(value: string): Map<string, string> {
   const result = new Map<string, string>();
   const trimmed = value.trim();
+  if (/^(inherit|initial|unset|revert|revert-layer)$/i.test(trimmed)) {
+    for (const k of ['background-color', 'background-image', 'background-position', 'background-size', 'background-repeat', 'background-attachment']) result.set(k, trimmed);
+    return result;
+  }
 
   // Position / size / repeat / attachment / origin / clip / color / image
   // Simplified: pick out obvious tokens.
@@ -896,10 +900,13 @@ function expandBackgroundShorthand(value: string): Map<string, string> {
     }
   }
 
-  if (color) result.set('background-color', color);
-  if (image) result.set('background-image', image);
-  if (position.length > 0) result.set('background-position', position.join(' '));
-  if (size.length > 0) result.set('background-size', size.join(' '));
+  // Every longhand the shorthand leaves out is reset to its initial value (CSS Backgrounds §3.10). Only the ones
+  // named were set, so NPR's `background: transparent` over an earlier `background: … url(i.svg) …; background-size:
+  // 3px` kept the icon at 3px with `repeat`, and a striped square was drawn over the corner of every photo.
+  result.set('background-color', color && color !== 'none' ? color : 'transparent');
+  result.set('background-image', image ?? 'none');
+  result.set('background-position', position.length > 0 ? position.join(' ') : '0% 0%');
+  result.set('background-size', size.length > 0 ? size.join(' ') : 'auto');
   result.set('background-repeat', repeat);
   result.set('background-attachment', attachment);
   return result;
@@ -1363,6 +1370,10 @@ const BLOCK_ELEMENTS = new Set([
 ]);
 
 /** CSS Display §2.7 blockification of inline-level display types. */
+/** Intrinsic sizing keywords; in the block axis they behave as the property's initial value (CSS Sizing 3 §3.2). */
+const INTRINSIC_SIZE_KEYWORD = /^\s*(-webkit-|-moz-)?(fit-content|min-content|max-content)(\(.*\))?\s*$/;
+const BLOCK_AXIS_SIZES: ReadonlyArray<readonly [string, string]> = [['height', 'auto'], ['min-height', 'auto'], ['max-height', 'none']];
+
 const BLOCKIFY: Readonly<Record<string, string>> = {
   'inline': 'block', 'inline-block': 'block', 'run-in': 'block', 'inline-flex': 'flex', 'inline-grid': 'grid',
   'inline-table': 'table', 'table-row-group': 'block', 'table-header-group': 'block', 'table-footer-group': 'block',
@@ -1566,7 +1577,9 @@ export function getUserAgentDefaults(
   // Shared defaults. box-sizing is left at its initial content-box: every element used to be
   // border-box, so pages without a `* { box-sizing: border-box }` reset lost their padding and
   // borders from every width (a 100px box with 10px padding was 100 wide, not 120).
-  styles.set('color-scheme', 'light dark');
+  // color-scheme is not set here: it inherits from what the page declares, else its initial `normal` (light only).
+  // Every element got `light dark`, so every page counted as opting into dark: on a phone in dark mode BBC's
+  // header, which sets no colour of its own, inherited white default text onto its white bar and vanished.
 
   switch (tag) {
     case 'body':
@@ -2194,11 +2207,14 @@ export function computeComputedStyles(
   };
   processCSSWideKeywords(computed, kwCtx);
 
-  // 7. Inheritance from parent (also inherits custom properties).
+  // 7. Inheritance from parent (also inherits custom properties). A Map keeps insertion order, so the entries before
+  //    `ownEnd` are this element's own (and its inherited custom properties), the ones up to `inheritedEnd` came
+  //    from the parent already computed, and the rest are initial values (step 8). Step 10 resolves only what needs it.
+  const ownEnd = computed.size;
   applyInheritance(element, computed, parentComputed ?? null);
+  const inheritedEnd = computed.size;
 
-
-  // 8. Set initial values for properties still unset.
+  // 8. Set initial values for properties still unset (already resolved; see resolvedInitial).
   setInitialValues(computed);
 
   // 9. Custom properties for computed value resolution (var() in inherited values): the inherited
@@ -2233,7 +2249,7 @@ export function computeComputedStyles(
     parentFontSize, parentFontWeight, currentColor, customProperties: varScope,
     viewportWidth: vp.width, viewportHeight: vp.height, rootFontSize: rootFontSizePx,
   };
-  resolveAllComputedValues(computed, resCtx);
+  resolveAllComputedValues(computed, resCtx, ownEnd, inheritedEnd);
   if (!parentComputed) rootFontSizePx = parseFloat(computed.get('font-size') ?? '') || 16;
 
   // CSS 2.2 §9.7: an absolutely positioned or floated box is blockified (inline → block,
@@ -2249,6 +2265,15 @@ export function computeComputedStyles(
     const d = computed.get('display') ?? 'inline';
     const blockified = BLOCKIFY[d];
     if (blockified) computed.set('display', blockified);
+  }
+
+  // CSS Sizing 3 §3.2: in the block axis, min-content / max-content / fit-content heights behave as their
+  // initial value (height and min-height auto, max-height none). Layout resolved them as lengths, to 0:
+  // CNN's sticky header (`height: fit-content; min-height: 40px`) was 40 px tall, not its 318 px of content,
+  // so the page started under its 276 px ad slot and the top of the home page was blank on the tablet.
+  for (const [prop, initial] of BLOCK_AXIS_SIZES) {
+    const v = computed.get(prop);
+    if (v !== undefined && INTRINSIC_SIZE_KEYWORD.test(v)) computed.set(prop, initial);
   }
 
   // CSS Backgrounds §3.3: a border-*-width computes to 0 when its style is none or hidden.
@@ -2284,18 +2309,11 @@ export function collectKeyframes(stylesheet: CssStylesheet): Map<string, CssKeyf
   return keyframes;
 }
 
-function setInitialValues(computed: Map<string, string>): void {
-  // Walk the computed map and fill in missing properties with their
-  // CSS-spec initial values from the authoritative registry.
-  // We iterate a snapshot of keys to avoid mutating during iteration.
-  const keys = [...computed.keys()];
-  for (const prop of keys) {
-    // Already set — skip
-  }
-
-  // Also set any well-known properties that aren't in the computed map yet.
-  // This ensures every property in the registry has a value after this step.
-  const ALL_PROPERTIES = [
+/**
+ * Every property layout and paint read, so each computed style has a value for it. Built once: it was an array literal
+ * inside setInitialValues, which also copied all ~350 keys of every element's style into an array it never used.
+ */
+const ALL_PROPERTIES: readonly string[] = [
     'display', 'position', 'float', 'clear', 'box-sizing',
     'width', 'height', 'min-width', 'min-height', 'max-width', 'max-height',
     'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
@@ -2333,13 +2351,31 @@ function setInitialValues(computed: Map<string, string>): void {
     'outline-width', 'outline-style', 'outline-color',
     'box-shadow', 'clip-path', 'filter',
     'orphans', 'widows', 'quotes',
-  ];
+];
 
+/** Fills every property in ALL_PROPERTIES that is still unset with its initial value. */
+function setInitialValues(computed: Map<string, string>): void {
   for (const prop of ALL_PROPERTIES) {
     if (!computed.has(prop)) {
-      computed.set(prop, getInitialValue(prop));
+      computed.set(prop, resolvedInitial(prop));
     }
   }
+}
+
+/**
+ * A property's initial value, resolved once: it is the same keyword or length for every element. Every element
+ * resolved ~100 of them again (with the ~50 it inherits, already computed by its parent): ~1 s of Wikipedia's
+ * Moon article's style pass. currentcolor and font-size stay as written; they depend on the element.
+ */
+const resolvedInitials = new Map<string, string>();
+function resolvedInitial(prop: string): string {
+  let v = resolvedInitials.get(prop);
+  if (v === undefined) {
+    const raw = getInitialValue(prop);
+    v = prop === 'font-size' || /currentcolor|\(/i.test(raw) ? raw : resolveComputedValue(prop, raw);
+    resolvedInitials.set(prop, v);
+  }
+  return v;
 }
 
 export function evaluatePrefersReducedMotion(viewport?: Viewport): boolean {

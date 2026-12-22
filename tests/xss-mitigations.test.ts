@@ -621,6 +621,19 @@ describe('Interpreter execution timeout', () => {
     expect(threw).toBe(true);
   });
 
+  // NPR on the tablet: callbacks the host ran more than the limit after their script started all "timed out" at
+  // their first check (dozens in 60 ms). Each host call is a new task with its own budget; loops still time out.
+  it('a callback run later by the host gets its own time budget; an endless one still times out', async () => {
+    const eventLoop = new EventLoop();
+    const env = new Environment(null);
+    const interpreter = new Interpreter(env, eventLoop);
+    interpreter.setMaxExecutionMs(100);
+    interpreter.run(new Parser([], new Lexer('function work() { var s = 0; for (var i = 0; i < 100; i++) s += i; return s; } function spin() { while (true) {} }')).parse());
+    await new Promise((r) => setTimeout(r, 200)); // the script started 200 ms ago, twice the limit
+    expect(interpreter.callFunction(env.get('work') as any, undefined, [])).toBe(4950);
+    expect(() => interpreter.callFunction(env.get('spin') as any, undefined, [])).toThrow(/timed out/);
+  });
+
   it('should have configurable timeout', () => {
     const eventLoop = new EventLoop();
     const env = new Environment(null);

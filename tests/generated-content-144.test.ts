@@ -56,7 +56,8 @@ describe('::before / ::after boxes', () => {
     const before = domTree.getElementById('l')!.pseudoBefore!;
     const li = domTree.getElementById('l')!.layoutBox!;
     expect(before.layoutBox!.x).toBeGreaterThanOrEqual(li.x);
-    expect(before.layoutBox!.y).toBeCloseTo(li.y, 0);
+    const bullet = before.layoutBox!.textRuns!.find((t) => t.text === '•')!;
+    expect(bullet.y).toBeCloseTo(li.textRuns!.find((t) => t.text === 'One')!.y, 0); // on the item's line
   });
 
   it('are not DOM children: scripts, textContent and queries see only the page', async () => {

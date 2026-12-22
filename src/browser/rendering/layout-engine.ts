@@ -239,6 +239,12 @@ function effectiveTextAlign(el: DomElement): string | undefined {
 }
 
 /** Elements whose content is outside CSS (replaced, CSS 2.2 §3.1) or drawn as a control. */
+/** A canvas's bitmap size: its width/height attributes, else 300×150 (HTML §4.12.5). */
+function canvasSize(node: DomElement): { width: number; height: number } {
+  const attr = (n: string, d: number) => { const v = (node.attributes.get(n) ?? '').trim(); return /^\d+$/.test(v) && +v > 0 ? +v : d; };
+  return { width: attr('width', 300), height: attr('height', 150) };
+}
+
 const REPLACED_TAGS = new Set(['img', 'video', 'canvas', 'iframe', 'embed', 'object', 'svg', 'input', 'select', 'textarea', 'button', 'audio', 'meter', 'progress', 'picture']);
 /** Replaced elements whose content width is their intrinsic width (resolveIntrinsicSize), never their children's. */
 const MEASURED_AS_REPLACED = new Set(['img', 'video', 'canvas', 'iframe', 'embed', 'object', 'svg']);
@@ -510,24 +516,7 @@ class LayoutEngine implements ILayoutEngine {
     // specify a width/height, matching browser default sizing.
     const intrinsic = this.resolveIntrinsicSize(node);
 
-    // Parse aspect-ratio
-    const rawAspectRatio = style.get('aspect-ratio') ?? 'auto';
-    let aspectRatio: number | null = null;
-    if (rawAspectRatio !== 'auto') {
-      const parts = rawAspectRatio.split('/');
-      if (parts.length === 2) {
-        const w = parseFloat(parts[0]);
-        const h = parseFloat(parts[1]);
-        if (w > 0 && h > 0) aspectRatio = w / h;
-      } else {
-        const n = parseFloat(rawAspectRatio);
-        if (n > 0) aspectRatio = n;
-      }
-    }
-    // A loaded image's own ratio is its natural aspect ratio (CSS Sizing 4 §7.3). It was never read, so an image sized
-    // only by `width` (NPR's `width: 100%` photos) stayed 0 px tall after it loaded.
-    if (aspectRatio == null && node.tagName.toLowerCase() === 'img' && node.loadingState === 'loaded'
-      && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0) aspectRatio = node.naturalWidth! / node.naturalHeight!;
+    const aspectRatio = this.aspectRatioOf(node);
 
     // Auto margins take no space while the width is worked out (CSS 2.2 §10.3.3).
     // In a `text-align: -webkit-center` parent (<center>, <td align=center>) a block child without
@@ -603,6 +592,12 @@ class LayoutEngine implements ILayoutEngine {
       specifiedContentHeight = boxSizing === 'border-box'
         ? outer - paddingTop - paddingBottom - borderTop - borderBottom
         : outer;
+    } else if (intrinsic.height != null && intrinsic.width != null && specWidth !== undefined && /^[\d.]+%$/.test(specWidth.trim())
+        && MEASURED_AS_REPLACED.has(node.tagName.toLowerCase())) {
+      // A percentage width: the intrinsic height belongs to the intrinsic width, so the auto height follows the
+      // ratio at the used width (CSS 2.2 §10.6.2). A `width: 100%` video in a column was 442×150, not 442×221.
+      const ratio = aspectRatio ?? intrinsic.width / intrinsic.height;
+      specifiedContentHeight = Math.max(0, borderWidthBox - paddingLeft - paddingRight - borderLeft - borderRight) / ratio;
     } else if (intrinsic.height != null) {
       // height attribute supplies the intrinsic height (box-sizing aware).
       specifiedContentHeight = boxSizing === 'border-box'
@@ -718,6 +713,7 @@ class LayoutEngine implements ILayoutEngine {
     const clips = collapsed || (hasHeight && !['visible', undefined].includes(style.get('overflow-y') ?? style.get('overflow')));
     const contentHeight = this.clampContentHeight(style, clips ? specifiedContentHeight : Math.max(specifiedContentHeight, childY - contentY),
       resolve, boxSizing, paddingTop + paddingBottom + borderTop + borderBottom);
+    if (!/^(inline-)?(flex|grid)$/.test(fmtType)) this.centreButtonContent(node, contentHeight, childY - contentY);
 
     // ── Update LayoutBox with final height ───────────────────────────────
     box.height = contentHeight + paddingTop + paddingBottom + borderTop + borderBottom;
@@ -907,7 +903,10 @@ class LayoutEngine implements ILayoutEngine {
         const floatVal = childStyle.get('float') ?? 'none';
         if (floatVal === 'left' || floatVal === 'right') {
           flushInlineRun();
-          this.layoutFloatElement(childEl, floatVal as 'left' | 'right', contentX, childY, availableWidth, parentFontSize, domTree);
+          // While a shrink-to-fit width is measured, a right float packs at the start like everything else: placed at the
+          // right edge of the whole available width it made the box measure that wide (Google's account bar, a block
+          // holding a `float: right` group, took the full header and squeezed the All / Images tabs into a column).
+          this.layoutFloatElement(childEl, this.measuringShrinkToFit ? 'left' : floatVal as 'left' | 'right', contentX, childY, availableWidth, parentFontSize, domTree);
           continue;
         }
 
@@ -1178,6 +1177,15 @@ class LayoutEngine implements ILayoutEngine {
       // A floated table starts at the room it has: table layout shrinks it to its columns, and a
       // caption wraps to that width instead of widening the table to its own line length.
       borderWidthBox = floatedTable ? room + frame : this.measureContentWidth(el, room, elFontSize, domTree, flex) + frame;
+    }
+    // min-width / max-width cap a float too (CSS 2.2 §10.4); they were never read here, so Wikipedia's infobox
+    // (`float: right; max-width: 320px`) on a tablet took the whole column and squeezed the text beside it to a word.
+    {
+      const extras = boxSizing === 'border-box' ? 0 : paddingLeft + paddingRight + borderLeft + borderRight;
+      const maxW = elStyle.get('max-width');
+      if (maxW && maxW !== 'none' && !maxW.includes('content')) borderWidthBox = Math.min(borderWidthBox, resolve('max-width', '0') + extras);
+      const minW = elStyle.get('min-width');
+      if (minW && minW !== 'auto' && !minW.includes('content')) borderWidthBox = Math.max(borderWidthBox, resolve('min-width', '0') + extras);
     }
 
     // Resolve height
@@ -1652,7 +1660,12 @@ class LayoutEngine implements ILayoutEngine {
         item.flexBasis = this.resolveLength(basis, fontSize, availableWidth);
       } else {
         const rawMain = childStyle.get(isHorizontal ? 'width' : 'height');
-        if (rawMain && rawMain !== 'auto' && !(isHorizontal && this.cyclicPercentage(rawMain))) item.flexBasis = rc(isHorizontal ? 'width' : 'height', '0');
+        // A column item's percentage height resolves against the column's definite height, and is auto when
+        // there is none (CSS 2.2 §10.5). It resolved against the width: CNN's `height: 100%` lead video in an
+        // auto-height column was as tall as it was wide (a 442 px square, blank above the headline).
+        const pctColumn = !isHorizontal && !!rawMain && rawMain.includes('%');
+        if (pctColumn && columnMainSize !== null && /^[\d.]+%$/.test(rawMain!.trim())) item.flexBasis = columnMainSize * parseFloat(rawMain!) / 100;
+        else if (rawMain && rawMain !== 'auto' && !pctColumn && !(isHorizontal && this.cyclicPercentage(rawMain))) item.flexBasis = rc(isHorizontal ? 'width' : 'height', '0');
         else autoBasis = true;
       }
       // flex-basis:auto with width:auto is the item's max-content width (CSS Flexbox §9.2.3.E).
@@ -1693,6 +1706,18 @@ class LayoutEngine implements ILayoutEngine {
       if (autoBasis && !isHorizontal) {
         this.measureLayout(childEl, () => this.layoutNode(childEl, 0, 0, availableWidth, fontSize, domTree));
         item.flexBasis = this.layoutBoxes.get(childEl.domId)?.height ?? 0;
+        // A replaced item with a percentage width is as tall as its ratio at that width: the column's width is
+        // definite, but the measuring pass treats percentages as cyclic and sized it at its intrinsic width
+        // (a `width: 100%` video in a 442 px column was 150 tall, not 221).
+        const rawItemW = (childStyle.get('width') ?? '').trim();
+        const ratio = MEASURED_AS_REPLACED.has(childEl.tagName.toLowerCase()) && /^[\d.]+%$/.test(rawItemW) ? this.replacedRatio(childEl) : null;
+        if (ratio) {
+          const frameW = item.paddingLeft + item.paddingRight + item.borderLeft + item.borderRight;
+          const frameH = item.paddingTop + item.paddingBottom + item.borderTop + item.borderBottom;
+          let w = parseFloat(rawItemW) / 100 * availableWidth;
+          if ((childStyle.get('box-sizing') ?? 'content-box') === 'border-box') w -= frameW;
+          item.flexBasis = Math.max(0, w) / ratio + frameH;
+        }
       }
       // min-height: auto is the content height in a column (§4.5), so `flex: 1 1 0` items in an
       // auto-height column are as tall as their content. They were 0 tall: IANA's home panels
@@ -1725,12 +1750,13 @@ class LayoutEngine implements ILayoutEngine {
     }
 
     // ── Create flex context and resolve main sizes ──────────────────────
-    const flexCtx = new FlexFormattingContext({
+    const flexOptions = {
       direction, wrap, justifyContent, alignItems, alignContent,
       mainAxisGap, crossAxisGap,
       availableMainSize: isHorizontal ? availableWidth : columnMainSize!,
       availableCrossSize,
-    });
+    };
+    const flexCtx = new FlexFormattingContext(flexOptions);
 
     for (const item of flexItems) flexCtx.addItem(item);
     flexCtx.resolveMainSizes();
@@ -1781,6 +1807,11 @@ class LayoutEngine implements ILayoutEngine {
           : item.paddingTop + item.paddingBottom + item.borderTop + item.borderBottom;
         origStyle.set(mainSizeProp, `${Math.max(0, item.mainSize - frame)}px`);
       }
+      // The flex algorithm has applied min/max-width against the container (§9.7). Applied again here, a percentage
+      // was of the item's own main size: the Guardian's `max-width: 74%` section title shrank to 74% of "News" and broke
+      // it into "Ne / ws".
+      const minMax = isHorizontal && origStyle && item.mainSize >= 0 ? (['min-width', 'max-width'] as const).map((k) => [k, origStyle.get(k)] as const) : [];
+      for (const [k] of minMax) origStyle!.delete(k);
 
       this.layoutNode(
         item.element,
@@ -1795,10 +1826,22 @@ class LayoutEngine implements ILayoutEngine {
       if (origStyle && item.mainSize >= 0) {
         if (authored === undefined) origStyle.delete(mainSizeProp); else origStyle.set(mainSizeProp, authored);
       }
+      for (const [k, v] of minMax) if (v !== undefined) origStyle!.set(k, v);
     }
 
     // ── Update cross sizes from actual layout ───────────────────────────
     flexCtx.updateCrossSizesFromLayout();
+
+    // An auto-height row is its lines' height clamped by min-/max-height, and its lines are placed in that (CSS Flexbox
+    // §9.4 steps 8 and 15). They kept their content height, so NPR's `min-height: 30px; align-items: center` audio
+    // buttons centred their label in its own 21px and left it at the top of the button.
+    if (isHorizontal && availableCrossSize === null) {
+      const lines = flexCtx.getTotalCrossSize();
+      const frameV = resolve('padding-top', style.get('padding') ?? '0') + resolve('padding-bottom', style.get('padding') ?? '0')
+        + this.parseBorderWidth(style.get('border-top-width') ?? '0') + this.parseBorderWidth(style.get('border-bottom-width') ?? '0');
+      const clamped = this.clampContentHeight(style, lines, resolve, style.get('box-sizing') ?? 'content-box', frameV);
+      if (clamped !== lines) flexOptions.availableCrossSize = clamped;
+    }
 
     // ── Recompute positions with correct cross sizes ────────────────────
     flexCtx.computePositions();
@@ -1824,10 +1867,11 @@ class LayoutEngine implements ILayoutEngine {
       if (itemStyle) {
         const itemPosition = itemStyle.get('position') ?? 'static';
         if (itemPosition === 'relative') {
-          const relLeft = this.resolveLength(itemStyle.get('left') ?? '0', fontSize, availableWidth);
-          const relTop = this.resolveLength(itemStyle.get('top') ?? '0', fontSize, availableWidth);
-          finalX += relLeft;
-          finalY += relTop;
+          // right / bottom too: only left / top were applied.
+          const at = { x: finalX, y: finalY } as LayoutBox;
+          applyInFlowOffset(at, itemStyle, fontSize, availableWidth, availableWidth);
+          finalX = at.x;
+          finalY = at.y;
         }
       }
 
@@ -2030,11 +2074,16 @@ class LayoutEngine implements ILayoutEngine {
       columnGap: colGap, rowGap: rowGap,
       availableWidth: availableWidth,
       availableHeight,
+      minHeight: availableHeight === null ? this.clampContentHeight(style, 0, resolve, style.get('box-sizing') ?? 'content-box',
+        resolve('padding-top', style.get('padding') ?? '0') + resolve('padding-bottom', style.get('padding') ?? '0')
+        + this.parseBorderWidth(style.get('border-top-width') ?? '0') + this.parseBorderWidth(style.get('border-bottom-width') ?? '0')) : undefined,
       fontSize,
       justifyItems: justifyContent,
       alignItems,
       alignContent: style.get('align-content'),
-      justifyContent: style.get('justify-content'),
+      // Packed at the start while a shrink-to-fit width is measured, as flex items are: BBC's floated LIVE badge (a grid,
+      // `justify-content: center`) measured to the middle of the line and pushed the headline half across.
+      justifyContent: this.measuringShrinkToFit ? 'start' : style.get('justify-content'),
       autoFlow: style.get('grid-auto-flow'),
       autoColumns: style.get('grid-auto-columns'),
       autoRows: style.get('grid-auto-rows'),
@@ -2045,6 +2094,12 @@ class LayoutEngine implements ILayoutEngine {
         const frame = item.paddingLeft + item.paddingRight + item.borderLeft + item.borderRight;
         const flex = ['flex', 'inline-flex'].includes(st.get('display') ?? '');
         return this.measureContentWidth(item.element, 100000, this.resolveFontSize(st, fontSize), domTree, flex) + frame + item.marginLeft + item.marginRight;
+      },
+      measureMinWidth: (item) => {
+        const st = item.element.computedStyle ?? new Map<string, string>();
+        const frame = item.paddingLeft + item.paddingRight + item.borderLeft + item.borderRight;
+        const flex = ['flex', 'inline-flex'].includes(st.get('display') ?? '');
+        return this.measureContentWidth(item.element, 1, this.resolveFontSize(st, fontSize), domTree, flex, true) + frame + item.marginLeft + item.marginRight;
       },
       measureHeight: (item, width) => {
         this.measureLayout(item.element, () => this.layoutNode(item.element, 0, 0, Math.max(0, width), fontSize, domTree));
@@ -2062,7 +2117,10 @@ class LayoutEngine implements ILayoutEngine {
     for (const item of gridItems) {
       // Compute available width for the item
       let itemAvailWidth = item.areaWidth;
-      if (item.hasExplicitWidth) {
+      const rawItemW = item.element.computedStyle?.get('width')?.trim();
+      // fit-content / max-content / min-content are sized by layoutNode against the area; resolved here as lengths they
+      // were 0, so the Guardian's `width: fit-content` edition switcher had no width.
+      if (item.hasExplicitWidth && !(rawItemW && INTRINSIC_WIDTH.test(rawItemW))) {
         const rawW = item.element.computedStyle?.get('width');
         itemAvailWidth = rawW && rawW !== 'auto'
           ? this.resolveLength(rawW, fontSize, availableWidth)
@@ -2078,6 +2136,10 @@ class LayoutEngine implements ILayoutEngine {
           - item.borderLeft - item.borderRight
           - item.paddingLeft - item.paddingRight;
         origStyle.set('width', `${Math.max(0, stretchWidth)}px`);
+      } else if (effJustify !== 'stretch' && (effJustify as string) !== 'normal' && !item.hasExplicitWidth && origStyle) {
+        // Any other justify-self sizes an auto-width item to fit its content (CSS Grid §11.3). It filled the area, so the
+        // Guardian's `justify-self: end` flex logo was 940px wide, started at the left and covered the section links.
+        origStyle.set('width', 'fit-content');
       }
 
       // Temporarily override height if stretch
@@ -2088,6 +2150,10 @@ class LayoutEngine implements ILayoutEngine {
           - item.paddingTop - item.paddingBottom;
         origStyle.set('height', `${Math.max(0, stretchHeight)}px`);
       }
+      // A percentage height is of the grid area, the item's containing block (CSS Grid §6.1). It was of the container's
+      // auto height, so auto: the `height: 100%; align-items: center` content of NPR's audio buttons stayed at the top.
+      const rawH = origStyle?.get('height');
+      if (origStyle && rawH && /^[\d.]+%$/.test(rawH.trim())) origStyle.set('height', `${item.areaHeight * parseFloat(rawH) / 100}px`);
 
       // Layout at a neutral position — dimensions are what matter
       this.layoutNode(
@@ -2112,10 +2178,14 @@ class LayoutEngine implements ILayoutEngine {
 
       // The item's content moves with it. Only the box moved, without its text runs, so a grid
       // item's own text vanished (a label <span>) and its children stayed at the grid's origin.
-      const newX = contentX + item.colOffset;
-      const newY = contentY + item.rowOffset;
-      this.translateContent(item.element, newX - box.x, newY - box.y);
-      const newBox: LayoutBox = { ...box, x: newX, y: newY };
+      const at = { x: contentX + item.colOffset, y: contentY + item.rowOffset } as LayoutBox;
+      // The relative offset layoutNode applied was overwritten here: the Guardian's `right: 354px` menu button sat
+      // at the area's right edge, on the section links.
+      const st = item.element.computedStyle;
+      if (st?.get('position') === 'relative') applyInFlowOffset(at, st, fontSize, item.areaWidth, item.areaHeight);
+      this.translateContent(item.element, at.x - box.x, at.y - box.y);
+      // Copied after the move, so the copy has the moved text runs.
+      const newBox: LayoutBox = { ...box, x: at.x, y: at.y };
       this.layoutBoxes.set(item.element.domId, newBox);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (item.element as any).layoutBox = newBox;
@@ -2425,7 +2495,20 @@ class LayoutEngine implements ILayoutEngine {
 
     // Replaced elements (img, iframe, ...) size to their intrinsic
     // width/height attributes when CSS does not override them.
-    const intrinsic = this.resolveIntrinsicSize(el);
+    let intrinsic = this.resolveIntrinsicSize(el);
+    // A percentage width on an inline replaced element is a share of the line's width, and an auto height follows
+    // the element's ratio (CSS 2.2 §10.3.2, §10.6.2). It was ignored: a `width: 100%` <video> or unloaded <img>
+    // kept its 300×150 default size.
+    const rawW = (elStyle.get('width') ?? '').trim();
+    if (MEASURED_AS_REPLACED.has(el.tagName.toLowerCase()) && /^[\d.]+%$/.test(rawW) && !this.cyclicPercentage(rawW)) {
+      let w = parseFloat(rawW) / 100 * availableWidth;
+      if ((elStyle.get('box-sizing') ?? 'content-box') === 'border-box') w -= padL + padR + borderL + borderR;
+      w = Math.max(0, w);
+      const rawH = (elStyle.get('height') ?? 'auto').trim();
+      const ratio = this.aspectRatioOf(el) ?? (intrinsic.width && intrinsic.height ? intrinsic.width / intrinsic.height : null);
+      const h = rawH === 'auto' || rawH.includes('%') ? (ratio ? w / ratio : intrinsic.height) : intrinsic.height;
+      intrinsic = { width: w, height: h };
+    }
 
     const contentW = intrinsic.width != null
       ? intrinsic.width
@@ -2434,7 +2517,7 @@ class LayoutEngine implements ILayoutEngine {
     // Register the element with a preliminary box for hit testing
     const box: LayoutBox = {
       x: 0, y: 0, width: marginL + padL + borderL + contentW + borderR + padR + marginR,
-      height: intrinsic.height != null ? intrinsic.height : lineHeight,
+      height: intrinsic.height ?? (REPLACED_TAGS.has(el.tagName.toLowerCase()) && this.aspectRatioOf(el) ? contentW / this.aspectRatioOf(el)! : lineHeight),
       marginTop: 0, marginRight: marginR, marginBottom: 0, marginLeft: marginL,
       paddingTop: 0, paddingRight: padR, paddingBottom: 0, paddingLeft: padL,
       borderTop: 0, borderRight: borderR, borderBottom: 0, borderLeft: borderL,
@@ -2445,7 +2528,9 @@ class LayoutEngine implements ILayoutEngine {
     const inlineBox = {
       element: el,
       box,
-      baselineOffset: elFontSize * 0.8,
+      // Placed like text of its font (half-leading included), so an image keeps its place beside the line's text.
+      // ponytail: a replaced box's baseline is its bottom edge (CSS 2.2 §10.8.1); top-aligning keeps old layouts.
+      baselineOffset: (lineHeight - elFontSize) / 2 + elFontSize * 0.8,
       isAnonymous: false,
       lineAlign: va === 'middle' || va === 'top' || va === 'bottom' ? va as 'middle' | 'top' | 'bottom' : undefined,
     };
@@ -2583,13 +2668,16 @@ class LayoutEngine implements ILayoutEngine {
       contentHeight = Math.max(0, childBottom - childY);
     }
     contentHeight = this.clampContentHeight(elStyle, contentHeight, resolve, boxSizing, padT + padB + borderT + borderB);
+    if (innerDisplay !== 'inline-flex' && innerDisplay !== 'inline-grid') this.centreButtonContent(el, contentHeight, childBottom - childY);
 
     box.width = borderL + padL + innerWidth + padR + borderR;
     box.height = borderT + padT + Math.max(0, contentHeight) + padB + borderB;
 
     const va = elStyle.get('vertical-align');
     const lineAlign = va === 'middle' || va === 'top' || va === 'bottom' ? va : undefined;
-    ifc.addBox({ element: el, box, baselineOffset: Math.min(box.height, elFontSize * 0.8 + borderT + padT), isAnonymous: false, lineAlign },
+    // Its first line's baseline, half-leading included, like the text beside it.
+    const firstBaseline = (this.resolveLineHeight(elStyle, elFontSize) - elFontSize) / 2 + elFontSize * 0.8;
+    ifc.addBox({ element: el, box, baselineOffset: Math.min(box.height, firstBaseline + borderT + padT), isAnonymous: false, lineAlign },
       !!el.parent && el.parent.nodeType === 'element' && noWrap(el.parent as DomElement));
     this.pendingInlineBlocks.push(el);
   }
@@ -2707,6 +2795,11 @@ class LayoutEngine implements ILayoutEngine {
       // A display:none subtree keeps the boxes of its last layout: httpforever's hidden theme icon
       // kept the right-edge x it had, and its fixed `right: .9rem` switcher measured page-wide.
       if (node !== el && node.computedStyle?.get('display') === 'none') return 0;
+      // Out-of-flow boxes size nothing (CSS 2.2 §10.3.5), and a measuring pass does not lay them out, so theirs are the
+      // last layout's, in page coordinates: Google's hidden `position: absolute` account panels made the header's
+      // right-floated account group measure the whole viewport once they had been laid out, and the tabs stacked.
+      const pos = node !== el ? node.computedStyle?.get('position') : undefined;
+      if (pos === 'absolute' || pos === 'fixed') return 0;
       const b = this.layoutBoxes.get(node.domId);
       let right = 0;
       for (const run of b?.textRuns ?? []) right = Math.max(right, run.x + (run.width ?? 0));
@@ -2717,16 +2810,19 @@ class LayoutEngine implements ILayoutEngine {
       // A replaced box (an svg icon, an img) is its own width, never the line's: blockified in a flex container
       // an svg counted as an empty auto-width block, so an inline-flex button around one was as wide as its padding.
       // A grid item fills its track, not the line: its box is its extent (`inline-grid` with two 50px columns of
-      // empty items measured 0 once the items' stretch sizes no longer stayed in their styles).
+      // empty items measured 0 once the items' stretch sizes no longer stayed in their styles). A flex item is its content
+      // too: counted as filling the line it lost its right margin, so Google's wrapping tab strip came out one margin
+      // short and "Images" wrapped under "All".
       const parentDisplay = node !== el && node.parent?.nodeType === 'element' ? (node.parent as DomElement).computedStyle?.get('display') : undefined;
       const fills = (width === undefined || width === 'auto') && FILLS_LINE.has(style?.get('display') ?? 'inline')
-        && !REPLACED_TAGS.has(node.tagName.toLowerCase()) && parentDisplay !== 'grid' && parentDisplay !== 'inline-grid';
+        && !REPLACED_TAGS.has(node.tagName.toLowerCase()) && !['grid', 'inline-grid', 'flex', 'inline-flex'].includes(parentDisplay ?? '');
       // Its right margin is part of the content's extent (an auto margin isn't: it takes free space).
       // Left out, MDN's breadcrumb chevron (`margin-inline: .25rem`) measured 4px short, the list
-      // shrank its first item and "Web" broke between letters.
+      // shrank its first item and "Web" broke between letters. A box filling the line keeps it too: NPR's
+      // `display: flex; margin: 0 15px` Donate button measured 15px short and its label ran out of it.
       const mr = style?.get('margin-right') === 'auto' ? 0 : Math.max(0, b.marginRight);
       if (!fills) return Math.max(right, b.x + b.width + mr);
-      return right > 0 ? right + b.paddingRight + b.borderRight : b.x + b.paddingLeft + b.borderLeft + b.paddingRight + b.borderRight;
+      return (right > 0 ? right + b.paddingRight + b.borderRight : b.x + b.paddingLeft + b.borderLeft + b.paddingRight + b.borderRight) + mr;
     };
     return visit(el);
   }
@@ -2742,6 +2838,15 @@ class LayoutEngine implements ILayoutEngine {
       const box = this.layoutBoxes.get(el.domId);
       if (box) this.translateContent(el, box.x, box.y);
     }
+  }
+
+  /**
+   * A <button> centres its content in its height (HTML §15.5.13; Chrome's anonymous button box is
+   * `align-content: safe center`). NPR's `min-height: 30px` audio buttons, blockified flex items,
+   * drew their 21px label at the top. Flex and grid buttons align their own items, so callers skip them.
+   */
+  private centreButtonContent(el: DomElement, contentHeight: number, laid: number): void {
+    if (el.tagName.toLowerCase() === 'button' && !skipsChildLayout(el) && contentHeight > laid) this.translateContent(el, 0, (contentHeight - laid) / 2);
   }
 
   private translateContent(el: DomElement, dx: number, dy: number): void {
@@ -2873,6 +2978,36 @@ class LayoutEngine implements ILayoutEngine {
     return Math.max(0, height);
   }
 
+  /**
+   * The box's preferred aspect ratio: CSS `aspect-ratio`, else a loaded image's natural ratio (CSS Sizing 4 §7.3).
+   * The natural ratio was never read, so an image sized only by `width` (NPR's `width: 100%` photos) stayed 0 px
+   * tall after it loaded; and inline images read neither, so BBC's `img { aspect-ratio: 16/9 }` lead photo was one
+   * line tall and the headline below was laid over it.
+   */
+  private aspectRatioOf(node: DomElement): number | null {
+    const raw = node.computedStyle?.get('aspect-ratio') ?? 'auto';
+    if (raw !== 'auto') {
+      const [w, h = '1'] = raw.replace(/^auto\s+|\s+auto$/, '').split('/');
+      const r = parseFloat(w!) / parseFloat(h);
+      if (r > 0 && isFinite(r)) return r;
+    }
+    const tag = node.tagName.toLowerCase();
+    // A <video> before its metadata, and a <canvas>, have the 300×150 default object size and its ratio (HTML §15.4.1;
+    // a canvas's own width/height attributes give its bitmap size). Without it a `width: 100%` video was a line tall.
+    if (tag === 'video') return 2;
+    if (tag === 'canvas') { const s = canvasSize(node); return s.width / s.height; }
+    return tag === 'img' && node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0
+      ? node.naturalWidth! / node.naturalHeight! : null;
+  }
+
+  /** A replaced element's width / height ratio: aspect-ratio, its natural ratio, else its width/height attributes. */
+  private replacedRatio(node: DomElement): number | null {
+    const r = this.aspectRatioOf(node);
+    if (r) return r;
+    const i = this.resolveIntrinsicSize(node);
+    return i.width && i.height ? i.width / i.height : null;
+  }
+
   private resolveIntrinsicSize(node: DomElement): { width: number | null; height: number | null } {
     const tag = node.tagName.toLowerCase();
     // Form controls have default sizes (a text input is ~20 characters wide); they used to be 0 wide.
@@ -2913,6 +3048,14 @@ class LayoutEngine implements ILayoutEngine {
       : viewBox.length === 4 && viewBox[2]! > 0 && viewBox[3]! > 0 ? viewBox[2]! / viewBox[3]! : null;
     const cssW = cssLen('width');
     const cssH = cssLen('height');
+    if (tag === 'video' || tag === 'canvas') {
+      // The default object size (300×150, a canvas's attributes) and its ratio; width/height attributes are only box sizes.
+      const natural = tag === 'canvas' ? canvasSize(node) : { width: 300, height: 150 };
+      const r = natural.width / natural.height;
+      const w = cssW ?? (cssH != null ? cssH * r : (tag === 'video' ? attrW : null) ?? (attrH != null && tag === 'video' ? attrH * r : natural.width));
+      const h = cssH ?? (cssW != null ? cssW / r : (tag === 'video' ? attrH : null) ?? w / r);
+      return { width: w, height: h };
+    }
     const width = cssW ?? (cssH != null && ratio ? cssH * ratio : attrW);
     const height = cssH ?? (cssW != null && ratio ? cssW / ratio : attrH);
     return { width, height };

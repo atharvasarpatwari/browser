@@ -80,9 +80,19 @@ describe('network ad blocking', () => {
     await page('https://duckduckgo.com/?q=shoes', '<div id="d-ad" class="result result--ad">ad</div><div id="d-org" class="result">result</div>');
     expect(cs('d-ad')).toBe('none');
     expect(cs('d-org')).toBe('block');
+    // 2.17: BBC reserves a grey 278px box for its top ad; with the ad blocked it stayed, empty, under the menu.
+    await page('https://www.bbc.com/news', '<div id="bbc-ad" data-component="ad-slot" style="height:278px"></div><div id="bbc-story">story</div>');
+    expect(cs('bbc-ad')).toBe('none');
+    expect(cs('bbc-story')).toBe('block');
+    // CNN reserves a black 276px box for its top ad in the sticky header; with the ad blocked it covered the top of the page.
+    await page('https://edition.cnn.com/', '<div id="cnn-ad" class="ad-slot-header__wrapper" style="min-height:276px"></div><nav id="cnn-nav">nav</nav>');
+    expect(cs('cnn-ad')).toBe('none');
+    expect(cs('cnn-nav')).toBe('block');
     // Site selectors stay on their site: a news page with class "ads" or id "tads" is not touched.
-    await page('https://news.example/', '<div id="tads">tads</div><div id="x" class="ads">x</div>');
+    await page('https://news.example/', '<div id="tads">tads</div><div id="x" class="ads">x</div><div id="slot" data-component="ad-slot"></div><div id="hslot" class="ad-slot-header__wrapper"></div>');
     expect(cs('tads')).toBe('block');
+    expect(cs('slot')).toBe('block');
+    expect(cs('hslot')).toBe('block');
     expect(SITE_HIDING_SELECTORS.length).toBeGreaterThan(3);
     r.dispose();
   });

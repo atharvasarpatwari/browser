@@ -64,6 +64,24 @@ describe('inline <svg>', () => {
     expect(domTree.getElementById('s')!.loadingState).not.toBe('loaded');
   });
 
+  // NPR's play buttons: `<use href="#icon">` points at a sprite elsewhere in the page, which the standalone image lacked.
+  it('a <use> of a symbol elsewhere in the page brings the symbol into the image', async () => {
+    const seen: string[] = [];
+    await render('<html><body><svg style="display:none"><symbol id="play" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z"/></symbol></svg>' +
+      '<svg width="10" height="10"><use xlink:href="#play"></use></svg></body></html>', async (m) => { seen.push(m); return null; });
+    const icon = seen.find((m) => m.includes('<use'))!;
+    expect(icon).toContain('<defs><symbol id="play" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z"');
+    expect(icon).toContain('xmlns:xlink="http://www.w3.org/1999/xlink"');
+  });
+
+  it('a var() in a presentation attribute takes the page value (the Guardian logo was black)', async () => {
+    const seen: string[] = [];
+    await render('<html><body style="--logo:#fff"><svg width="10" height="10" fill="var(--logo)"><path d="M0 0h10v10z"/></svg></body></html>',
+      async (m) => { seen.push(m); return null; });
+    const logo = seen.find((m) => m.includes('<path'))!;
+    expect(logo).toContain('fill="#fff"');
+  });
+
   it('serializeInlineSvg escapes attribute values and text', () => {
     const svg = { tagName: 'svg', nodeType: 'element', attributes: new Map([['aria-label', 'a "b" <c>']]), children: [{ nodeType: 'element', tagName: 'text', attributes: new Map(), children: [{ nodeType: 'text', text: '1 < 2 & 3' }] }], computedStyle: null } as never;
     const out = serializeInlineSvg(svg, 5, 5);

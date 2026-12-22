@@ -1290,6 +1290,13 @@ const SITE_HIDING_SELECTORS: ReadonlyArray<readonly [site: string, selectors: re
   ['bing.com', ['li.b_ad', '.b_adTop', '.b_adBottom', '.b_adLastChild', '#b_ads_magazine_container', '.sb_adsWv2', '#b_results .ads']],
   ['duckduckgo.com', ['.result--ad', '[data-testid="ad"]', 'li[data-layout="ad"]', '.badge--ad', '#ads']],
   ['search.yahoo.com', ['.searchCenterTopAds', '.searchCenterBottomAds', '.searchRightTopAds', '.searchRightBottomAds']],
+  // BBC reserves each ad's box (`.eUnTEB{background-color:#f6f6f6;height:278px}` at the top): with the ad blocked it stayed,
+  // an empty grey block under the menu.
+  ['bbc.com', ['[data-component="ad-slot"]']],
+  ['bbc.co.uk', ['[data-component="ad-slot"]']],
+  // CNN reserves its top ad in the sticky header (`.ad-slot-header__wrapper{min-height:276px}`, #0c0c0c at 1024 px and
+  // up): with the ad blocked it stayed, a black band over the top of the home page on the tablet.
+  ['cnn.com', ['.ad-slot-header__wrapper']],
   ['youtube.com', ['ytm-promoted-sparkles-web-renderer', 'ytm-promoted-video-renderer', 'ytm-companion-ad-renderer',
     'ad-slot-renderer', 'ytm-ad-slot-renderer', '.ytp-ad-overlay-container']],
 ];

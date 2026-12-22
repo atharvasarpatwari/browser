@@ -433,6 +433,11 @@ export class Interpreter {
   /** Pending timer callbacks keyed by ID for O(1) removal */
   private timers = new Map<number, { fn: () => void; delay: number; recurring: boolean }>();
   private executionStartTime = 0;
+  /**
+   * How deep the interpreter is in running JS. A call that arrives at depth 0 comes from the host (a timer, an
+   * event listener, a promise job) and starts a new task with its own time budget; nested calls share their caller's.
+   */
+  private jsDepth = 0;
   private maxExecutionMs = Interpreter.DEFAULT_MAX_EXECUTION_MS;
   private opCount = 0;
   /**
@@ -501,6 +506,7 @@ export class Interpreter {
     // there, or the outer script's next callback fails with "No JS interpreter registered".
     const prevCaller = getGlobalCaller();
     setGlobalCaller(this);
+    this.jsDepth++;
     try {
       // If VM mode is enabled, try compiling and running through bytecode VM
       if (this.useVM && this.compiler) {
@@ -527,12 +533,26 @@ export class Interpreter {
       this.eventLoop?.drainMicrotasks();
       return result as JSValue;
     } finally {
+      this.jsDepth--;
       setGlobalCaller(prevCaller);
     }
   }
 
   /** Called by callJSFunction in values.ts when non-native JS functions need invocation. */
   callFunction(fn: JSFunction, thisArg: JSValue, args: JSValue[]): JSValue {
+    // Called with no JS running, this is a new task: its time limit counts from now. It counted from the last
+    // script's start, so once 5 s had passed every timer, listener and frame callback with any work threw
+    // "Script execution timed out" at its first check (NPR: dozens in 60 ms, and its handlers never ran).
+    if (this.jsDepth === 0) { this.executionStartTime = Date.now(); this.opCount = 0; }
+    this.jsDepth++;
+    try {
+      return this.callFunctionInner(fn, thisArg, args);
+    } finally {
+      this.jsDepth--;
+    }
+  }
+
+  private callFunctionInner(fn: JSFunction, thisArg: JSValue, args: JSValue[]): JSValue {
     if (fn.isNative && fn.nativeFn) {
       try {
         const result = fn.nativeFn(thisArg, args) as JSValue;
@@ -734,7 +754,8 @@ export class Interpreter {
         if (resumed) { this.executionStartTime = Date.now(); this.opCount = 0; }
         let r: IteratorResult<Suspend, void>;
         try {
-          r = isThrow ? gen.throw(new JSError(input)) : gen.next(input);
+          this.jsDepth++;
+          try { r = isThrow ? gen.throw(new JSError(input)) : gen.next(input); } finally { this.jsDepth--; }
         } catch (err) { reject(err); return; }
         if (r.done) { resolve(); return; }
         this.awaitValue(r.value.value, (v) => step(v, false, true), (e) => step(e, true, true));
@@ -1422,7 +1443,8 @@ export class Interpreter {
       if (resumed) { this.executionStartTime = Date.now(); this.opCount = 0; }
       let r: IteratorResult<Suspend, JSValue>;
       try {
-        r = isThrow ? gen.throw(new JSError(input)) : gen.next(input);
+        this.jsDepth++;
+        try { r = isThrow ? gen.throw(new JSError(input)) : gen.next(input); } finally { this.jsDepth--; }
       } catch (err) {
         rejectPromise(promise, err instanceof JSError ? err.value : err instanceof Error ? this.hostErrorToJS(err, callEnv) : err as JSValue);
         return;
