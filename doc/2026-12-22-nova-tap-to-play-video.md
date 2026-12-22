@@ -84,6 +84,7 @@ return inFixedBox(el) ? 0 : this.paintEngine?.getScroll().y ?? 0;
 - **Videos that need a sign-in:** the player sends no cookies to the video's host.
 - **`http://` videos on a bare IP address** (a camera on the home network): the WebView refuses them as mixed content. Ordinary `http://` hosts play.
 - **Fixed headers:** the player lies over the painted page, so a video scrolled under a fixed header passes over it instead.
+- **Jumping ahead in Wikipedia's videos is slow:** 27 s to the middle of "Big Buck Bunny" (30 MB). Chrome then asks for the middle of a file it already holds part of. Wikimedia's server doesn't recognise its own ETag (sent without quotes) in that request, and sends the whole file. A plain `<video>` page without Nova takes just as long, with or without a referrer.
 - **Windows:** the poster and ▶ are painted there too, but clicks on a page aren't wired in the Windows app, so ▶ does nothing there yet.
 
 ## Found, Not Fixed
@@ -144,7 +145,7 @@ cd android && ./gradlew --no-daemon -q --max-workers=2 :app:testDebugUnitTest :a
 | A script hides or removes the video | The player closes and lets go of the file |
 | A header lying over a video | A tap on it plays nothing |
 | MDN `multiple-video-formats` and `extra-video-features` | ▶, poster, no fallback text; both play; seeking on the timeline works |
-| A jump to a part that isn't loaded yet (own 10-minute clip, served at 100 KB/s) | Plays from there at once |
+| A jump to a part that isn't loaded yet (own 10-minute clip, served at 100 KB/s; first view, and again with part of it cached) | Plays from there at once |
 | Wikipedia, "Big Buck Bunny" | Poster with ▶; plays the 240p WebM; the info box's links open |
 | Tap while the page still loads (a script that takes 7 s) | Plays through the end of the load. Before the fix it stopped there |
 | A video in a fixed pop-up, opened halfway down the page | Plays in place, stays put as the page scrolls behind it, ends when the pop-up closes. Before the fix ▶ did nothing |
