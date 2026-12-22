@@ -24,7 +24,7 @@ async function load(html: string, loadImage = vi.fn().mockRejectedValue(new Erro
   return { r, domTree, layout };
 }
 
-async function size(html: string, loadImage?: ReturnType<typeof vi.fn>): Promise<string> {
+async function size(html: string, loadImage?: Parameters<typeof load>[1]): Promise<string> {
   const { r, domTree, layout } = await load(html, loadImage);
   const b = layout.getLayoutBox(domTree.getElementById('v')!.domId);
   r.dispose();
@@ -67,6 +67,7 @@ describe('tap-to-play video', () => {
     ['the video', '<video src="m.mp4"></video>', 'm.mp4'],
     ['an autoplaying video itself', '<video autoplay src="m.mp4"></video>', 'm.mp4'],
     ['a custom player\'s button over it', '<div style="position:relative"><video src="m.mp4"></video><a style="position:absolute;left:0;top:0;width:300px;height:150px"></a></div><p style="height:3000px"></p>', 'm.mp4'],
+    ['a video floated beside text', '<div style="float:left"><video src="m.mp4"></video></div><p style="margin:0;height:3000px">Text</p>', 'm.mp4'],
     ['a page header that covers it', '<header style="position:absolute;left:0;top:0;width:300px;height:150px"></header><video src="m.mp4"></video><p style="height:3000px"></p>', undefined],
     ['a heading over a backdrop', '<div style="position:relative"><video autoplay src="m.mp4"></video><h1 style="position:absolute;left:0;top:0;width:300px;height:150px">Hi</h1></div>', undefined],
     ['a player its scripts feed', '<video src="blob:http://t.local/1"></video>', undefined],
