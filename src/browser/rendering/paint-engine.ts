@@ -1181,13 +1181,50 @@ class PaintEngine implements IPaintEngine {
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-/** The bottom edge of the laid-out document: the root or body box, whichever reaches further. */
+/**
+ * How far down the page reaches: the html and body boxes and whatever sticks out of them (the scrollable overflow, CSS
+ * Overflow 3 §2.2). `html, body { height: 100% }` with `overflow-y: scroll` on body holds both at one viewport, so by
+ * their boxes alone no Wikipedia article could be scrolled on a phone.
+ */
 function measureDocumentHeight(document: DomDocument): number {
+  const roots = [document.htmlElement, document.bodyElement];
   let bottom = 0;
-  for (const el of [document.htmlElement, document.bodyElement]) {
+  for (const el of roots) {
     const box = el?.layoutBox;
     if (box) bottom = Math.max(bottom, box.y + box.height);
   }
+  // Their overflow is the viewport's: `hidden` (the page behind an open dialog) puts what sticks out beyond reach.
+  if (roots.some((el) => /^(hidden|clip)$/.test(el?.computedStyle?.get('overflow-y') ?? el?.computedStyle?.get('overflow') ?? ''))) return bottom;
+
+  // `limit`: how far down the overflow of the boxes around it lets an element show. Handed down, as looking it up for each
+  // one was 40% of a frame with 20,000 elements in an inner scroller.
+  const visit = (el: DomElement, limit: number): void => {
+    const style = el.computedStyle;
+    const display = style?.get('display') ?? '';
+    const position = style?.get('position');
+    // A display:none subtree keeps the boxes of its last layout; a box fixed to the viewport does not scroll.
+    if (display === 'none' || (position === 'fixed' && !findContainingBlock(el, 'fixed'))) return;
+    if (position === 'absolute' || position === 'fixed') { // only the boxes that contain it clip it
+      const clip = clipFromAncestors(el);
+      limit = clip ? clip.y + clip.h : Infinity;
+    }
+    const own = overflowClipRect(el);
+    const box = el.layoutBox;
+    if (box && box.width > 0 && box.height > 0) {
+      let end = box.y + box.height;
+      const text = box.textRuns?.[box.textRuns.length - 1];
+      if (text && text.y > end && !own) end = text.y + 0.212 * text.fontSize; // bare text in a pinned body
+      end = Math.min(end, limit);
+      // What lies left of the page can't be scrolled to (a closed slide-in menu). Table rows are not laid out, their cells
+      // are: a row's box dates from when it was a block (a responsive table before the phone was turned).
+      if (end > bottom && box.x + box.width > 0 && !/^table-(row|column|header|footer)/.test(display)
+        && !/^(hidden|collapse)$/.test(style?.get('visibility') ?? '')) bottom = end;
+    }
+    if (own) limit = Math.min(limit, own.y + own.h);
+    for (const child of boxChildren(el)) if (child.nodeType === 'element') visit(child as DomElement, limit);
+  };
+  const root = document.htmlElement ?? document.bodyElement;
+  if (root) visit(root, Infinity);
   return bottom;
 }
 
