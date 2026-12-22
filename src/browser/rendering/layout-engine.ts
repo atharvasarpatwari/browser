@@ -901,7 +901,7 @@ class LayoutEngine implements ILayoutEngine {
 
         // Handle float
         const floatVal = childStyle.get('float') ?? 'none';
-        if (floatVal === 'left' || floatVal === 'right') {
+        if ((floatVal === 'left' || floatVal === 'right') && childStyle.get('display') !== 'none') {
           flushInlineRun();
           // While a shrink-to-fit width is measured, a right float packs at the start like everything else: placed at the
           // right edge of the whole available width it made the box measure that wide (Google's account bar, a block
@@ -1158,21 +1158,33 @@ class LayoutEngine implements ILayoutEngine {
     // Resolve width — floated elements shrink-wrap
     const boxSizing = elStyle.get('box-sizing') ?? 'content-box';
     const specWidth = elStyle.get('width');
+    const frame = paddingLeft + paddingRight + borderLeft + borderRight;
+    const frameV = paddingTop + paddingBottom + borderTop + borderBottom;
+    const room = Math.max(0, availableWidth - marginLeft - marginRight - frame);
+    // A percentage of an auto-height parent is auto (it resolved against the available width).
+    const outerHeight = this.specifiedHeight(el, elFontSize);
+    const cssHeight = outerHeight !== null && boxSizing === 'border-box' ? outerHeight - frameV : outerHeight;
+    // A replaced element or a control is sized by itself, as in the flow (CSS 2.2 §10.3.6, §10.6.2), not by its children:
+    // it has none to lay out, so a floated `<img width="100" height="50">` was 100×0 and text ran through its place.
+    const own = this.ownSize(el, this.measuringShrinkToFit ? 0 : room, cssHeight);
     let borderWidthBox: number;
 
     // A float's fit-content width is its shrink-to-fit width (the auto branch); as a length it was 0.
-    if (specWidth && specWidth !== 'auto' && !INTRINSIC_WIDTH.test(specWidth.trim())) {
+    if (specWidth && specWidth !== 'auto' && !INTRINSIC_WIDTH.test(specWidth.trim()) && !(own && this.cyclicPercentage(specWidth))) {
       const specified = resolve('width', '0');
       if (boxSizing === 'border-box') {
         borderWidthBox = specified;
       } else {
         borderWidthBox = specified + paddingLeft + paddingRight + borderLeft + borderRight;
       }
+    } else if (own) {
+      // A min/max-height changes the width by the ratio. A width attribute is a CSS width, so box-sizing applies to it.
+      const h = this.clampContentHeight(elStyle, own.height, resolve, boxSizing, frameV);
+      borderWidthBox = own.ratio && h !== own.height ? h * own.ratio + frame
+        : own.width + (boxSizing === 'border-box' && el.attributes.has('width') ? 0 : frame);
     } else {
       // Auto width: shrink-to-fit (CSS 2.2 §10.3.5). It took the whole line, so floated menu items
       // (IANA's header nav, `li { float: left }` menus) stacked vertically instead of in a row.
-      const frame = paddingLeft + paddingRight + borderLeft + borderRight;
-      const room = Math.max(0, availableWidth - marginLeft - marginRight - frame);
       const flex = ['flex', 'inline-flex'].includes(elStyle.get('display') ?? '');
       // A floated table starts at the room it has: table layout shrinks it to its columns, and a
       // caption wraps to that width instead of widening the table to its own line length.
@@ -1189,15 +1201,11 @@ class LayoutEngine implements ILayoutEngine {
     }
 
     // Resolve height
-    // A percentage of an auto-height parent is auto (it resolved against the available width).
-    const outerHeight = this.specifiedHeight(el, elFontSize);
-    let specifiedContentHeight: number;
-    if (outerHeight !== null) {
-      specifiedContentHeight = boxSizing === 'border-box'
-        ? outerHeight - paddingTop - paddingBottom - borderTop - borderBottom
-        : outerHeight;
-    } else {
-      specifiedContentHeight = 0;
+    let specifiedContentHeight = cssHeight ?? 0;
+    if (own) {
+      const w = Math.max(0, borderWidthBox - frame);
+      if (cssHeight === null) specifiedContentHeight = own.ratio && Math.abs(w - own.width) > 0.01 ? w / own.ratio : own.height;
+      specifiedContentHeight = this.clampContentHeight(elStyle, specifiedContentHeight, resolve, boxSizing, frameV);
     }
 
     // Create preliminary box
@@ -1224,7 +1232,9 @@ class LayoutEngine implements ILayoutEngine {
     let childY = contentY;
     const fmtType = classifyDisplay(elStyle.get('display') ?? 'block');
 
-    if (fmtType === 'flex' || fmtType === 'inline-flex') {
+    if (skipsChildLayout(el)) {
+      childY = childContentY;
+    } else if (fmtType === 'flex' || fmtType === 'inline-flex') {
       childY = this.layoutFlexContainer(el, childContentX, childContentY, contentWidth, elFontSize, domTree);
     } else if (fmtType === 'grid' || fmtType === 'inline-grid') {
       childY = this.layoutGridContainer(el, childContentX, childContentY, contentWidth, elFontSize, domTree);
@@ -2992,9 +3002,7 @@ class LayoutEngine implements ILayoutEngine {
       if (r > 0 && isFinite(r)) return r;
     }
     const tag = node.tagName.toLowerCase();
-    // A <video> before its metadata, and a <canvas>, have the 300×150 default object size and its ratio (HTML §15.4.1;
-    // a canvas's own width/height attributes give its bitmap size). Without it a `width: 100%` video was a line tall.
-    if (tag === 'video') return 2;
+    // A canvas's ratio is its bitmap's (HTML §4.12.5). A video's is resolveIntrinsicSize's: its attributes', else 2:1.
     if (tag === 'canvas') { const s = canvasSize(node); return s.width / s.height; }
     return tag === 'img' && node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0
       ? node.naturalWidth! / node.naturalHeight! : null;
@@ -3005,10 +3013,26 @@ class LayoutEngine implements ILayoutEngine {
     const r = this.aspectRatioOf(node);
     if (r) return r;
     const i = this.resolveIntrinsicSize(node);
-    return i.width && i.height ? i.width / i.height : null;
+    return i.width && i.height ? i.width / i.height : i.ratio ?? null;
   }
 
-  private resolveIntrinsicSize(node: DomElement): { width: number | null; height: number | null } {
+  /**
+   * The content size a replaced element or a control has by itself, as a box of its own (a float): what resolveIntrinsicSize
+   * knows, a missing side by the ratio, else a loaded image's size or the 300×150 default (CSS 2.2 §10.3.2, §10.6.2).
+   * `cssHeight` is its specified content height, if any. Null for a box its children size.
+   */
+  private ownSize(el: DomElement, room: number, cssHeight: number | null): { width: number; height: number; ratio: number | null } | null {
+    const tag = el.tagName.toLowerCase(), img = tag === 'img';
+    const own = this.resolveIntrinsicSize(el);
+    if (own.width === null && !MEASURED_AS_REPLACED.has(tag)) return null;
+    // A frame, a plugin or a control has no ratio: its height stays at any width.
+    const ratio = /^(img|video|canvas|svg)$/.test(tag) ? this.replacedRatio(el) : this.aspectRatioOf(el);
+    const h = cssHeight ?? own.height;
+    const width = own.width ?? (h !== null && ratio ? h * ratio : img ? (el.loadingState === 'loaded' ? el.naturalWidth : 0) : ratio ? room : 300);
+    return { width, height: h ?? (ratio ? width / ratio : img ? 0 : 150), ratio };
+  }
+
+  private resolveIntrinsicSize(node: DomElement): { width: number | null; height: number | null; ratio?: number | null } {
     const tag = node.tagName.toLowerCase();
     // Form controls have default sizes (a text input is ~20 characters wide); they used to be 0 wide.
     // font-size can still be `1rem` here; parseFloat read that as 1px (a 1px-tall <select>).
@@ -3051,14 +3075,14 @@ class LayoutEngine implements ILayoutEngine {
     if (tag === 'video' || tag === 'canvas') {
       // The default object size (300×150, a canvas's attributes) and its ratio; width/height attributes are only box sizes.
       const natural = tag === 'canvas' ? canvasSize(node) : { width: 300, height: 150 };
-      const r = natural.width / natural.height;
+      const r = this.aspectRatioOf(node) ?? ratio ?? natural.width / natural.height;
       const w = cssW ?? (cssH != null ? cssH * r : (tag === 'video' ? attrW : null) ?? (attrH != null && tag === 'video' ? attrH * r : natural.width));
       const h = cssH ?? (cssW != null ? cssW / r : (tag === 'video' ? attrH : null) ?? w / r);
       return { width: w, height: h };
     }
     const width = cssW ?? (cssH != null && ratio ? cssH * ratio : attrW);
     const height = cssH ?? (cssW != null && ratio ? cssW / ratio : attrH);
-    return { width, height };
+    return { width, height, ratio };
   }
 
   /** `rem` is relative to <html>'s font size (the `html { font-size: 62.5% }` pattern); it was always 16px. */
