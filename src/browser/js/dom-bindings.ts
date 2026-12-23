@@ -17,6 +17,7 @@ import { Path2D } from '../rendering/canvas/canvas-path';
 import { isEventHandlerAttribute, isUrlAttribute, isBlockedUrlScheme } from '../security/blocked-url-schemes';
 import { getScriptCookieProvider } from '../networking/cookie-service';
 import { HtmlParser } from '../rendering/html-parser';
+import type { ScrollBlock } from '../rendering/scroll-target';
 import { reportUncaught } from './event-loop';
 import { controlKind, controlValue, setControlValue, controlChecked, formOf } from '../rendering/form-controls';
 import { wrapNativeTypedArray } from './typed-arrays';
@@ -526,6 +527,13 @@ export function createDocumentBinding(
     value: doc.htmlElement ? wrapElement(doc.htmlElement, domTree)
       : doc.children.length > 0 && doc.children[0].nodeType === 'element' ? wrapElement(doc.children[0] as DomElement, domTree) : null,
     writable: true, enumerable: true, configurable: true,
+  });
+  docObj.properties.set('scrollingElement', {
+    value: undefined, writable: true, enumerable: true, configurable: true,
+    getter: createNativeFunction('get scrollingElement', () => {
+      const root = doc.htmlElement ?? doc.bodyElement;
+      return root ? wrapElement(root, domTree) : null;
+    }),
   });
   // document.head and the live document.forms / images / links collections were missing.
   const live = (name: string, selector: string) => docObj.properties.set(name, {
@@ -2154,6 +2162,37 @@ export function setActivationHandler(handler: ActivationHandler | null): void {
   activationHandler = handler;
 }
 
+/** Scrolls the page for its scripts (NavigationFetcher). `document` tells the page's own from an iframe's. */
+export interface PageScroller {
+  /** `to` gets the offset the page is at. */
+  scrollTo(document: DomDocument, to: (y: number) => number): void;
+  scrollIntoView(document: DomDocument, el: DomElement, block: ScrollBlock): void;
+}
+let pageScroller: PageScroller | null = null;
+export function setPageScroller(scroller: PageScroller | null): void {
+  pageScroller = scroller;
+}
+
+/**
+ * What scripts read as the page's offset, wherever it is. ponytail: the real one needs `scroll` events, and
+ * getBoundingClientRect() relative to the screen, with it.
+ * It is -0, which compares and prints as 0, so that a script that scrolls back to the offset it has read can be told from
+ * one that goes to the top: after a dialog or a focus() the page stays where it is.
+ */
+export const PAGE_OFFSET_READ = -0;
+
+/** scrollTo(), scroll() and scrollBy() of the window and the root element: `(x, y)` or `{ top }`. `behavior: 'smooth'` jumps. */
+export function scrollPage(document: DomDocument, name: string, args: JSValue[]): undefined {
+  const options = typeof args[0] === 'object' && args[0] !== null ? args[0] as JSObject : null;
+  const top = options ? options.properties.get('top')?.value : args[1];
+  if (options ? top === undefined : args.length < 2) return undefined; // sideways, or nowhere
+  const number = toNumber(top);
+  const y = Number.isFinite(number) ? number : 0;
+  if (name === 'scrollBy') pageScroller?.scrollTo(document, (at) => at + y);
+  else if (!Object.is(y, PAGE_OFFSET_READ)) pageScroller?.scrollTo(document, () => y);
+  return undefined;
+}
+
 /** A DocumentFragment inserts its children, and is left empty. */
 function expandFragment(node: DomNode): DomNode[] {
   if (node.nodeType !== 'element' || (node as DomElement).tagName !== FRAGMENT_TAG) return [node];
@@ -2321,7 +2360,26 @@ function defineElementExtras(obj: JSObject, el: DomElement, domTree: IDomTree): 
   }
   method('focus', () => { fire('focus', false); fire('focusin', true); return undefined; });
   method('blur', () => { fire('blur', false); fire('focusout', true); return undefined; });
-  for (const name of ['scrollIntoView', 'scrollTo', 'scrollBy', 'scroll', 'setPointerCapture', 'releasePointerCapture', 'normalize']) method(name, () => undefined);
+  for (const name of ['setPointerCapture', 'releasePointerCapture', 'normalize']) method(name, () => undefined);
+  method('scrollIntoView', (a) => {
+    const asked = typeof a[0] === 'object' && a[0] !== null ? (a[0] as JSObject).properties.get('block')?.value : a[0] === false ? 'end' : 'start';
+    pageScroller?.scrollIntoView(domTree.getDocument()!, el, asked === 'center' || asked === 'end' || asked === 'nearest' ? asked : 'start');
+    return undefined;
+  });
+  // ponytail: only the root element's scroll, which is the page's. Nova does not scroll a box within the page yet.
+  const scroll = (name: string, args: JSValue[]) => {
+    const document = domTree.getDocument()!;
+    return el === (document.htmlElement ?? document.bodyElement) ? scrollPage(document, name, args) : undefined;
+  };
+  for (const name of ['scrollTo', 'scrollBy', 'scroll']) method(name, (a) => scroll(name, a));
+  if (/^(html|body)$/i.test(el.tagName)) {
+    // Setting the root element's scrolls the page: "back to top" buttons, jQuery's animate({ scrollTop }).
+    obj.properties.set('scrollTop', {
+      value: undefined, writable: true, enumerable: true, configurable: true,
+      getter: createNativeFunction('get scrollTop', () => PAGE_OFFSET_READ),
+      setter: createNativeFunction('set scrollTop', (_t, a) => scroll('scrollTo', [0, a[0]])),
+    });
+  }
   // `el.setAttributeNode(document.createAttribute(n))`: through setAttribute, so the same handler/URL checks apply.
   method('setAttributeNode', (a) => {
     const attr = a[0];

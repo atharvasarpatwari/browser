@@ -280,7 +280,9 @@ class ResourceLoader implements IResourceLoader {
             );
           }
 
-          currentUrl = new URL(location, currentUrl).toString();
+          const next = new URL(location, currentUrl);
+          if (!next.hash) next.hash = new URL(currentUrl).hash; // a redirect keeps the #fragment (Fetch §4.4)
+          currentUrl = next.toString();
           // After a form POST, 303 (and 301/302, as browsers do) continue as a GET without the body;
           // 307/308 repeat the POST.
           if (specBase.method === 'POST' && (res.statusCode === 303 || res.statusCode === 301 || res.statusCode === 302)) {

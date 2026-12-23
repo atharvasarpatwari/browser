@@ -4,7 +4,7 @@ import type { INavigationController } from '../navigation/navigation-controller'
 import { Lexer } from './lexer';
 import { Parser } from './parser';
 import { Interpreter, stringMethods, functionMethod, jsToPlain, plainToJS } from './interpreter';
-import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, insertWrittenHtml, clearElementAnimations, takePendingCustomElement, installCustomElementReactions } from './dom-bindings';
+import { createDocumentBinding, wrapElement, wrapNode, createEventObject, interfacePrototype, DOM_INTERFACE_NAMES, createFormData, setRootViewport, scrollPage, PAGE_OFFSET_READ, insertWrittenHtml, clearElementAnimations, takePendingCustomElement, installCustomElementReactions } from './dom-bindings';
 import { getPreferredColorScheme, getPrimaryPointer } from '../rendering/color-scheme';
 import { evaluateSupportsCondition } from '../rendering/css5/cascade';
 import { escapeIdent } from '../rendering/css-parser';
@@ -2344,14 +2344,16 @@ export function createGlobalEnv(
     getter('outerWidth', () => viewport().width);
     getter('outerHeight', () => viewport().height);
     getter('devicePixelRatio', () => viewport().dpr);
-    for (const name of ['scrollX', 'scrollY', 'pageXOffset', 'pageYOffset', 'screenX', 'screenY', 'screenLeft', 'screenTop']) getter(name, () => 0);
+    for (const name of ['scrollX', 'pageXOffset', 'screenX', 'screenY', 'screenLeft', 'screenTop']) getter(name, () => 0);
+    for (const name of ['scrollY', 'pageYOffset']) getter(name, () => PAGE_OFFSET_READ);
     const screenObj = createObject(null);
     for (const [k, fn] of [['width', () => viewport().width], ['height', () => viewport().height], ['availWidth', () => viewport().width], ['availHeight', () => viewport().height], ['colorDepth', () => 24], ['pixelDepth', () => 24]] as const) {
       screenObj.properties.set(k, { value: undefined, writable: false, enumerable: true, configurable: true, getter: createNativeFunction(`get ${k}`, fn) });
     }
     if (!windowObj.properties.has('screen')) windowObj.properties.set('screen', { value: screenObj, writable: true, enumerable: true, configurable: true });
 
-    for (const name of ['scrollTo', 'scrollBy', 'scroll', 'focus', 'blur', 'print', 'stop', 'moveTo', 'resizeTo']) wmethod(name, () => undefined);
+    for (const name of ['focus', 'blur', 'print', 'stop', 'moveTo', 'resizeTo']) wmethod(name, () => undefined);
+    for (const name of ['scrollTo', 'scrollBy', 'scroll']) wmethod(name, (_t, a) => scrollPage(doc, name, a));
     // No dialogs in an embedded engine: alert is a no-op, confirm says no, prompt cancels.
     wmethod('alert', () => undefined);
     wmethod('confirm', () => false);
@@ -2675,7 +2677,7 @@ export function createGlobalEnv(
       value: historyObj, writable: false, enumerable: true, configurable: false,
     });
 
-    const locationObj = createLocationBinding(controller, windowObj);
+    const locationObj = createLocationBinding(controller, env);
     windowObj.properties.set('location', {
       value: locationObj, writable: true, enumerable: true, configurable: false,
     });
@@ -2687,7 +2689,7 @@ export function createGlobalEnv(
     docBinding.properties.set('location', { value: locationObj, writable: true, enumerable: true, configurable: true });
 
     // Wire popstate / hashchange events from NavigationController → window.
-    env.onDispose(wireHistoryEvents(controller, windowObj));
+    env.onDispose(wireHistoryEvents(controller, windowObj, eventLoop));
   }
 
   // Bind timers

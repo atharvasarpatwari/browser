@@ -44,7 +44,7 @@ import { MobileLayout } from '../layout/mobile-layout';
 import { TrackerBlocker } from '../../browser/security/tracker-blocker';
 import { AdBlocker } from '../../browser/security/ad-blocker';
 import { UrlParser } from '../../browser/navigation/url-parser';
-import { NavigationController } from '../../browser/navigation/navigation-controller';
+import { NavigationController, NavigationType } from '../../browser/navigation/navigation-controller';
 import { NavigationBridge } from '../components/navigation-bridge';
 import { ContentRenderer } from '../components/content-renderer/content-renderer';
 import { NavigationFetcher } from '../components/navigation-fetcher';
@@ -881,7 +881,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
       await this.navigationBridge.navigate(url, postData);
       // Built-in pages were already drawn when the navigation committed (onNavigationCommitted).
       const currentUrl = this.navigationBridge.currentUrl;
-      if (currentUrl && !this.drawnOnCommit(this.parseOrNull(currentUrl))) {
+      const inPage = this.pipelineController?.getCurrentEntry()?.type === NavigationType.HashChange; // it is on screen
+      if (currentUrl && !inPage && !this.drawnOnCommit(this.parseOrNull(currentUrl))) {
         this.handleContentForUrl(currentUrl);
       }
       this.syncAll();
@@ -2015,11 +2016,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
     const scroll = this.paintEngine?.getScroll().y ?? 0;
     const hit = layout.getElementAtPoint(point.x, point.y, scroll);
     if (!hit) return 'none';
+    const pageY = point.y - scroll + this.scrollOf(hit); // before the click: its scripts can scroll the page
     const notCanceled = this.browserEngine?.dispatchPageEvent(hit, 'click') ?? true;
     const did = notCanceled ? this.activateElement(hit) : 'scripted';
     // Nothing else to do here: play the video under the tap. That includes a click its scripts cancelled (a custom
     // player's play button), since they can't play it: Nova's media is simulated.
-    const video = did === 'none' || did === 'scripted' ? videoAt(hit, point.x, point.y - scroll + this.scrollOf(hit)) : null;
+    const video = did === 'none' || did === 'scripted' ? videoAt(hit, point.x, pageY) : null;
     if (!video) return did;
     this.openVideoPlayer(video);
     return 'field';
@@ -2055,7 +2057,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
     }
     if (!link) return 'none';
     const href = link.attributes.get('href')!.trim();
-    if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return 'none';
+    if (!href || /^javascript:/i.test(href)) return 'none';
+    // A button by its inline `onclick`, which Nova does not run: going to the top would only lose the reader's place.
+    if (href === '#' && link.onclickRemoved) return 'none';
     const url = this.resolveContextUrl(href);
     if ((link.attributes.get('target') ?? '').toLowerCase() === '_blank') this.createTab(url);
     else void this.navigate(url);
@@ -2293,7 +2297,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
   /** Resolves a link/image address against the page it is on (relative `href="/about"` is the usual case). */
   private resolveContextUrl(raw: string): string {
     try {
-      return new URL(raw, this.navigationBridge?.currentUrl || undefined).href;
+      // The history entry's, which history.pushState() changes too.
+      return new URL(raw, this.pipelineController?.getCurrentEntry()?.url || this.navigationBridge?.currentUrl || undefined).href;
     } catch {
       return raw;
     }
@@ -2446,6 +2451,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
           this.contentRenderer!,
           this.paintEngine!,
           controller,
+          (y) => this.scrollPageTo(y),
         );
         this.navigationFetcher.start();
       }
@@ -2491,6 +2497,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
         this.contentRenderer!,
         this.paintEngine!,
         controller,
+        (y) => this.scrollPageTo(y),
       );
       this.navigationFetcher.start();
     }

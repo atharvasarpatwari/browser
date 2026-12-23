@@ -2431,7 +2431,7 @@ class LayoutEngine implements ILayoutEngine {
     };
     const border = (side: string): number => (['none', 'hidden'].includes(style.get(`border-${side}-style`) ?? 'none') ? 0 : this.parseBorderWidth(style.get(`border-${side}-width`) ?? '0'));
     const box: LayoutBox = {
-      x: contentX, y: ifc.getEndY(), width: 0, height: 0,
+      ...ifc.cursor(), width: 0, height: 0, // where an empty one stays: `<a name="s"></a>` is a #fragment's target
       marginTop: 0, marginRight: len('margin-right'), marginBottom: 0, marginLeft: len('margin-left'),
       paddingTop: len('padding-top'), paddingRight: len('padding-right'), paddingBottom: len('padding-bottom'), paddingLeft: len('padding-left'),
       borderTop: border('top'), borderRight: border('right'), borderBottom: border('bottom'), borderLeft: border('left'),

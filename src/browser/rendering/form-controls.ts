@@ -124,7 +124,7 @@ const rootOf = (el: DomElement): DomElement => {
   return n;
 };
 
-function descendants(root: DomElement): DomElement[] {
+export function descendants(root: DomElement): DomElement[] {
   const out: DomElement[] = [];
   const walk = (n: DomNode): void => {
     if (n.nodeType !== 'element') return;

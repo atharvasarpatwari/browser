@@ -1,7 +1,9 @@
 import type { INavigationController } from '../navigation/navigation-controller';
 import type { NavigationEntry, NavigationEvent } from '../navigation/navigation-controller';
+import { NavigationType, samePage } from '../navigation/navigation-controller';
+import type { EventLoop } from './event-loop';
 import {
-  type JSValue, type JSObject, type JSFunction,
+  type JSValue, type JSObject, type JSFunction, type Environment,
   createObject, createArray, createNativeFunction, toNumber, toString, toBoolean,
   callJSFunction,
 } from './values';
@@ -13,6 +15,28 @@ import {
 // Fires popstate / hashchange events on window when the controller changes the
 // active history entry.
 // ─────────────────────────────────────────────────────────────────────────────
+
+// ── User activation ─────────────────────────────────────────────────────────
+
+/** When the reader last tapped or typed on the page, until a script has used it up (HTML's transient activation). */
+let activatedAt = -Infinity;
+
+/** The reader has done something on the page, or (false) another page opens. */
+export function setUserActivation(active: boolean): void {
+  activatedAt = active ? Date.now() : -Infinity;
+}
+
+/** Whether a script may be answering the reader: for five seconds. */
+export function hasUserActivation(): boolean {
+  return Date.now() - activatedAt < 5000;
+}
+
+/** The same, but true only once for each thing the reader did. */
+function useUserActivation(): boolean {
+  const active = hasUserActivation();
+  activatedAt = -Infinity;
+  return active;
+}
 
 // ── Shared window listener map ──────────────────────────────────────────────
 
@@ -199,7 +223,7 @@ export function createHistoryBinding(
   historyObj.properties.set('back', {
     value: createNativeFunction('back', () => {
       const result = controller.back();
-      if (result.success && result.entry) {
+      if (result.success && result.entry && !result.inPage) { // in the page: see wireHistoryEvents
         dispatchWindowEvent(winObj, createPopStateEvent(stateForPage(result.entry.state)));
       }
       return undefined;
@@ -212,7 +236,7 @@ export function createHistoryBinding(
   historyObj.properties.set('forward', {
     value: createNativeFunction('forward', () => {
       const result = controller.forward();
-      if (result.success && result.entry) {
+      if (result.success && result.entry && !result.inPage) { // in the page: see wireHistoryEvents
         dispatchWindowEvent(winObj, createPopStateEvent(stateForPage(result.entry.state)));
       }
       return undefined;
@@ -226,7 +250,7 @@ export function createHistoryBinding(
     value: createNativeFunction('go', (_this, args) => {
       const delta = args.length > 0 ? Math.trunc(toNumber(args[0])) : 0;
       const result = controller.go(delta);
-      if (result.success && result.entry) {
+      if (result.success && result.entry && !result.inPage) { // in the page: see wireHistoryEvents
         dispatchWindowEvent(winObj, createPopStateEvent(stateForPage(result.entry.state)));
       }
       return undefined;
@@ -269,17 +293,39 @@ export function createHistoryBinding(
  * Create window.location — the Location API binding.
  *
  * @param controller The NavigationController that owns this tab's history.
- * @param winObj     The window JSObject (used for hashchange event dispatch).
+ * @param env        The page's global scope, which the engine disposes when the page is left.
  */
 export function createLocationBinding(
   controller: INavigationController,
-  _winObj: JSObject,
+  env: Environment,
 ): JSObject {
   const locationObj = createObject(null);
 
   const getParsedUrl = () => {
     const entry = controller.getCurrentEntry();
     return entry?.parsedUrl ?? null;
+  };
+
+  // Another page has taken this one's place, while its scripts can still be running.
+  let left = false;
+  const onLeave = (): void => { left = true; controller.off('navigationCommitted', onLeave); };
+  controller.on('navigationCommitted', onLeave);
+  env.onDispose(onLeave);
+
+  /** Sends the page to an address, which may be relative to its own. */
+  const go = (address: string, replace = false): void => {
+    if (left) return;
+    const from = controller.getCurrentEntry()?.url;
+    let url = address;
+    try { url = new URL(address, from).href; } catch { /* the controller reports it */ }
+    if (from === undefined || !url.includes('#') || !samePage(from, url)) {
+      void (replace ? controller.replace(url) : controller.navigate(url));
+      return;
+    }
+    // A #fragment of this page. It adds a history entry only in answer to the reader: a slideshow that sets
+    // location.hash, or a page that corrects its own, would keep them from getting back out of the page.
+    const type = !replace && useUserActivation() ? NavigationType.Push : NavigationType.Replace;
+    void controller.navigateTo({ url, type, userInitiated: false, fromPage: true });
   };
 
   // ── href (getter + setter) ────────────────────────────────────────────────
@@ -291,8 +337,7 @@ export function createLocationBinding(
       return getParsedUrl()?.href ?? '';
     }),
     setter: createNativeFunction('set href', (_this, args) => {
-      const url = toString(args[0]);
-      controller.navigate(url);
+      go(toString(args[0]));
       return undefined;
     }),
   });
@@ -376,13 +421,12 @@ export function createLocationBinding(
       return getParsedUrl()?.hash ?? '';
     }),
     setter: createNativeFunction('set hash', (_this, args) => {
-      const newHash = toString(args[0]);
-      const currentEntry = controller.getCurrentEntry();
-      if (currentEntry === null) return undefined;
-      const parsedUrl = currentEntry.parsedUrl;
-      const base = parsedUrl.origin + parsedUrl.pathname + parsedUrl.search;
-      const toURL = base + newHash;
-      controller.navigate(toURL);
+      const url = getParsedUrl();
+      if (url === null) return undefined;
+      const to = new URL(url.href);
+      to.hash = toString(args[0]);
+      // The same one does nothing (HTML §7.2.4): pages set it over and over while they scroll.
+      if (to.hash !== url.hash) go(to.hash || '#');
       return undefined;
     }),
   });
@@ -391,8 +435,7 @@ export function createLocationBinding(
 
   locationObj.properties.set('assign', {
     value: createNativeFunction('assign', (_this, args) => {
-      const url = toString(args[0]);
-      controller.navigate(url);
+      go(toString(args[0]));
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -402,8 +445,7 @@ export function createLocationBinding(
 
   locationObj.properties.set('replace', {
     value: createNativeFunction('replace', (_this, args) => {
-      const url = toString(args[0]);
-      controller.replace(url);
+      go(toString(args[0]), true);
       return undefined;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -439,12 +481,14 @@ export function createLocationBinding(
  *
  * @param controller The NavigationController for this tab.
  * @param winObj     The window JSObject (created by the caller).
+ * @param eventLoop  The page's, which runs the listeners of a move within the page.
  * @returns Unsubscribes. The controller outlives the page: without it every page's window stayed subscribed (and in
  *          memory, with all its scripts), and old pages still got popstate.
  */
 export function wireHistoryEvents(
   controller: INavigationController,
   winObj: JSObject,
+  eventLoop: EventLoop,
 ): () => void {
   // ── popstate: fired on back() / forward() / go() ───────────────────────────
   //
@@ -466,14 +510,21 @@ export function wireHistoryEvents(
   };
   controller.on('navigationCommitted', onCommitted);
 
-  // ── hashchange: fired when a same-page hash jump occurs ────────────────────
+  // ── popstate, then hashchange: a jump to a #fragment, or Back / Forward between two of them ──
 
+  const fire = (type: string, event: JSObject): void => {
+    dispatchWindowEvent(winObj, event);
+    const handler = winObj.properties.get(`on${type}`)?.value; // window.onpopstate, window.onhashchange
+    if (typeof handler === 'object' && handler !== null) callJSFunction(handler as JSFunction, winObj, [event]);
+  };
+
+  // A task of its own, as in browsers: the script that jumped finishes first. When the reader did, there is no script
+  // running that could call the listeners.
   const onHash = (event: NavigationEvent): void => {
     if (event.kind !== 'hashChanged') return;
-    dispatchWindowEvent(winObj, createHashChangeEvent(
-      (event as any).fromUrl,
-      (event as any).toUrl,
-    ));
+    const { fromUrl, toUrl, entry } = event;
+    eventLoop.schedule(() => fire('popstate', createPopStateEvent(stateForPage(entry.state))), 0);
+    if (fromUrl !== toUrl) eventLoop.schedule(() => fire('hashchange', createHashChangeEvent(fromUrl, toUrl)), 0);
   };
   controller.on('hashChanged', onHash);
   return () => {

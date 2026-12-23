@@ -317,6 +317,20 @@ describe('ResourceLoader — Redirect following', () => {
     expect(requested).toEqual(['https://mail.com/', 'https://mail.com/en/']);
   });
 
+  it('keeps the #fragment across a redirect, unless the redirect has its own', async () => {
+    const client: IHttpClient = {
+      async send(spec: HttpRequestSpec, _signal: AbortSignal): Promise<HttpResponseSpec> {
+        const to = { '/old': '/new', '/moved': '/new#its-own' }[new URL(spec.url).pathname];
+        return { url: spec.url, statusCode: to ? 301 : 200, statusText: '', body: '',
+          bodyBinary: null, headers: new Map(to ? [['location', to]] : []), redirected: false, redirectChain: [] };
+      },
+    };
+    const loader = new ResourceLoader(client);
+    expect((await loader.loadResource('https://mail.com/old#section', 'document')).url).toBe('https://mail.com/new#section');
+    expect((await loader.loadResource('https://mail.com/moved#section', 'document')).url).toBe('https://mail.com/new#its-own');
+    expect((await loader.loadResource('https://mail.com/old', 'document')).url).toBe('https://mail.com/new');
+  });
+
   it('returns an error when a redirect has no Location header', async () => {
     const client: IHttpClient = {
       async send(spec: HttpRequestSpec, _signal: AbortSignal): Promise<HttpResponseSpec> {
