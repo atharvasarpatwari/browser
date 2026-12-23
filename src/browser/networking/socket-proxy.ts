@@ -122,8 +122,9 @@ class SocketHandle implements ISocketHandle {
       }
       return unsub;
     }
-    const pending = this.pendingOneShot.get(evt);
-    if (pending !== undefined) {
+    // `has`, not the payload: only `error` has one, so a `connect` that came early was never handed over.
+    if (this.pendingOneShot.has(evt)) {
+      const pending = this.pendingOneShot.get(evt);
       this.pendingOneShot.delete(evt);
       try { handler(pending); } catch { /* isolated */ }
     }
