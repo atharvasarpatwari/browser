@@ -173,6 +173,12 @@ export function createHistoryBinding(
 ): JSObject {
   const historyObj = createObject(null);
 
+  // back(), forward() and go() change the current entry at once, while the script that called them runs on. Its next
+  // pushState() or replaceState() must not change the page it went to. (Hash jumps don't send this event.)
+  let left = false;
+  const onLeave = (): void => { left = true; controller.off('navigationCommitted', onLeave); };
+  controller.on('navigationCommitted', onLeave);
+
   // ── history.state (getter) ────────────────────────────────────────────────
 
   historyObj.properties.set('state', {
@@ -238,6 +244,7 @@ export function createHistoryBinding(
 
   historyObj.properties.set('pushState', {
     value: createNativeFunction('pushState', (_this, args) => {
+      if (left) return undefined;
       const state = serializeState(args[0]);
       const title = args.length > 1 ? toString(args[1]) : '';
       const url   = args.length > 2 ? toString(args[2]) : undefined;
@@ -251,6 +258,7 @@ export function createHistoryBinding(
 
   historyObj.properties.set('replaceState', {
     value: createNativeFunction('replaceState', (_this, args) => {
+      if (left) return undefined;
       const state = serializeState(args[0]);
       const title = args.length > 1 ? toString(args[1]) : '';
       const url   = args.length > 2 ? toString(args[2]) : undefined;

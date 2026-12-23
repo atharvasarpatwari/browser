@@ -221,6 +221,16 @@ describe('History API bindings', () => {
     expect(controller.getCurrentEntry()!.url).toContain('/replaced');
   });
 
+  it('a script that calls history.back() cannot change the page it went back to', async () => {
+    const first = controller.getCurrentEntry();
+    await controller.navigate('https://other.com/');
+    evalJSWithController(`history.back(); history.replaceState(null, '', '/changed'); history.pushState(null, '', '/pushed')`, controller);
+    expect(controller.getCurrentEntry()).toBe(first);
+
+    evalJSWithController(`location.hash = '#a'; history.replaceState(null, '', '/clean')`, controller); // a hash jump is not leaving
+    expect(controller.getCurrentEntry()!.url).toBe('https://example.com/clean');
+  });
+
   // ── state serialization ──────────────────────────────────────────────────
 
   it('should serialize state via structured clone-like behavior', async () => {

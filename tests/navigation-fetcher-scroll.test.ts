@@ -15,6 +15,10 @@ import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
+import { TabManager } from '../src/browser/tabs/tab-manager';
+import { NavigationBridge } from '../src/ui/components/navigation-bridge';
+import { AddressBar } from '../src/ui/components/address-bar/address-bar';
+import { Toolbar } from '../src/ui/components/toolbar/toolbar';
 
 type Handler = (event: unknown) => void;
 
@@ -118,13 +122,23 @@ async function browse() {
     { rasterize: () => { shown = getScroll().y; return { width: 4, height: 4, data: new Uint8ClampedArray(64) }; }, setScroll, getScroll } as unknown as IPaintEngine,
     nav,
   ).start();
+  const tabs = new TabManager();
+  const bridge = new NavigationBridge(nav, tabs, new AddressBar(), new Toolbar());
   const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
   const t = {
+    nav,
     /** Navigates; the page is downloaded but not painted yet. */
     open: async (path: string) => { await nav.navigate(`https://example.com${path}`); await settle(); },
     back: async () => { nav.back(); await settle(); },
     forward: async () => { nav.forward(); await settle(); },
     reload: async () => { nav.reload(); await settle(); },
+    /** location.replace(). */
+    replace: async (path: string) => { await nav.replace(`https://example.com${path}`); await settle(); },
+    /** The same as `open`, in a new tab. */
+    openTab: async (path: string) => { const { id } = tabs.createTab(`https://example.com${path}`); await settle(); return id; },
+    /** Brings a tab back on screen. The window syncs once more after activating it (activateTabExternal). */
+    switchTo: async (id: string) => { tabs.activateTab(id); bridge.syncFromActiveTab(); await settle(); },
+    tabUrl: () => tabs.activeTab?.url,
     /** The page being loaded is painted for the first time, and can scroll this far. */
     firstPaint: (scrollable = 5000) => { document = {}; max = scrollable; engine.notifyPageRepainted(); },
     /** The page on screen repaints: an animation, the frame every tap asks for, or a script that changed its height. */
@@ -132,8 +146,10 @@ async function browse() {
     /** The reader scrolls the page on screen (scrollPageTo in browser-window.ts). */
     scrollTo: (to: number) => { setScroll(to); engine.notifyPageRepainted(); },
     end: async (scrollable = max) => { max = scrollable; endLoad(); await settle(); },
+    /** The rest of a load, then the reader scrolls to `to`. */
+    finish: async (to: number) => { t.firstPaint(); await t.end(); t.scrollTo(to); },
     /** A whole load, then the reader scrolls to `to`. */
-    read: async (path: string, to: number) => { await t.open(path); t.firstPaint(); await t.end(); t.scrollTo(to); },
+    read: async (path: string, to: number) => { await t.open(path); await t.finish(to); },
     /** The offset of the last bitmap drawn. */
     shown: () => shown,
     thumb: () => thumb,
@@ -247,6 +263,127 @@ describe('NavigationFetcher scroll position while a page loads', () => {
     await t.open('/b');
     await t.reload();
     t.firstPaint();
+    expect(t.shown()).toBe(0);
+  });
+
+  it('a tab comes back where the reader left it, also when two tabs show the same address', async () => {
+    const t = await browse();
+    const one = await t.openTab('/a');
+    await t.finish(1200);
+    const two = await t.openTab('/a');
+    t.firstPaint();
+    expect(t.shown()).toBe(0);
+    await t.end();
+    t.scrollTo(300);
+    for (const [tab, y] of [[one, 1200], [two, 300], [one, 1200]] as const) {
+      await t.switchTo(tab);
+      t.firstPaint();
+      expect(t.shown()).toBe(y);
+      await t.end();
+      expect(t.shown()).toBe(y);
+      expect(t.nav.historyLength).toBe(1);
+    }
+  });
+
+  it('a tab left during its load keeps what the reader scrolled meanwhile, and so does the one it was opened from', async () => {
+    const t = await browse();
+    const one = await t.openTab('/a');
+    await t.finish(1200);
+    const two = await t.openTab('/b');
+    t.firstPaint();
+    t.scrollTo(700);
+    await t.switchTo(one);
+    t.firstPaint();
+    expect(t.shown()).toBe(1200);
+    t.scrollTo(900);
+    await t.switchTo(two);
+    t.firstPaint();
+    expect(t.shown()).toBe(700);
+    await t.end();
+    expect(t.shown()).toBe(700);
+    await t.switchTo(one);
+    t.firstPaint();
+    expect(t.shown()).toBe(900);
+  });
+
+  it('Back, Forward and a reload find their places after a tab switch', async () => {
+    const t = await browse();
+    const one = await t.openTab('/a');
+    await t.finish(1200);
+    await t.read('/b', 300);
+    await t.openTab('/c');
+    await t.finish(2000);
+    await t.switchTo(one);
+    await t.reload();
+    t.firstPaint();
+    expect(t.shown()).toBe(300);
+    await t.end();
+    await t.back();
+    t.firstPaint();
+    expect(t.shown()).toBe(1200);
+    await t.forward();
+    t.firstPaint();
+    expect(t.shown()).toBe(300);
+  });
+
+  it.each([['keeps its address', undefined], ['changes its address', '/a?page=2']])('a page that calls history.replaceState and %s keeps its place', async (_, address) => {
+    const t = await browse();
+    const one = await t.openTab('/a');
+    t.firstPaint();
+    t.nav.replaceState({ n: 1 }, '', address); // during its load, as most sites do
+    await t.end();
+    t.scrollTo(1200);
+    await t.read('/b', 300);
+    await t.back();
+    t.firstPaint();
+    expect(t.shown()).toBe(1200);
+    await t.end();
+    t.nav.replaceState({ n: 2 }, '', address && `${address}0`); // and after it
+    await t.forward();
+    await t.finish(300);
+    await t.back();
+    await t.finish(1300);
+    await t.openTab('/c');
+    await t.finish(0);
+    await t.switchTo(one);
+    t.firstPaint();
+    expect(t.shown()).toBe(1300);
+    expect(t.nav.historyLength).toBe(2);
+  });
+
+  it('a page that changes its address after its load is not opened a second time, under the old one, by a tab switch', async () => {
+    const t = await browse();
+    const one = await t.openTab('/a');
+    await t.finish(1200);
+    t.nav.replaceState(null, '', '/a?page=2');
+    await t.openTab('/b');
+    await t.finish(300);
+    await t.switchTo(one);
+    t.firstPaint();
+    expect(t.shown()).toBe(1200);
+    expect(t.nav.getCurrentEntry()?.url).toBe('https://example.com/a?page=2');
+    expect(t.tabUrl()).toBe('https://example.com/a?page=2');
+    expect(t.nav.historyLength).toBe(1);
+  });
+
+  it('a page cannot give its tab the address of another site with replaceState, nor with pushState first', async () => {
+    const t = await browse();
+    await t.openTab('/a');
+    t.firstPaint();
+    for (const [set, path] of [['replaceState', '1'], ['pushState', '2'], ['replaceState', '3']] as const) {
+      try { t.nav[set](null, '', `https://bank.test/${path}`); } catch { /* a page can catch it too */ }
+    }
+    await t.end();
+    expect(t.tabUrl()).toBe('https://example.com/a');
+  });
+
+  it('location.replace opens the other page at the top', async () => {
+    const t = await browse();
+    await t.read('/a', 1200);
+    await t.replace('/b');
+    t.firstPaint();
+    expect(t.shown()).toBe(0);
+    await t.end();
     expect(t.shown()).toBe(0);
   });
 
