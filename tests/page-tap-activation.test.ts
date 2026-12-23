@@ -115,6 +115,24 @@ describe('BrowserWindowPage.activateAt', () => {
     expect(playing()).toBe(false);
   });
 
+  it('a video playing on when it leaves fullscreen is started anew, a paused one is not (Android keeps the screen on for the view it was started in)', async () => {
+    const { byId } = await renderPage('<html><body><video id="v" src="m.mp4"></video></body></html>');
+    const video = byId('v'), { page } = await pageWith(video);
+    page.activateAt(video.layoutBox!.x + 10, video.layoutBox!.y + 10);
+    const player = document.querySelector('.nova-video-player video') as HTMLVideoElement, calls: string[] = [];
+    vi.spyOn(player, 'pause').mockImplementation(() => void calls.push('pause'));
+    vi.spyOn(player, 'play').mockImplementation(async () => void calls.push('play'));
+    const change = (fullscreen: boolean, paused: boolean) => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: fullscreen ? player : null });
+      Object.defineProperty(player, 'paused', { configurable: true, value: paused });
+      player.dispatchEvent(new Event('fullscreenchange'));
+      return calls.splice(0);
+    };
+    const seen = [change(true, false), change(false, true), change(false, false)];
+    document.querySelector('.nova-video-player')!.remove(); // the tests below look for their own
+    expect(seen).toEqual([[], [], ['pause', 'play']]);
+  });
+
   it('a video started on the old page while the next one downloads closes when that one appears, and does not scroll it', async () => {
     const { byId } = await renderPage('<html><body><video id="v" src="m.mp4"></video></body></html>');
     const video = byId('v'), { page } = await pageWith(video);

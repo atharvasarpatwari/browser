@@ -19,7 +19,7 @@ The page is a bitmap, so the player is the WebView's own `<video controls>` laid
 | A tap that did nothing else looks for a video under it | `activateAt` in `browser-window.ts`, `videoAt` in `form-controls.ts` |
 | The player opens on the box, follows the page as it scrolls, and closes on a navigation, a tab switch, or when the video is scrolled away, hidden or removed | `openVideoPlayer` in `browser-window.ts` |
 | It plays on when the page finishes loading, and when the device is turned: the page scrolls to the video if the new layout moved it out of view | `renderFromImageData` in `content-renderer.ts`, `openVideoPlayer` |
-| Fullscreen: the WebView's fullscreen view in a dialog, system bars hidden; Back leaves it | `EngineWebView.kt` |
+| Fullscreen: the WebView's fullscreen view in a dialog (since 2026-12-23 in the app's own window, `2026-12-23-nova-fullscreen-video.md`), system bars hidden; Back leaves it | `EngineWebView.kt` |
 
 ## Decisions
 - **Which video a tap means.** Custom players lay a button over the video, so the tap rarely lands on the `<video>` itself. `videoAt` goes up from the tapped element to the first ancestor with a video at that point. If that ancestor is more than twice as tall as the video, it is the page, and the tapped element is a header or menu that happens to cover the video: nothing plays.

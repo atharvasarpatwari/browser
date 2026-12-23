@@ -2123,7 +2123,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
       ].join(';');
     };
     this.videoPlayer = { place, close };
-    player.addEventListener('fullscreenchange', place);
+    player.addEventListener('fullscreenchange', () => {
+      // Android's WebView keeps the screen on through the view a video was started in. One paused and played again in
+      // fullscreen let the screen go dark after leaving it, so start it anew in the page (22 ms: nobody notices).
+      if (document.fullscreenElement !== player && !player.paused) { player.pause(); player.play().catch(() => {}); }
+      place();
+    });
     this.contentArea?.appendChild(host);
     place();
   }
