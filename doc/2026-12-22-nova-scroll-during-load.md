@@ -21,6 +21,7 @@ Measured with the real engine, renderer and paint engine. Three things the task 
 | **Reload** at 1200 | 1200 during the load, then 0 | 1200 |
 | Back to a page left during its load at 700 | 0, and Back to the page before it (left at 1200) went to 700 | 700, then 1200 |
 | Back to a page that is too short at first (left at 3000) | 3000 at the end | As far down as it goes, 3000 at the end |
+| Reader scrolls to 700 during the load, and a dialog locks the page to one screen when it ends | 0 once the dialog is closed | 700 |
 | **Links to a `#fragment`** | Never reach their target | Unchanged, see Found, Not Fixed |
 
 ## Root Causes
@@ -30,7 +31,7 @@ Measured with the real engine, renderer and paint engine. Three things the task 
 
 Comparing the session's entry with `shownEntryId` does not tell when the new page appears. Every repaint carries the new session from the start of the load, also those of the previous page, which is often still on screen: Back and Forward show no "Loading …", and after a tap on a link the frame that every tap asks for draws the page again. Comparing entries would have sent that page to the top.
 
-**Fix:** `PaintEngine.getScroll()` now also returns the document painted last. If that is not the page on screen, this is the new page's first bitmap. It is put where the reader had it, or at the top. The end of the load does that once more, because the page may have been too short until then.
+**Fix:** `PaintEngine.getScroll()` now also returns the document painted last. If that is not the page on screen, this is the new page's first bitmap. It is put where the reader had it, or at the top. The end of the load does that once more unless the page is there already, because it may have been too short until then.
 ```ts
 const { document, setTo } = this.paintEngine.getScroll();
 if (document !== this.shownDocument) {
@@ -94,7 +95,7 @@ if (!host.isConnected || !canvas || !box || this.paintEngine?.getScroll().docume
 | `src/browser/rendering/paint-engine.ts` | `PageScroll` has `document` (painted last) and `setTo` (where `setScroll` last put the page) |
 | `src/ui/components/page-scroll/page-scroll-controller.ts` | A flick ends when the page is moved by something else |
 | `src/ui/pages/browser-window.ts` | The video player closes when another page is on screen |
-| `tests/navigation-fetcher-scroll.test.ts` | 8 new cases: 7 on the real controller and engine, 1 on the real renderer too. The old fake now reports scrolls the way the window does |
+| `tests/navigation-fetcher-scroll.test.ts` | 9 new cases: 8 on the real controller and engine, 1 on the real renderer too. The old fake now reports scrolls the way the window does |
 | `tests/page-scroll-engine.test.ts` | 1 new case: `document` and `setTo` |
 | `tests/page-scroll-controller.test.ts` | 1 new case: the flick |
 | `tests/page-tap-activation.test.ts` | 1 new case: the old page's video |
@@ -129,6 +130,20 @@ npx vitest run tests/navigation-fetcher-scroll.test.ts tests/page-scroll-engine.
   - A video started 2.9 s into a load that ended at 15.2 s played on through the end. Neither it nor the page (at 1200) moved.
   - Back, with the old page's video started during the download: it closed when page B appeared, and B was at its 300 from the first bitmap on.
 - Nothing was checked on a phone or tablet. The video was a silent WAV file, so repeat that check with a real video on the device.
+
+## Merged with Main on 2026-12-23
+PR #27 (the page height counts what sticks out of html and body) reached `main` first (`9819e8c`). As text only `doc/analytics.html` conflicted: both entries kept, the totals recomputed.
+
+In behaviour the two met in one place. Since PR #27, a page pinned to the viewport can be scrolled, a dialog with `overflow: hidden` locks it to one screen, and it is back where it was when the dialog closes. If such a dialog was open when the load ended, `placePage` put the page at its offset once more, got 0 back because one screen can't scroll, and the place was lost. It now leaves a page alone that is already there:
+```ts
+if (document !== this.shownDocument || setTo !== at) this.shownAt = this.paintEngine.setScroll(at);
+```
+One new case for it, which fails without that line's condition (0 instead of 700).
+```
+npx tsc --noEmit -p .                                             → exit 0
+npx vitest run <the 108 test files that import the changed code>  → 2,090 tests: 2003 passed | 87 expected fail
+```
+On the first pass 48 cases of `tests/dom-apis-174.test.ts` failed: three other full test runs were using every core, its page's scripts took 6.2 s, and it reads their results after a fixed time. Run again by itself, all 68 pass. The full suite on the merged code runs in CI.
 
 ## Tap to Play
 PR #26 reached `main` during this session, so this branch sits on it (`be9c1e6`). This settles the item "A new page keeps the old page's scroll offset until its load ends" in `2026-12-22-nova-tap-to-play-video.md`, "Found, Not Fixed".

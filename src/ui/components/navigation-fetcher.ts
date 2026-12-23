@@ -125,9 +125,12 @@ class NavigationFetcher implements INavigationFetcher {
 
   /** Puts the page painted last where the reader had it, or at the top: the paint engine still has the previous page's offset. */
   private placePage(entryId: string): void {
-    this.shownAt = this.paintEngine.setScroll(this.scrolls.get(entryId) ?? 0);
+    const at = this.scrolls.get(entryId) ?? 0;
+    const { document, setTo } = this.paintEngine.getScroll();
+    // Not once more where it already is: a page that an open dialog has locked to one screen would lose its place.
+    if (document !== this.shownDocument || setTo !== at) this.shownAt = this.paintEngine.setScroll(at);
     this.shownEntryId = entryId;
-    this.shownDocument = this.paintEngine.getScroll().document;
+    this.shownDocument = document;
   }
 
   /**

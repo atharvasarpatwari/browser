@@ -220,6 +220,18 @@ describe('NavigationFetcher scroll position while a page loads', () => {
     expect(t.shown()).toBe(100);
   });
 
+  it('a dialog that locks the page to one screen while the load ends does not cost the reader the place', async () => {
+    const t = await browse();
+    await t.read('/a', 1200);
+    await t.open('/b');
+    t.firstPaint();
+    t.scrollTo(700);
+    t.frame(0);
+    await t.end();
+    t.frame(5000); // the dialog is closed
+    expect(t.shown()).toBe(700);
+  });
+
   it('a page left during its load keeps its own offset, and the one before it too', async () => {
     const t = await browse();
     await t.read('/a', 1200);
