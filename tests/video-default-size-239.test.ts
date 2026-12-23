@@ -55,6 +55,7 @@ describe('video and canvas default size, percentage widths on replaced elements'
 
 // Floated itself, a replaced element took its height from its children: 100×0. doc/2026-12-22-nova-floated-replaced-elements.md
 const PNG = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAAAAAD38O5VAAAAPElEQVR42u3NMQEAAAwCIHPaP4jvGuyBAqRPIhaLxWKxWCwWi8VisVgsFovFYrFYLBaLxWKxWCwWi8Xia1lxL8RJOLMqAAAAAElFTkSuQmCC', 'base64')); // 120×80
+const BIG = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAPAAAACgCAAAAAAXsL65AAAAPElEQVR42u3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4GJagAAGNHKPaAAAAAElFTkSuQmCC', 'base64')); // 240×160
 const png = () => vi.fn().mockResolvedValue({ bodyBinary: PNG, statusCode: 200, contentType: 'image/png' });
 const IMG = '<img id="v" src="p.png"', TEXT = `<p id="t" style="margin:0;line-height:20px">${'word '.repeat(80)}</p>`;
 const at = (w: number, html: string) => `<div style="width:${w}px">${html}</div>`;
@@ -125,5 +126,98 @@ describe('replaced elements that are floated themselves', () => {
   it('one wider than its box stays where it is in the page; a hidden one takes no room', async () => {
     expect((await lines('<div style="height:300px"></div><img id="v" width="700" height="350" style="float:left">')).box('v').y).toBe(300);
     expect((await lines(`<img width="100" height="50" style="float:left;display:none">${TEXT}`)).starts).toBe('0@0 0@20 0@40 0@60');
+  });
+});
+
+// Without a size of its own a loaded image filled its line, or was 0 px wide as a flex item or an inline-block; positioned, it was 0 px
+// tall whatever its attributes said. doc/2026-12-23-nova-unsized-images.md
+const rel = (html: string) => `<div style="position:relative;width:400px;height:300px">${html}</div>`;
+const flex = (css: string, html: string) => `<div style="display:flex;width:400px;${css}">${html}</div>`;
+const grid = (html: string) => `<div style="display:grid;width:400px;grid-template-columns:1fr 1fr">${html}</div>`;
+
+// [name, html, size measured in Chromium 149 and Firefox 151 (the fit-content one: Firefox's in standards mode)]
+const UNSIZED: Array<[string, string, string]> = [
+  ['in a line', `${IMG}>`, '120x80'],
+  ['block', `${IMG} style="display:block">`, '120x80'],
+  ['inline-block', `${IMG} style="display:inline-block">`, '120x80'],
+  ['in a table cell', `<table><tr><td>${IMG}></td></tr></table>`, '120x80'],
+  ['in a flex row', flex('', `${IMG}>`), '120x80'],
+  ['in a flex row with a height', flex('height:40px', `${IMG}>`), '60x40'],
+  ['in a flex column', flex('flex-direction:column', `${IMG}>`), '400x267'],
+  ['in a flex column, centred', flex('flex-direction:column;align-items:center', `${IMG}>`), '120x80'],
+  ['in a flex column, centred, max-width:15%', flex('flex-direction:column;align-items:center', `${IMG} style="max-width:15%">`), '60x40'],
+  ['in a grid', grid(`${IMG}>`), '120x80'],
+  ['in a grid, width:100% of its column', grid(`${IMG} style="width:100%">`), '200x133'],
+  ['a float that shrinks to it', '<div id="v" style="float:left"><img src="p.png"></div>', '120x80'],
+  ['max-width:100%', at(60, `${IMG} style="max-width:100%">`), '60x40'],
+  ['max-height', `${IMG} style="max-height:40px">`, '60x40'],
+  ['max-height:50% of a known height', `<div style="height:80px">${IMG} style="max-height:50%"></div>`, '60x40'],
+  ['min-width', `${IMG} style="min-width:240px">`, '240x160'],
+  ['CSS width only', `${IMG} style="width:60px">`, '60x40'],
+  ['CSS height only', `${IMG} style="height:40px">`, '60x40'],
+  ['width attribute only', `${IMG} width="60">`, '60x40'],
+  ['height attribute only', `${IMG} height="40">`, '60x40'],
+  ['width="50%"', at(400, `${IMG} width="50%">`), '200x133'],
+  ['width="100%" height="1", a spacer line', at(400, `${IMG} width="100%" height="1">`), '400x1'],
+  ['padding, border and max-width:100%', at(80, `${IMG} style="box-sizing:border-box;padding:5px;border:5px solid;max-width:100%">`), '80x60'],
+  ['round(), which Nova does not know', `${IMG} width="60" height="40" style="width:round(60px * 1,10px);height:auto">`, '60x40'],
+  ['height:100% of an unknown height', `<div style="height:fit-content">${IMG} style="height:100%"></div>`, '120x80'],
+  ['positioned', rel(`${IMG} style="position:absolute">`), '120x80'],
+  ['positioned, pinned on all sides', rel(`${IMG} style="position:absolute;top:0;right:0;bottom:0;left:0">`), '120x80'],
+  ['positioned, both attributes', rel(`${IMG} width="60" height="40" style="position:absolute">`), '60x40'],
+  ['positioned, width:100%', rel(`${IMG} style="position:absolute;width:100%">`), '400x267'],
+  ['positioned, height:50%', rel(`${IMG} style="position:absolute;height:50%">`), '225x150'],
+  ['positioned svg icon', rel('<svg id="v" width="24" height="24" viewBox="0 0 24 24" style="position:absolute"></svg>'), '24x24'],
+];
+
+describe('images without a size of their own', () => {
+  const loaded = async (html: string, loadImage = png()) => {
+    const page = await load(html, loadImage), img = page.domTree.getElementsByTagName('img')[0];
+    if (img) await vi.waitFor(() => expect(img.loadingState).toBe('loaded'), 3000);
+    return { ...page, box: (id = 'v') => page.layout.getLayoutBox(page.domTree.getElementById(id)!.domId)! };
+  };
+  const now = (b: { width: number; height: number }) => `${Math.round(b.width)}x${Math.round(b.height)}`;
+
+  it.each(UNSIZED)('%s', async (_name, html, browser) => {
+    const { r, box } = await loaded(html);
+    await vi.waitFor(() => expect(now(box())).toBe(browser), 3000);
+    r.dispose();
+  });
+  it('insets and auto margins place a positioned one', async () => {
+    for (const [css, x, y] of [['right:0;bottom:0', 280, 220], ['top:0;right:0;bottom:0;left:0;margin:auto', 140, 110]] as const) {
+      const { r, box } = await loaded(rel(`${IMG} style="position:absolute;${css}">`));
+      await vi.waitFor(() => expect([box().x, box().y]).toEqual([x, y]), 3000);
+      r.dispose();
+    }
+  });
+  it('a flex column leaves room for a full-width one inside an item', async () => {
+    const { r, box } = await loaded(flex('flex-direction:column', '<div><img src="p.png" width="120" height="80" style="display:block;width:100%;height:auto"></div><div id="v">x</div>'));
+    await vi.waitFor(() => expect(Math.round(box().y)).toBe(267), 3000);
+    r.dispose();
+  });
+  it('is 0x0 until it has loaded, and follows a picture swapped in later', async () => {
+    expect(await size(`${IMG}>`)).toBe('0x0');
+    const page = await loaded(`${IMG}>`, vi.fn(async (url: string) => ({ bodyBinary: url.includes('big') ? BIG : PNG, statusCode: 200, contentType: 'image/png' })) as never);
+    await vi.waitFor(() => expect(now(page.box())).toBe('120x80'), 3000);
+    page.domTree.setAttribute(page.domTree.getElementById('v')!, 'src', 'big.png');
+    await vi.waitFor(() => expect(now(page.box())).toBe('240x160'), 3000);
+    page.r.dispose();
+  });
+  // Nova can't scroll sideways, so what a browser lets run off the screen would be cut off.
+  it('one wider than the screen fits it; a size given by the page stays', async () => {
+    for (const [html, size] of [[`${IMG}>`, '100x67'], [`${IMG} width="120" height="80">`, '120x80']] as const) {
+      const { r, box } = await loaded(html);
+      await vi.waitFor(() => expect(now(box())).toBe('120x80'), 3000);
+      r.setViewport(100, 760, 1);
+      expect(now(box())).toBe(size);
+      r.dispose();
+    }
+  });
+  it('an SVG picture with only a shape fills the room', async () => {
+    const { r, domTree, box } = await loaded(at(400, `${IMG}>`));
+    domTree.getElementById('v')!.ratioOnly = true;
+    r.setViewport(601, 760, 1); // lays the page out again
+    expect(now(box())).toBe('400x267');
+    r.dispose();
   });
 });

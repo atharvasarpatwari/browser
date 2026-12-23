@@ -247,8 +247,8 @@ export class LazyLoader {
     const h = hAttr ? parseInt(hAttr, 10) : 0;
 
     const box = el.layoutBox;
-    const imgW = w > 0 ? w : (box ? Math.round(box.width) : 100);
-    const imgH = h > 0 ? h : (box ? Math.round(box.height) : 100);
+    const imgW = w > 0 ? w : Math.round(box?.width ?? 0) || 100;
+    const imgH = h > 0 ? h : Math.round(box?.height ?? 0) || 100;
 
     el.naturalWidth = imgW;
     el.naturalHeight = imgH;
@@ -288,15 +288,15 @@ export class LazyLoader {
       {
         // An SVG is rasterized at its display size in device pixels (raster formats ignore this).
         const dpr = (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1;
-        const box = el.layoutBox;
-        const size = box && box.width > 0 && box.height > 0
-          ? { width: Math.round(box.width * dpr), height: Math.round(box.height * dpr) } : undefined;
+        const box = el.layoutBox, room = (el.parent as DomElement | null)?.layoutBox?.width || this.config.viewportWidth;
+        const size = { width: Math.round((box?.width ?? 0) * dpr), height: Math.round((box?.height ?? 0) * dpr), room: Math.round(room * dpr) };
         const decoded = await this.decoder!.decode(result.bodyBinary, result.contentType, size);
         if (stale()) return;
         if (decoded) {
           el.imageData = { data: decoded.data as unknown as ImageDataArray, width: decoded.width, height: decoded.height, colorSpace: 'srgb' };
           el.naturalWidth = decoded.naturalWidth ?? decoded.width;
           el.naturalHeight = decoded.naturalHeight ?? decoded.height;
+          el.ratioOnly = decoded.ratioOnly;
           el.loadingState = 'loaded';
           el._dirtyPaint = true;
           this.emit({ type: 'load', target: el });

@@ -523,9 +523,11 @@ class PageRenderer implements IPageRenderer, IDisposable {
       if (this.pageEventLoop && (event.type === 'load' || event.type === 'error')) this.dispatchPageEvent(el, event.type);
       // An image laid out before it loaded was sized by a guess (NPR's `width: 100%` photos were 0 px tall, BBC's inline
       // lead photo one line tall); repainting that box drew nothing or drew over the next block. Re-lay it out when its
-      // shape is not the image's.
+      // shape is not the image's, or when only the image sizes it: a script that swaps in a bigger photo of the same shape
+      // (a 1×1 stand-in, then the square photo) left it at the first one's size.
       const box = el.layoutBox, nw = el.naturalWidth ?? 0, nh = el.naturalHeight ?? 0;
-      if (event.type === 'load' && box && (box.width === 0 || box.height === 0 || (nw > 0 && nh > 0 && Math.abs(box.width / box.height - nw / nh) > 0.02))) {
+      const sized = ['width', 'height'].some((k) => el.attributes.has(k) || (el.computedStyle?.get(k) ?? 'auto') !== 'auto');
+      if (event.type === 'load' && box && (!sized || box.width === 0 || box.height === 0 || (nw > 0 && nh > 0 && Math.abs(box.width / box.height - nw / nh) > 0.02))) {
         this.reflowController?.invalidateLayout(el);
       }
       this.reflowController?.invalidatePaint(el);

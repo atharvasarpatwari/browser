@@ -83,7 +83,7 @@ The 14 pages in `tests/fixtures/*-2026` were laid out at 424 and 928 px with the
 - **Python docs:** the header bar was 54 px tall because of links hidden at this width. It is 34 px, as in Chrome (cause 5). At 424 px Chrome wraps the bar to two lines; the narrower test font fits it on one.
 
 ## Not Fixed
-Found while measuring. None of these changed in this session.
+Found while measuring. None of these changed in this session. The first three were fixed the next day: see [images without a size](2026-12-23-nova-unsized-images.md).
 - **Absolutely positioned** replaced elements have the same bug (`layoutSinglePositioned`): image with attributes 100 × 0, loaded image 0 × 0, video 300 × 0, input 6 × 4.
 - **In the flow, a loaded image with no size fills the line:** 600 × 400; Chrome gives 120 × 80. `max-width` and `min-width` are ignored on it too, and an image with attributes and `max-width: 100%; height: auto` stays 1200 × 800 (Chrome 600 × 400).
 - **In the flow,** an `<iframe>` or `<svg>` with no size, or with only a width, is one line tall (600 × 24; Chrome 300 × 150).

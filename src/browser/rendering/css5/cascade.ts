@@ -1472,6 +1472,12 @@ function presentationalHints(element: StyleableElement): Map<string, string> {
     if (h) hints.set('height', h);
   }
 
+  // An image's or a frame's `width="100%"` (HTML §15.4.3). It was ignored, and right only because an image with no size filled the line.
+  // A length stays an attribute: layout reads both together, as the ratio.
+  if (tag === 'img' || tag === 'video' || tag === 'iframe' || tag === 'embed' || tag === 'object') {
+    for (const side of ['width', 'height']) { const v = legacyLength(attr(side)); if (v?.endsWith('%')) hints.set(side, v); }
+  }
+
   const align = attr('align')?.trim().toLowerCase();
   if (align) {
     if (tag === 'table') {
