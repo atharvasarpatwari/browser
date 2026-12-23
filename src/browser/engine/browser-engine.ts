@@ -103,7 +103,7 @@ enum PageLoadState {
 interface PageLoadSession {
   /** Unique identifier for this load attempt. */
   readonly id: string;
-  /** The page's history entry: the one that triggered this load, or since then a #fragment jump or history.pushState(). */
+  /** The page's history entry: the one that triggered this load, or since then a redirect, a #fragment jump or history.pushState(). */
   entry: NavigationEntry;
   /** The route the engine resolved for this entry. */
   routeResult: RouteResult | null;
@@ -594,14 +594,16 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
       } else {
         raw = await this.loader.load(url, signal, { bypassCache: session.entry.type === 'reload' });
       }
+      this.throwIfAborted(signal, session); // the current entry is another page's by now
       this.bus.emit({ kind: 'pageLoadFetched', session, raw });
 
       // A 3xx redirect changed the committed URL — surface the final URL so
       // the address bar / history follow the redirect without a new fetch.
-      // (Not session.entry.url: a #fragment jump during the download has changed that.)
+      // (Not session.entry.url: a jump during the download has changed that. Its #fragment goes before the redirect's.)
       if (raw.url !== url) {
-        session.finalUrl = raw.url;
-        this.navController.commitRedirectedUrl(raw.url);
+        session.finalUrl = session.entry.url === url ? raw.url : raw.url.split('#', 1)[0] + session.entry.parsedUrl.hash;
+        this.navController.commitRedirectedUrl(session.finalUrl);
+        session.entry = this.navController.getCurrentEntry() ?? session.entry; // the page opens at its #fragment
       }
     }
 

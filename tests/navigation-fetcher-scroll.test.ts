@@ -97,8 +97,9 @@ describe('NavigationFetcher scroll position', () => {
 /**
  * The real controller and engine, so every navigation sends the events it sends in the app: Back and Forward only commit,
  * a reload is a new entry, and a repaint carries the newest session whichever page is on screen. Painting is faked.
+ * `answersFrom` is the address a download comes from in the end: another one after a redirect.
  */
-async function browse() {
+async function browse(answersFrom: (url: string) => string | Promise<string> = (url) => url) {
   let document: object | null = null;
   let setTo = 0;
   let max = 0;
@@ -108,7 +109,7 @@ async function browse() {
   const setScroll = (to: number): number => (setTo = Math.max(0, Math.min(to, max)));
   const nav = new NavigationController(new UrlParser());
   const engine = new BrowserEngine(nav, new Router(), DEFAULT_CONFIG);
-  engine.setPageLoader({ load: async (url) => ({ url, statusCode: 200, contentType: 'text/html', body: '', headers: new Map(), loadedAt: 0 }) });
+  engine.setPageLoader({ load: async (url) => ({ url: await answersFrom(url), statusCode: 200, contentType: 'text/html', body: '', headers: new Map(), loadedAt: 0 }) });
   engine.setPageRenderer({ render: () => new Promise<void>((done) => { endLoad = done; }), getLayoutEngine: () => null, getDocumentTitle: () => 'The page' });
   await engine.initialize();
   /** The scrollbar: the window listens before the fetcher does. */
@@ -334,6 +335,37 @@ describe('NavigationFetcher: a page that scrolls itself', () => {
     move({ s: 2000 });
     t.frame();
     expect(t.shown()).toBe(1450);
+  });
+
+  it.each([
+    ['its own, to a link without one', '/a/12345', '/new#s', 800],
+    ["its own rather than the link's", '/old#x', '/new#s', 800],
+    ['the one of the link tapped last, during the download', '/guide#s', '/guide/#x', 2000],
+  ])('a redirect opens the page at a #fragment: %s', async (_, from, to, y) => {
+    const t = await browse((url) => {
+      if (url.endsWith('/guide#s')) {
+        void t.nav.navigate('https://example.com/guide#x');
+        return 'https://example.com/guide/#s';
+      }
+      return url.endsWith(from) ? 'https://example.com/new#s' : url;
+    });
+    await t.read('/a', 1200);
+    await t.open(from);
+    t.firstPaint(5000, pageOf({ s: 800, x: 2000 }).page);
+    expect(t.shown()).toBe(y);
+    await t.end();
+    expect(t.shown()).toBe(y);
+    expect(t.nav.getCurrentEntry()).toMatchObject({ url: `https://example.com${to}`, title: 'The page' });
+  });
+
+  it('a page left during its download does not give the next one the address it was redirected to', async () => {
+    const t = await browse(async (url) => {
+      if (!url.endsWith('/a')) return url;
+      await t.nav.navigate('https://example.com/b');
+      return 'https://example.com/new#s';
+    });
+    await t.open('/a');
+    expect(t.nav.getCurrentEntry()?.url).toBe('https://example.com/b');
   });
 
   it('a reader who scrolls during the load is not taken back to the #fragment when it ends', async () => {
