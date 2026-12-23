@@ -1,7 +1,7 @@
 import type { INavigationController } from '../navigation/navigation-controller';
 import type { NavigationEntry, NavigationEvent } from '../navigation/navigation-controller';
 import {
-  type JSValue, type JSObject, type JSFunction,
+  type JSValue, type JSObject, type JSFunction, type Environment,
   createObject, createArray, createNativeFunction, toNumber, toString, toBoolean,
   callJSFunction,
 } from './values';
@@ -166,18 +166,19 @@ function plainToPage(v: unknown): JSValue {
  *
  * @param controller The NavigationController that owns this tab's history.
  * @param winObj     The window JSObject (used for event dispatch).
+ * @param env        The page's global scope, which the engine disposes when the page is left.
  */
 export function createHistoryBinding(
   controller: INavigationController,
   winObj: JSObject,
+  env: Environment,
 ): JSObject {
   const historyObj = createObject(null);
 
-  // back(), forward() and go() change the current entry at once, while the script that called them runs on. Its next
-  // pushState() or replaceState() must not change the page it went to. (Hash jumps don't send this event.)
+  // back(), forward() and go() leave the page at once, while the script that called them runs on. Its next pushState()
+  // or replaceState() must not change the entry of the page it went to.
   let left = false;
-  const onLeave = (): void => { left = true; controller.off('navigationCommitted', onLeave); };
-  controller.on('navigationCommitted', onLeave);
+  env.onDispose(() => { left = true; });
 
   // ── history.state (getter) ────────────────────────────────────────────────
 
