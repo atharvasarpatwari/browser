@@ -156,16 +156,18 @@ class PageScrollController implements IDisposable {
     if (Math.abs(touch.velocity) > 0.3) this.fling(touch.velocity);
   };
 
-  /** Keeps scrolling after the finger lifts, slowing each frame. */
+  /** Keeps scrolling after the finger lifts, slowing each frame, until something else moves the page (the next one has come). */
   private fling(velocity: number): void {
     this.flingVelocity = velocity;
     const schedule = this.deps.schedule ?? ((cb: () => void) => { requestAnimationFrame(cb); });
+    let y = this.deps.scroll().y;
     const step = (): void => {
       const canvas = this.pageCanvas();
-      if (Math.abs(this.flingVelocity) < FLING_MIN || !canvas) { this.flingVelocity = 0; return; }
       const before = this.deps.scroll().y;
+      if (Math.abs(this.flingVelocity) < FLING_MIN || !canvas || before !== y) { this.flingVelocity = 0; return; }
       this.scrollBy((-this.flingVelocity * 16) / this.scaleOf(canvas));
-      if (this.deps.scroll().y === before) { this.flingVelocity = 0; return; } // hit the top or bottom
+      y = this.deps.scroll().y;
+      if (y === before) { this.flingVelocity = 0; return; } // hit the top or bottom
       this.flingVelocity *= FLING_DECAY;
       schedule(step);
     };

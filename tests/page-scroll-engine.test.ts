@@ -47,6 +47,19 @@ describe('PaintEngine scrolling', () => {
     expect(scroll.y).toBe(0);
   });
 
+  it('says which page was painted last, and where it was put when that page is too short for it', () => {
+    const paint = new PaintEngine(VIEWPORT);
+    expect(paint.getScroll().document).toBeNull();
+    const [tall, short] = [buildDoc(2000).doc, buildDoc(10).doc];
+    paint.paint(tall);
+    expect(paint.getScroll().document).toBe(tall);
+    paint.setScroll(500);
+    expect(paint.getScroll()).toMatchObject({ y: 500, setTo: 500 });
+    paint.paint(short);
+    expect(paint.getScroll().document).toBe(short);
+    expect(paint.getScroll()).toMatchObject({ y: 0, setTo: 500 });
+  });
+
   it('keeps the offset inside the document, whole pixels, and ignores nonsense', () => {
     const paint = paintPage();
     const { max } = paint.getScroll();
