@@ -25,14 +25,14 @@ function png1x1(): Uint8Array {
     chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])), chunk('IDAT', zlib.deflateSync(Buffer.from([0, 200, 30, 30]))), chunk('IEND', Buffer.alloc(0))]));
 }
 
-async function run(script: string, opts: { image?: (url: string) => Uint8Array | null; wait?: number } = {}) {
+async function run(script: string, opts: { image?: (url: string) => Uint8Array | null | Promise<Uint8Array | null>; wait?: number } = {}) {
   const domTree = new DomTree();
   const fetched: string[] = [];
   const r = new PageRenderer({ htmlParser: new HtmlParser(), domTree, cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: new PaintEngine(), svgDecode: async () => null,
     resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''),
       loadImage: vi.fn(async (u: string) => {
         fetched.push(u);
-        const bytes = opts.image ? opts.image(u) : png1x1();
+        const bytes = opts.image ? await opts.image(u) : png1x1();
         return bytes ? { bodyBinary: bytes, statusCode: 200, contentType: 'image/png' } : { bodyBinary: null, error: 'not found' };
       }) },
     prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() } } as never);
@@ -86,6 +86,22 @@ describe('images a script points or inserts after load', () => {
     expect(fetched).toEqual(expect.arrayContaining(['https://www.bing.com/photo.webp', 'https://www.bing.com/later.png']));
     expect(log).toContain('p-load');
     expect(log).toContain('q-load');
+  });
+
+  // The page was only followed once its frames, icons and CSS pictures had answered: 10 s on NPR.
+  it('what loads or changes while the page still waits for a CSS picture counts too', async () => {
+    const { log, fetched, cs } = await run(`
+      var s = document.createElement('style'); s.textContent = '#cover { background-image: url("/slow.png"); }'; document.head.appendChild(s);
+      var i = document.createElement('img'); i.style.display = 'block'; i.style.width = '30px'; i.src = '/small.png'; document.body.appendChild(i);
+      setTimeout(function () {
+        note('h:' + i.getBoundingClientRect().height);
+        i.src = '/sharp.png';
+        s.textContent += ' #cover { color: rgb(0, 0, 255); }';
+      }, 300);`,
+    { image: async (u) => { if (u.endsWith('/slow.png')) await new Promise((res) => setTimeout(res, 700)); return png1x1(); } });
+    expect(log).toBe('h:30;');
+    expect(fetched).toContain('https://www.bing.com/sharp.png');
+    expect(cs('cover', 'color')).toBe('rgb(0, 0, 255)');
   });
 
   it('a block image laid out with no size (0 px tall) takes its size once it loads', async () => {

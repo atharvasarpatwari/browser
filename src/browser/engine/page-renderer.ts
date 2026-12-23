@@ -446,7 +446,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
     setQuirksMode(!htmlDoc.doctype);
     const doc = domTree.buildFromHtml(htmlDoc);
     this.lastDocument = doc;
-    // The previous page's frame loop stops here, as on a first load: it ran on against the new document until step 11
+    // The previous page's frame loop stops here, as on a first load: it ran on against the new document until step 9
     // replaced it, restyling, laying out and rasterizing on every script change. CNN's scripts took 15 s as the first
     // page and 26-36 s after another page on the OnePlus Pad (47% of the load in those frames).
     this.stopFrameLoop();
@@ -546,7 +546,12 @@ class PageRenderer implements IPageRenderer, IDisposable {
     //    before paintIncremental could re-rasterize them.
     domTree.clearMutations();
 
-    // 9. Render iframe child documents. Each iframe's src is fetched and
+    // 9. Wire the incremental reflow/repaint controller: from here on the page's changes (scripts, timers, pictures that
+    //    load) are followed. That began only after the waits below, 10 s on NPR: photos its script swapped for sharper
+    //    ones until then were never requested, and photos that had loaded stayed 0 px tall.
+    this.initReflowController(doc);
+
+    // 10. Render iframe child documents. Each iframe's src is fetched and
     //     rasterized through a fresh sub-pipeline into el.imageData so the
     //     parent paint pass composites the embedded page.
     const iframeCount = await this.renderIframeChildren(doc, result.url);
@@ -558,14 +563,9 @@ class PageRenderer implements IPageRenderer, IDisposable {
       // Full repaint so embedded frames appear in the very first rasterized
       // output rather than waiting for an incremental reflow frame.
       paintEngine.paint(doc);
-      domTree.clearMutations();
     }
 
-    // 10. Wire the incremental reflow/repaint controller for post-load DOM
-    //     mutations (JS-triggered changes, scroll/scroll-triggered relayout).
-    this.initReflowController(doc);
-
-    // 12. Tell interested parties (e.g. the personal search archive) the document is ready.
+    // 11. Tell interested parties (e.g. the personal search archive) the document is ready.
     try {
       this.deps.onDocumentReady?.(result.url, doc);
     } catch {

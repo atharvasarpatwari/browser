@@ -75,4 +75,5 @@ npx vitest run tests/page-tap-activation.test.ts tests/content-renderer.test.ts 
   without the change in browser-window.ts: the new test fails ([[], [], []] instead of [[], [], ['pause', 'play']])
 npx tsc --noEmit -p .                                                             -> 0 errors
 gradlew :app:assembleDebug                                                        -> exit 0
+full suite                                                                        -> see 2026-12-23-nova-changes-during-load.md
 ```
