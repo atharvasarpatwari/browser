@@ -517,6 +517,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
     lazyLoader.init(doc, domTree, resourceLoader, result.url);
     // Async image/iframe loads must invalidate the painted subtree and
     // schedule a reflow frame so the decoded resource appears on screen.
+    const early: DomElement[] = [];
     lazyLoader.onAnyLoad((event) => {
       const el = event.target as DomElement;
       // The page's own load / error listeners hear it too: `img.onload` never fired for images on the page.
@@ -528,7 +529,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       const box = el.layoutBox, nw = el.naturalWidth ?? 0, nh = el.naturalHeight ?? 0;
       const sized = ['width', 'height'].some((k) => el.attributes.has(k) || (el.computedStyle?.get(k) ?? 'auto') !== 'auto');
       if (event.type === 'load' && box && (!sized || box.width === 0 || box.height === 0 || (nw > 0 && nh > 0 && Math.abs(box.width / box.height - nw / nh) > 0.02))) {
-        this.reflowController?.invalidateLayout(el);
+        if (this.reflowController) this.reflowController.invalidateLayout(el); else early.push(el);
       }
       this.reflowController?.invalidatePaint(el);
       this.reflowController?.requestFrame();
@@ -566,6 +567,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
     // 10. Wire the incremental reflow/repaint controller for post-load DOM
     //     mutations (JS-triggered changes, scroll/scroll-triggered relayout).
     this.initReflowController(doc);
+    // Images that loaded during the waits above were never laid out again: NPR's photos stayed 0 px tall.
+    for (const el of early) this.reflowController?.invalidateLayout(el);
 
     // 12. Tell interested parties (e.g. the personal search archive) the document is ready.
     try {

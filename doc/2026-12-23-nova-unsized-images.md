@@ -63,7 +63,17 @@ return n !== 0 || parseFloat(value) === 0 || (base === 0 && value.endsWith('%'))
 **Problem:** After a load, the page was laid out again only if the box had another shape than the picture. A 1 × 1 stand-in replaced by a square photo has the same shape.
 **Fix:** An image without a size is always laid out again when it loads.
 
-### 7. An SVG file can have a shape without a size
+### 7. A picture that arrived early was never laid out again
+**File:** `src/browser/engine/page-renderer.ts` (`render`)
+**Problem:** While a page waits for its iframes, icons and CSS pictures it has no redraw controller, so `this.reflowController?.invalidateLayout(el)` did nothing. A picture that loaded in that time kept the box it had before: 0 × 0 without a size of its own, 0 px tall for NPR's `width: 100%` photos. The Pad test of 2.18 lists this as the cause of its bug 4, "NPR's photos can stay missing".
+**Fix:** These pictures are remembered and laid out as soon as the controller exists.
+```ts
+if (this.reflowController) this.reflowController.invalidateLayout(el); else early.push(el);
+// … after initReflowController(doc):
+for (const el of early) this.reflowController?.invalidateLayout(el);
+```
+
+### 8. An SVG file can have a shape without a size
 **File:** `src/browser/image/decoder.ts`, `src/browser/rendering/lazy-loader.ts`, `src/browser/rendering/dom-tree.ts`
 **Problem:** An SVG with only a `viewBox` fills the room it has, in every browser. Nova saw 300 × 150. The SVG is also drawn at its box's size, and that is now 0 × 0 until it has loaded.
 **Fix:** The decoder reports `ratioOnly`, and gets the `room` the picture can take, to draw it sharply.
@@ -119,9 +129,9 @@ None of these changed in this session.
 | `src/browser/rendering/layout-engine.ts` | `replacedSize`, asked by every kind of layout; `lengthOrNull`; percentages in flex columns and grids |
 | `src/browser/rendering/positioning.ts` | A box that has its size is placed by its insets, not stretched |
 | `src/browser/rendering/css5/cascade.ts` | Percentage `width` and `height` attributes |
-| `src/browser/engine/page-renderer.ts` | An image without a size is laid out again when it loads |
+| `src/browser/engine/page-renderer.ts` | An image without a size is laid out again when it loads, also when it loads before the page is ready |
 | `src/browser/image/decoder.ts`, `src/browser/rendering/lazy-loader.ts`, `src/browser/rendering/dom-tree.ts` | SVG files with a shape but no size (`ratioOnly`, `room`) |
-| `tests/video-default-size-239.test.ts` | 36 new tests |
+| `tests/video-default-size-239.test.ts` | 37 new tests |
 | `tests/inline-svg-143.test.ts` | The SVG decoder test also checks `room` and `ratioOnly` |
 | `doc/2026-12-22-nova-floated-replaced-elements.md` | Its "Not Fixed" list points here |
 | `doc/README.md`, `doc/analytics.html` | This doc registered |
@@ -133,17 +143,20 @@ None of these changed in this session.
 
 ## Test Results
 ```
-npx vitest run tests/video-default-size-239.test.ts tests/inline-svg-143.test.ts   → 88 passed (36 new)
-  the first of them with the source files of 734b5ad                             → 29 failed | 51 passed (29 of the 36 new)
+npx vitest run tests/video-default-size-239.test.ts tests/inline-svg-143.test.ts   → 89 passed (37 new)
+  the first of them with all seven source files of 734b5ad                       → 30 failed | 51 passed (30 of the 37 new)
 npx tsc --noEmit -p .                                                            → 0 errors
-npx vitest run --shard=n/3 --maxWorkers=1                                        → Test Files  395 passed (395)
+npx vitest run --shard=n/3 --maxWorkers=1, before cause 7 was fixed              → Test Files  395 passed (395)
                                                                                    Tests  12094 passed | 87 expected fail (12181)
-7 related test files on a trial merge with main (9819e8c)                        → 209 passed
+npx vitest related src/browser/engine/page-renderer.ts, after it                 → Test Files  86 passed (86)
+                                                                                   Tests  1656 passed | 87 expected fail (1743)
+7 related test files on a trial merge with main (9819e8c), before it             → 209 passed
 ```
 
 ## Verification
-- **In the app** (`npm run dev`, a real browser, made-up pages): pictures in text, in a flex row, positioned and with `max-width`, an SVG file with only a shape and one with a size are all as big as in Chromium, and the SVG files are sharp. A 2000 × 800 picture fits the window. This ran the real picture decoder, which the tests replace.
-- The other 7 of the 36 new tests pass on the old source too. They guard cases that already worked.
+- **In the app** (`npm run dev`, a real browser, made-up pages): pictures in text, in a flex row, positioned and with `max-width`, an SVG file with only a shape and one with a size are all as big as in Chromium, and the SVG files are sharp. A 2000 × 800 picture fits the window. On a page whose CSS picture comes 3 seconds late, the pictures that were there before it get their size too (cause 7). This ran the real picture decoder, which the tests replace.
+- Cause 7 changed only `page-renderer.ts`, after the full run. Every test file that imports it, directly or not, was run again, and no box moved on the 14 saved pages.
+- The other 7 of the 37 new tests pass on the old source too. They guard cases that already worked.
 - The comparison with Chromium and Firefox was repeated on the final source, with the same numbers. Of the 96 floated elements, two changed: a `box-sizing: border-box` image with attributes is now right (100 × 50, was 100 × 55), and a picture wider than the page shrinks to fit. No line of text beside a float moved (47 cases).
 - The runs on old source used a build hook that loads the files from 734b5ad. Nothing was reverted on disk.
 - The third part of the suite was stopped once and run again: four other sessions were working on the computer and its memory ran low. The setup of `search-performance` had passed its time limit there. It passed in the second run.

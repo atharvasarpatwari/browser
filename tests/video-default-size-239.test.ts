@@ -203,6 +203,15 @@ describe('images without a size of their own', () => {
     await vi.waitFor(() => expect(now(page.box())).toBe('240x160'), 3000);
     page.r.dispose();
   });
+  it('takes its size too when it loads before the CSS pictures, icons and frames of the page', async () => {
+    const later = vi.fn(async (url: string) => {
+      if (url.includes('slow')) await new Promise((done) => setTimeout(done, 300));
+      return { bodyBinary: PNG, statusCode: 200, contentType: 'image/png' };
+    });
+    const { r, box } = await loaded(`<div style="width:9px;height:9px;background-image:url(slow.png)"></div>${IMG}>`, later as never);
+    await vi.waitFor(() => expect(now(box())).toBe('120x80'), 2000);
+    r.dispose();
+  });
   // Nova can't scroll sideways, so what a browser lets run off the screen would be cut off.
   it('one wider than the screen fits it; a size given by the page stays', async () => {
     for (const [html, size] of [[`${IMG}>`, '100x67'], [`${IMG} width="120" height="80">`, '120x80']] as const) {
