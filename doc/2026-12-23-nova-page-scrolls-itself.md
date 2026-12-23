@@ -22,6 +22,8 @@ A web page could not scroll itself in Nova. A tap on a `#section` link did nothi
 | A menu that locks the page and closes when its `#` link is tapped | Only closes | Closes, and the page goes to the section |
 | Reload of, or Back to, a page whose images come after its load | As far down as the page went when its load ended | Where the reader was, once the images are in |
 | A redirect from `/old#section` | The fragment was lost | It is kept, unless the redirect has its own |
+| A redirect to `/new#section`, as share links do | At the top | At the section, also when the page comes from the cache |
+| A second visit to a page that was redirected, within five minutes or as long as the server allows | Under the address that was asked for, and as that site | Under the address it was redirected to |
 
 ## Root Causes
 ### 1. Links to a fragment were skipped
@@ -92,6 +94,28 @@ export interface PageScroller {
 const saved = (y: number): Goal => ({ find: () => y, follow: true });
 ```
 
+### 7. A redirect's own fragment did not reach the page
+**File:** `src/browser/engine/browser-engine.ts`
+**Problem:** Found in a review of this change. After the download, `commitRedirectedUrl()` puts a new entry object with the same id into the history. The load kept the old object, and the page was put at the fragment of that one's address. `/a/12345`, redirected to `/new#s`, opened at the top.
+
+**Fix:** The load takes the current entry over. A jump during the download goes before the redirect's own fragment: a reader taps `/guide#install`, then `/guide#usage`, while the server still sends `/guide` on to `/guide/`.
+```ts
+session.finalUrl = session.entry.url === url ? raw.url : raw.url.split('#', 1)[0] + session.entry.parsedUrl.hash;
+this.navController.commitRedirectedUrl(session.finalUrl);
+session.entry = this.navController.getCurrentEntry() ?? session.entry; // the page opens at its #fragment
+```
+A load that was left before its download ended could still commit its redirect. That changed the address of the page after it. It stops now before that.
+
+### 8. The page cache forgot redirects
+**Files:** `src/browser/networking/cache-manager.ts`, `src/browser/networking/resource-loader.ts`
+**Problem:** A redirected page was kept under the address that was asked for, without the one it had come from. A second visit from the cache showed it under the first address, at the top, and its relative links went wrong. **Its scripts also ran as the site that had redirected and could read that site's cookies.** Seen in the app with the old code: `bank.test/out` leads to `other.test`, and on the second visit that page ran as `bank.test` and read its cookie.
+
+**Fix:** An entry's `url` is where the response came from. Its `key` is what was asked for, and entries are removed by that.
+```ts
+key: url,
+url: data.url,
+```
+
 ## Decisions
 - **A jump adds a history entry**, as in Chrome. A script's jump does so only in answer to the reader: one entry for each tap, within five seconds. Otherwise it replaces the entry. A slideshow that sets `location.hash` would keep the reader from getting back out of the page.
 - **`scrollY` and `scroll` events are left out, both.** A real `scrollY` needs the events. It also needs a `getBoundingClientRect()` relative to the screen (it is relative to the page now), and a limit on how often listeners run, since each change they make costs a full layout. `scrollY`, `pageYOffset` and the root element's `scrollTop` still read 0.
@@ -105,17 +129,19 @@ const saved = (y: number): Goal => ({ find: () => y, follow: true });
 | `src/ui/pages/browser-window.ts` | `#` links are followed; links resolve against the history entry; a jump does not draw the page's content anew; the video under a tap is looked up where it was before the click |
 | `src/ui/components/navigation-bridge.ts` | A jump shows in the tab and the address bar |
 | `src/browser/navigation/navigation-controller.ts` | Jumps add an entry; Back, Forward and `go()` within the page; the `entryPushed` event |
-| `src/browser/engine/browser-engine.ts` | The page's load ends under its current entry; form results are found from every `#` entry of the result; the reader's taps are noted |
+| `src/browser/engine/browser-engine.ts` | The page's load ends under its current entry, also after a redirect; form results are found from every `#` entry of the result; the reader's taps are noted |
 | `src/browser/js/history-bindings.ts` | Relative addresses, `location.hash`, event order, one history entry for each tap |
 | `src/browser/js/dom-bindings.ts`, `src/browser/js/index.ts` | The scroll functions, `scrollTop`, `document.scrollingElement` |
 | `src/browser/networking/resource-loader.ts` | A redirect keeps the fragment |
+| `src/browser/networking/cache-manager.ts` | A cached page keeps the address it was redirected to |
 | `src/browser/rendering/layout-engine.ts` | The place of an empty inline element |
 | `src/browser/rendering/dom-tree.ts`, `html5/dom.ts`, `html5/mutation-observer.ts` | `onclickRemoved` |
 | `src/browser/rendering/form-controls.ts` | `descendants()` is exported |
-| `tests/navigation-fetcher-scroll.test.ts` | 15 new cases, on the real controller and engine; one on the real renderer too |
+| `tests/navigation-fetcher-scroll.test.ts` | 19 new cases, on the real controller and engine; one on the real renderer too |
 | `tests/navigation-controller.test.ts`, `tests/history-api.test.ts` | 8 and 7 new cases |
 | `tests/page-tap-activation.test.ts` | 4 new cases; the one that expected `'none'` for `#top` changed |
-| `tests/script-activation.test.ts`, `tests/navigation-bridge.test.ts`, `tests/resource-loader.test.ts` | 2, 1 and 1 new cases |
+| `tests/script-activation.test.ts`, `tests/navigation-bridge.test.ts` | 2 and 1 new cases |
+| `tests/resource-loader.test.ts`, `tests/cache-manager.test.ts` | 3 and 1 new cases |
 | `tests/form-post.test.ts`, `tests/layout-positioning-174.test.ts` | An existing case checks more |
 | `tests/builtin-pages-engine.test.ts`, `tests/search-integration.test.ts` | The fake paint engine returns `setTo`, as the real one does |
 | `doc/README.md`, `doc/analytics.html` | This log registered |
@@ -128,15 +154,15 @@ const saved = (y: number): Goal => ({ find: () => y, follow: true });
 
 ## Test Results
 ```
-npx vitest run --shard=1/6 --maxWorkers=1  … 6/6   → 395 files, 12,200 tests: 12,113 passed | 87 expected fail
+npx vitest run --shard=1/6 --maxWorkers=1  … 6/6   → 395 files, 12,207 tests: 12,120 passed | 87 expected fail
 npx tsc --noEmit -p .                              → exit 0
-npx eslint <the 26 changed .ts files>              → 0 errors, 58 warnings (60 on main, none new)
+npx eslint <the 28 changed .ts files>              → 0 errors, 60 warnings (62 on main, none new)
 
-The nine test files with new or changed cases:
-  with main's source (fcbb397)                     → Tests  40 failed | 254 passed (294)
+The ten test files with new or changed cases:
+  with main's source (fcbb397)                     → Tests  46 failed | 280 passed (326)
   with the change (part of the full run)           → all pass
 ```
-38 cases are new. 36 of them fail on `main`'s source; the other two guard what must not change. The remaining four failures are older cases that changed with the behaviour.
+45 cases are new. 42 of them fail on `main`'s source; the other three guard what must not change. The remaining four failures are older cases that changed with the behaviour.
 
 ## Verification Steps
 - The app in a desktop browser with a stand-in for the Android bridge, so that clicks take the tap route:
@@ -144,8 +170,9 @@ The nine test files with new or changed cases:
   - Menus that lock the page, opened at 300. With `overflow: hidden`: a link in the menu went to its section. With `body { position: fixed }`: 300 again after closing it, the section after a link, and 300 again after Back.
   - The MDN page recorded in `tests/fixtures`: its table of contents tapped at 500 went to "How to" (2679), Back to 500, Forward to 2679.
   - Wikipedia's live article on tea: a jump to a section without loading anything. Wikimedia then refused automated requests (429), so the rest used recorded pages.
+  - Redirects with real 302 answers: a share link to `/new#usage`, twice, the second time without a request; `/old#install` to `/new#usage`; two links to `/guide` tapped one after the other during its slow redirect to `/guide/`, then Back; and from one site to another, where the page reports the site and the cookies it sees.
 - This check found two holes that the tests had not: root cause 6, and that pages without an `<html>` tag had no targets (Nova has no such element then; the `<body>` now stands in for it). Both have a test.
-- The first full test run found a leak in this change: a closed page's `location` went on listening to the navigation controller (`tests/memory-leaks-224.test.ts`). It now stops when the page is disposed. The numbers above are from a second full run, on the final code.
+- The first full test run found a leak in this change: a closed page's `location` went on listening to the navigation controller (`tests/memory-leaks-224.test.ts`). It now stops when the page is disposed. The numbers above are from the last full run, on the final code.
 - Not checked on a phone or tablet. The Android web bundle is not rebuilt.
 
 ## Known Limits
