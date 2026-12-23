@@ -154,6 +154,17 @@ describe('CacheManager', () => {
     expect(stats.evictionCount).toBeGreaterThan(0);
   });
 
+  it('evicts redirected pages too: they are kept under the address that was asked for', async () => {
+    const smallCache = new CacheManager({ maxSizeBytes: 50, maxEntries: 2 });
+    for (const [asked, size] of [['a', 1], ['b', 1], ['c', 1], ['d', 50]] as const) {
+      await smallCache.set(`https://${asked}.com`, { url: 'https://redirected.com', body: 'x'.repeat(size), headers: new Map(), contentType: 'text/plain', statusCode: 200, expiresAt: null, etag: null, lastModified: null, immutable: false });
+      expect(smallCache.getStats().totalEntries).toBe(asked === 'a' || asked === 'd' ? 1 : 2);
+    }
+    smallCache.updatePolicy({ maxSizeBytes: 10 });
+    await smallCache.prune();
+    expect(smallCache.getStats()).toMatchObject({ totalEntries: 0, totalSizeBytes: 0 });
+  });
+
   it('should evict oldest entries when maxEntries exceeded', async () => {
     const smallCache = new CacheManager({ maxSizeBytes: 10_000_000, maxEntries: 2 });
     await smallCache.set('https://a.com', { url: 'https://a.com', body: 'a', headers: new Map(), contentType: 'text/plain', statusCode: 200, expiresAt: null, etag: null, lastModified: null, immutable: false });
