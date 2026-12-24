@@ -16,7 +16,11 @@ export interface TableCell {
 
 export interface TableRow {
   cells: TableCell[];
+  /** Its top, once layoutCells() has run. */
+  y: number;
   height: number;
+  element?: DomElement;
+  group?: DomElement;
 }
 
 export interface ResolvedColumn {
@@ -174,9 +178,9 @@ export class TableFormattingContext {
     this.specifiedColumnWidths.set(index, px);
   }
 
-  addRow(cells: TableCell[]): void {
+  addRow(cells: TableCell[], element?: DomElement, group?: DomElement): void {
     for (const cell of cells) cell.row = this.rows.length;
-    this.rows.push({ cells, height: 0 });
+    this.rows.push({ cells, y: 0, height: 0, element, group });
     for (const cell of cells) {
       while (this.columns.length < cell.col + cell.colspan) {
         this.columns.push({ minWidth: 0, maxWidth: Infinity, finalWidth: 0 });
@@ -409,11 +413,10 @@ export class TableFormattingContext {
         if (need > 0) this.rows[Math.min(lastRow, cell.row + cell.rowspan - 1)]!.height += need;
       }
     }
-    const rowY: number[] = [];
-    for (const row of this.rows) { rowY.push(y); y += row.height + spacing; }
+    for (const row of this.rows) { row.y = y; y += row.height + spacing; }
     for (const row of this.rows) {
       for (const cell of row.cells) {
-        const dy = rowY[cell.row]! - top;
+        const dy = row.y - top;
         if (dy) moveCell?.(cell.element, dy);
         stretchCell?.(cell.element, cell.rowspan > 1 ? spanned(cell) : row.height);
       }

@@ -65,7 +65,7 @@ Chromium on the PC, without a graphics chip, 1070 × 659 CSS px. "Old" is the Ja
 Compared picture by picture with the old painter and with Chrome itself, the new one is closer to Chrome wherever the two differ: emoji in colour, rounded shadows, fades to transparent without a grey veil, thinner text. Letters and line breaks match Chrome's on the Wikipedia article.
 
 ## Found, Not Fixed
-- Bold and italic tags have no default style, and one-sided borders (`border-bottom: 1px solid`) don't show. Separate task.
+- Bold and italic tags had no default style, and one-sided borders (`border-bottom: 1px solid`) didn't show. Fixed since: [2026-12-24-nova-bold-italic-borders.md](2026-12-24-nova-bold-italic-borders.md).
 - A picture in a line of text gets no room for its top and bottom border, so it covers them. Separate task.
 - The opacity of a group applies to each of its parts, not to the group as a whole: white text on a black, half see-through box is greyer than in Chrome. The old painter did the same.
 - `translate`, `drop-shadow()`, masks and blend modes are left out, as in the old painter. A `clip-path: polygon()` reads percentages as px.

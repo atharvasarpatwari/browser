@@ -138,9 +138,9 @@ export function toDrawList(commands: readonly PaintCommand[]): DrawItem[] {
         break;
       }
       case 'fillRoundedRing': {
-        const [radius, x, y, w, h, ...sides] = params as [BorderRadius, number, number, number, number, number, number, number, number];
+        const [radius, x, y, w, h, top, right, bottom, left, only] = params as [BorderRadius, number, number, number, number, number, number, number, number, boolean[] | undefined];
         const { fill } = s;
-        if (fill) add(y, h, (ctx, v) => { ctx.fillStyle = fill; fillRing(ctx, { x, y, w, h }, radius, sides, v); });
+        if (fill) add(y, h, (ctx, v) => { ctx.fillStyle = fill; fillRing(ctx, { x, y, w, h }, radius, [top, right, bottom, left], v, only); });
         break;
       }
       case 'applyBoxShadow': {
@@ -333,10 +333,30 @@ function borderSide(frame: readonly number[], side: number, v: View): Box {
   return { x: side === 2 ? b.x : b.x + b.w - right, y: b.y + top, w: side === 2 ? left : right, h: b.h - top - bottom };
 }
 
-/** A border as a ring: the box without the box inside its sides. */
-function fillRing(ctx: Ctx, box: Box, radius: BorderRadius | null, sides: readonly number[], v: View): void {
+/** A border as a ring: the box without the box inside its sides (top, right, bottom, left). Or `only` some of them. */
+function fillRing(ctx: Ctx, box: Box, radius: BorderRadius | null, sides: readonly number[], v: View, only?: readonly boolean[]): void {
   const outer = snap(box, v);
   const [top, right, bottom, left] = sides.map((w) => thick(w, v.density)) as [number, number, number, number];
+  if (only) {
+    // Sides end at the diagonals through the corners of the inner and the outer box, which meet `k` times as far in.
+    const k = Math.min(outer.w / (left + right), outer.h / (top + bottom));
+    const x = [outer.x, outer.x + left * k, outer.x + outer.w - right * k, outer.x + outer.w] as const;
+    const y = [outer.y, outer.y + top * k, outer.y + outer.h - bottom * k, outer.y + outer.h] as const;
+    const at = [[0, 0, 3, 0, 2, 1, 1, 1], [3, 0, 3, 3, 2, 2, 2, 1], [3, 3, 0, 3, 1, 2, 2, 2], [0, 3, 0, 0, 1, 1, 1, 2]] as const;
+    scoped(ctx, () => {
+      ctx.beginPath();
+      for (const p of at.filter((_, i) => only[i])) {
+        ctx.moveTo(x[p[0]], y[p[1]]);
+        ctx.lineTo(x[p[2]], y[p[3]]);
+        ctx.lineTo(x[p[4]], y[p[5]]);
+        ctx.lineTo(x[p[6]], y[p[7]]);
+        ctx.closePath();
+      }
+      ctx.clip();
+      fillRing(ctx, box, radius, sides, v);
+    });
+    return;
+  }
   const inner = { x: outer.x + left, y: outer.y + top, w: outer.w - left - right, h: outer.h - top - bottom };
   ctx.beginPath();
   addBox(ctx, outer, radius, v.density);

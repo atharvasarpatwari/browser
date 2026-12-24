@@ -241,6 +241,7 @@ function recorder(width: number, height: number) {
     restore: () => { clips = saved.pop() ?? []; },
     beginPath: () => { path = []; },
     rect: (...box: number[]) => { path.push(box); },
+    moveTo: (...point: number[]) => { path.push(point); }, lineTo: (...point: number[]) => { path.push(point); }, closePath: () => {},
     clip: () => { clips = [...clips, ...path]; },
     setTransform: (_a: number, _b: number, _c: number, _d: number, x: number, y: number) => { origin = [x, y]; },
     fillRect: (...box: number[]) => { drawn.push({ what: 'box', at: box, fill: ctx.fillStyle, alpha: ctx.globalAlpha, clips }); },
@@ -337,6 +338,13 @@ describe('canvas-painter', () => {
     const box = cmd('fillRect', 0, 0, 9, 9);
     const { drawn } = draw([cmd('save'), cmd('setGlobalAlpha', 0.5), box, cmd('save'), cmd('setGlobalAlpha', 0.5), box, cmd('restore'), box, cmd('restore'), box]);
     expect(drawn.map((d) => d.alpha)).toEqual([0.5, 0.25, 0.5, 1]);
+  });
+
+  it('one side of a border whose colour changes at the corners ends at their diagonals', () => {
+    const { drawn } = draw([cmd('setFillStyle', '#f00'), cmd('fillRoundedRing', null, 0, 0, 40, 30, 10, 10, 10, 10, [true, false, false, true])], 2);
+    // The top's four corners and the left's, in the pixels of the screen; the diagonals meet 15 px in, half the height.
+    expect(drawn[0]!.clips).toEqual([[0, 0], [80, 0], [50, 30], [30, 30], [0, 60], [0, 0], [30, 30], [30, 30]]);
+    expect(drawn).toHaveLength(1);
   });
 
   it('text keeps the size it was measured at, and its baseline is on a whole pixel', () => {

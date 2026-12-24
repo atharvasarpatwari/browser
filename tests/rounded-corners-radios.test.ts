@@ -67,9 +67,42 @@ describe('rounded borders (found on the phone, 1.35)', () => {
     const img = r.rasterize([cmd('setFillStyle', '#000000'), cmd('fillRoundedRing', rad(6.5), 0, 0.13, 13, 13, 1, 1, 1, 1)]);
     expect(img.data[(13 * 13 + 6) * 4]!).toBeGreaterThan(200); // row 13 (centre 13.5) is below the box (ends at 13.13)
   });
+
+  it('one side of a ring ends at the diagonals: a menu arrow is a triangle', () => {
+    const r = new Rasterizer({ width: 16, height: 16, backgroundColor: 'white' });
+    const img = r.rasterize([cmd('setFillStyle', '#000000'), cmd('fillRoundedRing', rad(0), 0, 0, 16, 16, 8, 8, 8, 8, [true, false, false, false])]);
+    const row = (y: number) => Array.from({ length: 16 }, (_, x) => (img.data[(y * 16 + x) * 4]! < 128 ? '#' : '.')).join('');
+    expect(row(0)).toMatch(/^.#{14}.$/);
+    expect(row(4)).toMatch(/^\.{4}.#{6}.\.{4}$/);
+    expect(row(9)).toBe('.'.repeat(16));
+  });
 });
 
 describe('border-radius on a page', () => {
+  it('one-sided borders: one line, a corner of two colours, an arrow', async () => {
+    const paint = new PaintEngine();
+    const renderer = new PageRenderer({ htmlParser: new HtmlParser(), domTree: new DomTree(), cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: paint,
+      resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''), loadImage: vi.fn(), getPriority: vi.fn(), setMaxConcurrent: vi.fn(), on: vi.fn(), off: vi.fn(), dispose: vi.fn() },
+      prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() } } as never);
+    renderer.setViewport(100, 100, 1);
+    await renderer.render({ url: 'https://example.com/', statusCode: 200, contentType: 'text/html',
+      body: '<html><body style="margin:0"><div style="height:20px;border-bottom:2px solid #f00"></div><div style="height:20px;border-left:10px solid #f00;border-top:10px solid #00f"></div>'
+        + '<div style="width:0;height:0;border:8px solid transparent;border-top:8px solid #0f0"></div></body></html>',
+      headers: new Map(), loadedAt: 0 } as never, new AbortController().signal);
+    renderer.dispose();
+    const commands = paint.compositeFrame();
+    const drawn = commands.flatMap((c, i) => (c.type === 'fillRect' || c.type === 'fillRoundedRing' ? [{ c, fill: String(commands.slice(0, i).reverse().find((p) => p.type === 'setFillStyle')?.params[0]) }] : []));
+    const line = drawn.filter((d) => d.c.type === 'fillRect' && d.fill !== '#ffffff').map((d) => d.c.params.slice(0, 4));
+    expect(line).toEqual([[0, 20, 100, 2]]);
+    const rings = drawn.filter((d) => d.c.type === 'fillRoundedRing').map((d) => [d.c.params[2], d.c.params[9]]);
+    expect(rings.slice(0, 2)).toEqual([[22, [true, false, false, false]], [22, [false, false, false, true]]]);
+    const img = new Rasterizer({ width: 100, height: 100, backgroundColor: 'white' }).rasterize(commands);
+    const at = (x: number, y: number) => Array.from(img.data.slice((y * 100 + x) * 4, (y * 100 + x) * 4 + 3)).map((v) => (v > 128 ? 1 : 0)).join('');
+    expect([at(50, 21), at(50, 10)]).toEqual(['100', '111']);
+    expect([at(8, 24), at(2, 30), at(60, 24), at(4, 50)]).toEqual(['001', '100', '001', '100']); // split along the corner
+    expect([at(8, 54), at(1, 60), at(8, 64)]).toEqual(['010', '111', '111']); // the arrow, and nothing where its other sides are see-through
+  });
+
   it('a rounded div paints with transparent corners', async () => {
     const paint = new PaintEngine();
     const renderer = new PageRenderer({ htmlParser: new HtmlParser(), domTree: new DomTree(), cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: paint,

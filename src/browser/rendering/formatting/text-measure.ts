@@ -15,6 +15,15 @@ export interface TextMetrics {
 }
 
 /**
+ * The start of a canvas font, before its size: `700`, or `italic 700`. Text is measured and painted with the same one,
+ * or it would be squeezed into the width of another. font-style was read nowhere: no page showed italic text.
+ */
+export function fontStyleAndWeight(style: ReadonlyMap<string, string> | null | undefined): string {
+  const weight = style?.get('font-weight') ?? 'normal';
+  return /^(italic|oblique)\b/i.test(style?.get('font-style') ?? '') ? `italic ${weight}` : weight;
+}
+
+/**
  * Text measurement strategy.
  *
  * In a browser environment, this would use Canvas.measureText().
@@ -22,7 +31,7 @@ export interface TextMetrics {
  * that approximates real font metrics.
  */
 export interface TextMeasurer {
-  /** Measure a text string with given font properties. */
+  /** Measure a text string with given font properties. `fontWeight` is what `fontStyleAndWeight` makes. */
   measure(text: string, fontSize: number, fontFamily: string, fontWeight?: string): TextMetrics;
 }
 
@@ -128,7 +137,7 @@ export class HeuristicTextMeasurer implements TextMeasurer {
     const baseFactor = FONT_WIDTH_FACTORS[familyLower] ?? 0.55;
 
     // Bold text is slightly wider
-    const boldFactor = fontWeight === 'bold' || fontWeight === '700' ? 1.05 : 1.0;
+    const boldFactor = /\b(bold|700)$/.test(fontWeight ?? '') ? 1.05 : 1.0;
 
     // Sum character widths
     let totalWidth = 0;

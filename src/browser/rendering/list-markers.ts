@@ -6,7 +6,7 @@
  */
 import type { DomElement, DomNode, LayoutBox } from './dom-tree';
 import { boxChildren } from './dom-tree';
-import { getTextMeasurer } from './formatting/text-measure';
+import { fontStyleAndWeight, getTextMeasurer } from './formatting/text-measure';
 import type { PaintCommand } from './paint-engine';
 
 const ROMAN: ReadonlyArray<[number, string]> = [
@@ -104,7 +104,7 @@ export function listMarkerCommands(li: DomElement, box: LayoutBox, style: Readon
   if (!text) return [];
   const fontSize = parseFloat(style.get('font-size') ?? '') || 16;
   const family = style.get('font-family') ?? 'sans-serif';
-  const weight = style.get('font-weight') ?? 'normal';
+  const weight = fontStyleAndWeight(style);
   const width = getTextMeasurer().measure(text, fontSize, family, weight).width;
   const gap = fontSize * 0.5;
   const x = box.x + box.borderLeft + box.paddingLeft - gap - width;

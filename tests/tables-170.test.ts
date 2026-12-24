@@ -31,7 +31,14 @@ const CASES: Array<[string, string, (b: (id: string) => B) => unknown]> = [
   ['margin auto centres table', '<table id="t" style="width:200px;margin:0 auto;border-spacing:0"><tr><td>a</td></tr></table>', (b) => b('t').x === 200],
   ['display:table on divs', '<div style="display:table;width:200px"><div style="display:table-row"><div id="a" style="display:table-cell">a</div><div id="c" style="display:table-cell">b</div></div></div>', (b) => b('c').x > 0 && b('c').y === b('a').y],
   ['vertical-align middle cell', '<table style="border-spacing:0"><tr><td style="height:100px;vertical-align:middle"><span id="s" style="display:inline-block;height:20px;width:5px"></span></td></tr></table>', (b) => b('s').y >= 35 && b('s').y <= 45],
+  ['margins don\'t apply to cells', '<table id="t" style="border-spacing:0;line-height:20px"><tr><td id="a" style="margin:12px 0">a</td></tr></table>', (b) => b('a').y === 0 && b('t').height === 20],
   ['empty cells still take width', '<table style="width:300px;border-spacing:0;table-layout:fixed"><tr><td></td><td id="c">x</td><td></td></tr></table>', (b) => b('c').x === 100],
+  // Collapsed borders: one line an edge. Every cell drew its own, so tables had double lines, and rows drew none.
+  ['border-collapse: lines count once', '<table id="t" style="border-collapse:collapse;line-height:20px"><tr><td id="a" style="border:1px solid">a</td><td id="c" style="border:1px solid">b</td></tr><tr><td id="d" style="border:1px solid">c</td><td style="border:1px solid">d</td></tr></table>', (b) => b('t').height === 43 && b('d').y === 21 && b('c').x === b('a').width],
+  ['border-collapse: the table\'s own border is one of them', '<table id="t" style="border:1px solid;border-collapse:collapse;line-height:20px"><tr><td id="a" style="border:3px solid">a</td></tr></table>', (b) => b('t').height === 26 && b('a').x === 0],
+  ['border-collapse: a row\'s line takes room', '<table id="t" style="border-collapse:collapse;line-height:20px"><tr style="border-bottom:2px solid"><td>a</td></tr><tr style="border-bottom:2px solid"><td id="d">b</td></tr></table>', (b) => b('t').height === 44 && b('d').y === 20],
+  ['separate borders: rows have none', '<table id="t" style="border-spacing:0;line-height:20px"><tr style="border-bottom:2px solid"><td>a</td></tr></table>', (b) => b('t').height === 20],
+  ['rows and row groups have a box', '<table style="border-spacing:2px;line-height:20px"><tbody id="g"><tr><td>a</td><td>b</td></tr><tr id="r"><td id="a">c</td><td id="c">d</td></tr></tbody></table>', (b) => b('r').x === 2 && b('r').y === 24 && b('r').height === 20 && b('r').width === b('a').width + 2 + b('c').width && b('g').y === 2 && b('g').height === 42],
   ['col width', '<table style="border-spacing:0;table-layout:fixed;width:300px"><colgroup><col style="width:200px"><col></colgroup><tr><td id="a">a</td><td>b</td></tr></table>', (b) => b('a').width === 200],
 ];
 
@@ -47,6 +54,39 @@ describe('table layout', () => {
     const b = (id: string): B => { const x = layout.getLayoutBox(domTree.getElementById(id)!.domId)!; return { x: Math.round(x.x), y: Math.round(x.y), width: Math.round(x.width), height: Math.round(x.height) }; };
     expect(check(b)).toBeTruthy();
     r.dispose();
+  });
+});
+
+describe('table rows on the page', () => {
+  const draw = async (html: string) => {
+    const domTree = new DomTree(); const layout = new LayoutEngine(); const paint = new PaintEngine();
+    const r = new PageRenderer({ htmlParser: new HtmlParser(), domTree, cssParser: new CssParser(), layoutEngine: layout, paintEngine: paint, svgDecode: async () => null,
+      resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''), loadImage: vi.fn(), getPriority: vi.fn(), setMaxConcurrent: vi.fn(), on: vi.fn(), off: vi.fn(), dispose: vi.fn() },
+      prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() } } as never);
+    r.setViewport(600, 760, 1);
+    await r.render({ url: 'http://t.local/', statusCode: 200, contentType: 'text/html', headers: new Map(), loadedAt: 0,
+      body: `<html><head><style>td{padding:0;width:50px}table{line-height:20px}</style></head><body style="margin:0;font:16px sans-serif">${html}</body></html>` } as never, new AbortController().signal);
+    r.dispose();
+    let fill = '';
+    return paint.compositeFrame().flatMap((c) => {
+      if (c.type === 'setFillStyle') fill = String(c.params[0]).replace(/\s/g, '');
+      return c.type === 'fillRect' ? [[fill, ...c.params.slice(0, 4).map((v) => Math.round(Number(v)))].join(' ')] : [];
+    }).slice(1); // after the page's own background
+  };
+
+  it('a striped row is painted behind its cells, not in the spacing between them', async () => {
+    expect(await draw('<table style="border-spacing:4px"><tr><td>a</td><td>b</td></tr><tr style="background:#ff0000"><td>c</td><td>d</td></tr></table>'))
+      .toEqual(['#ff0000 4 28 50 20', '#ff0000 58 28 50 20']);
+  });
+
+  it('a cell over two rows keeps the colour of the first, and a group\'s colour is under its rows\'', async () => {
+    expect(await draw('<table style="border-spacing:0"><tbody style="background:#0000ff"><tr style="background:#ff0000"><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></tbody></table>'))
+      .toEqual(['#0000ff 0 0 50 40', '#0000ff 50 0 50 20', '#0000ff 50 20 50 20', '#ff0000 0 0 50 40', '#ff0000 50 0 50 20']);
+  });
+
+  it('collapsed: the line of a row or a row group is drawn once, over the cells\' own backgrounds', async () => {
+    const lines = await draw('<table style="border-collapse:collapse"><thead style="border-bottom:2px solid #ff0000"><tr><td style="background:#eeeeee">a</td></tr></thead><tbody><tr><td style="border-top:1px solid #0000ff">b</td></tr></tbody></table>');
+    expect(lines).toEqual(['#eeeeee 0 0 50 20', 'rgba(255,0,0,1) 0 20 50 2']);
   });
 });
 

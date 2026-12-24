@@ -36,7 +36,7 @@ function splitLayers(value: string): string[] {
   return out;
 }
 import { parseBackgrounds } from './enhanced-backgrounds';
-import { parseBorders, parseBorderRadius, renderBorderSide } from './borders-enhanced';
+import { noBorders, parseBorders, parseBorderRadius, renderBorderSide } from './borders-enhanced';
 import { parseBoxShadow, parseTextShadow } from './shadows';
 import { parseFilter } from './css-filters';
 import { parseClipPath, parseMask } from './clip-mask';
@@ -259,7 +259,7 @@ class PaintEngine implements IPaintEngine {
   private stackingTree: StackingContext | null = null;
   private readonly elementCommands = new Map<DomElement, PaintCommand[]>();
   /** The box and text runs each element's cached commands were recorded from (their coordinates are absolute). */
-  private readonly recordedGeometry = new WeakMap<DomElement, { x: number; y: number; w: number; h: number; runs: unknown }>();
+  private readonly recordedGeometry = new WeakMap<DomElement, { x: number; y: number; w: number; h: number; runs: unknown; pieces: unknown }>();
   /** Made when first used: with a canvas to draw on it never is, and it holds a screenful of pixels. */
   private rasterizer: Rasterizer | GpuRasterizer | null = null;
   /** The page for drawTo(), made once per change: what scrolls, and the fixed boxes over it. */
@@ -370,7 +370,7 @@ class PaintEngine implements IPaintEngine {
       // not paint-dirty. A flex item shifted by a sibling inserted before it kept its old commands: NPR's
       // "Newsletters" stayed where it was and the "Sign In" put in its place was drawn over it.
       const was = this.recordedGeometry.get(el);
-      const moved = !!was && (was.x !== lb.x || was.y !== lb.y || was.w !== lb.width || was.h !== lb.height || was.runs !== lb.textRuns);
+      const moved = !!was && (was.x !== lb.x || was.y !== lb.y || was.w !== lb.width || was.h !== lb.height || was.runs !== lb.textRuns || was.pieces !== lb.pieces);
       if (cached && !el._dirtyPaint && !moved) {
         continue;
       }
@@ -647,12 +647,16 @@ class PaintEngine implements IPaintEngine {
 
     let commands: PaintCommand[] = [];
     const style = node.computedStyle ?? new Map();
-    const layoutBox: LayoutBox | null = (node as { layoutBox: LayoutBox | null }).layoutBox ?? null;
+    const whole: LayoutBox | null = (node as { layoutBox: LayoutBox | null }).layoutBox ?? null;
     // visibility is inherited, so a visible child of a hidden parent still paints itself.
     const visible = style.get('visibility') !== 'hidden' && style.get('visibility') !== 'collapse';
-    const outerClip = visible && layoutBox ? clipFromAncestors(node) : null;
+    const outerClip = visible && whole ? clipFromAncestors(node) : null;
 
-    if (layoutBox && layoutBox.width > 0 && layoutBox.height > 0 && visible && outerClip !== EMPTY_CLIP) {
+    // A table row paints only its background (its cells draw the lines), and most rows have none.
+    const emptyRow = /^table-(row|header|footer)/.test(style.get('display') ?? '')
+      && ['background-color', 'background-image', 'background'].every((p) => /^(transparent|none)?$/.test(style.get(p) ?? ''));
+    const boxes = whole && visible && !emptyRow && outerClip !== EMPTY_CLIP ? (whole.pieces ?? [whole]).filter((b) => b.width > 0 && b.height > 0) : [];
+    for (const [nth, layoutBox] of boxes.entries()) {
       const bx = layoutBox.x + layoutBox.borderLeft;
       const by = layoutBox.y + layoutBox.borderTop;
       const bw = layoutBox.width - layoutBox.borderLeft - layoutBox.borderRight;
@@ -668,7 +672,11 @@ class PaintEngine implements IPaintEngine {
       // Rounded corners (border-radius) clip this element's background and borders, and round its shadow. The radius was
       // only sent when the element had a border, never cleared, and the rasterizer ignored it, so
       // every rounded button, card and radio button painted square.
-      const borderInfo = parseBorders(style, layoutBox.width, layoutBox.height);
+      const borderInfo = parseBorders(layoutBox.borders ?? style, layoutBox.width, layoutBox.height);
+      // No side line and no round corners where a line break cuts an inline box (box-decoration-break: slice).
+      const cut = noBorders();
+      if (nth > 0) Object.assign(borderInfo, { left: cut.left, radius: { ...borderInfo.radius, topLeft: cut.radius.topLeft, bottomLeft: cut.radius.topLeft } });
+      if (nth < boxes.length - 1) Object.assign(borderInfo, { right: cut.right, radius: { ...borderInfo.radius, topRight: cut.radius.topRight, bottomRight: cut.radius.topRight } });
       const hasRadius = borderInfo.radius.topLeft.w > 0 || borderInfo.radius.topRight.w > 0 ||
         borderInfo.radius.bottomLeft.w > 0 || borderInfo.radius.bottomRight.w > 0;
       if (hasRadius) {
@@ -775,23 +783,27 @@ class PaintEngine implements IPaintEngine {
           { w: borderInfo.left.width, x: layoutBox.x, y: layoutBox.y + borderInfo.top.width, rw: borderInfo.left.width, rh: layoutBox.height - borderInfo.top.width - borderInfo.bottom.width, color: colorToString(borderInfo.left.color), style: borderInfo.left.style },
           { w: borderInfo.right.width, x: layoutBox.x + layoutBox.width - borderInfo.right.width, y: layoutBox.y + borderInfo.top.width, rw: borderInfo.right.width, rh: layoutBox.height - borderInfo.top.width - borderInfo.bottom.width, color: colorToString(borderInfo.right.color), style: borderInfo.right.style },
         ];
-        // A rounded border in one colour and style is drawn as a ring (outer rounded box minus the
-        // inner one). Four straight strips clipped to the rounded box left only stubs: radio
-        // buttons became four dashes.
+        // A rounded border is drawn as a ring (outer rounded box minus the inner one): four straight strips clipped to
+        // the rounded box left only stubs, radio buttons became four dashes. So is one whose colour changes at a corner:
+        // a ring for each colour, with its sides up to the diagonals of their corners. Menu arrows are made of that.
         const t = borderInfo.top, rt = borderInfo.right, b = borderInfo.bottom, lf = borderInfo.left;
-        const uniform = hasRadius && [rt, b, lf].every((sd) => colorToString(sd.color) === colorToString(t.color) && sd.style === t.style)
-          && t.style !== 'dashed' && t.style !== 'dotted';
-        if (uniform) {
-          commands.push({ type: 'setFillStyle', params: [colorToString(t.color)] });
-          commands.push({ type: 'fillRoundedRing', params: [borderInfo.radius, layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height, t.width, rt.width, b.width, lf.width] });
+        const [top, bottom, left, right] = borderSides as [typeof borderSides[0], typeof borderSides[0], typeof borderSides[0], typeof borderSides[0]];
+        const broken = (s: typeof top): boolean => s.style === 'dashed' || s.style === 'dotted';
+        const asRing = hasRadius || [top, bottom].some((h) => [left, right].some((v) => h.w > 0 && v.w > 0 && h.color !== v.color));
+        const around = [top, right, bottom, left].map((s) => (s.w > 0 && !broken(s) ? s.color : null));
+        for (const color of asRing ? new Set(around) : []) {
+          if (color === null) continue;
+          const only = [top, right, bottom, left].every((s, i) => s.w <= 0 || around[i] === color) ? undefined : around.map((c) => c === color);
+          commands.push({ type: 'setFillStyle', params: [color] });
+          commands.push({ type: 'fillRoundedRing', params: [borderInfo.radius, layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height, t.width, rt.width, b.width, lf.width, only] });
         }
         const frame = [layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height, t.width, b.width, lf.width, rt.width];
-        for (const [i, s] of uniform ? [] : borderSides.entries()) {
-          if (s.w <= 0) continue;
-          if (s.style === 'dashed' || s.style === 'dotted') {
+        for (const [i, s] of borderSides.entries()) {
+          if (s.w <= 0 || (asRing && !broken(s))) continue;
+          if (broken(s)) {
             commands.push({ type: 'setFillStyle', params: [s.color] });
             const dashLen = s.style === 'dotted' ? s.w : s.w * 3;
-            const gapLen = s.w * 2;
+            const gapLen = s.style === 'dotted' ? s.w : s.w * 2;
             const isHoriz = s.rw > s.rh;
             const total = isHoriz ? s.rw : s.rh;
             for (let start = 0; start < total; start += dashLen + gapLen) {
@@ -911,11 +923,11 @@ class PaintEngine implements IPaintEngine {
       commands.push(...paintControlContent(node, layoutBox, style));
 
       // ── Text runs (actual text content from inline formatting context) ───
-      const textRuns = layoutBox.textRuns;
+      const textRuns = nth === boxes.length - 1 ? whole!.textRuns : undefined; // over the background of every piece
       if (textRuns && textRuns.length > 0) {
         const textShadowVal = style.get('text-shadow');
         const textShadows = textShadowVal ? parseTextShadow(textShadowVal) : [];
-        const ellipsisAt = ellipsisEdge(layoutBox, style);
+        const ellipsisAt = ellipsisEdge(whole!, style);
         const ellipsized = ellipsisAt !== null ? ellipsizeRuns(textRuns, ellipsisAt) : null;
         for (let ri = 0; ri < textRuns.length; ri++) {
           let run = textRuns[ri]!;
@@ -1041,7 +1053,7 @@ class PaintEngine implements IPaintEngine {
     }
 
     this.elementCommands.set(node, commands);
-    if (layoutBox) this.recordedGeometry.set(node, { x: layoutBox.x, y: layoutBox.y, w: layoutBox.width, h: layoutBox.height, runs: layoutBox.textRuns });
+    if (whole) this.recordedGeometry.set(node, { x: whole.x, y: whole.y, w: whole.width, h: whole.height, runs: whole.textRuns, pieces: whole.pieces });
     return commands;
   }
 

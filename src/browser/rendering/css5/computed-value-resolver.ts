@@ -370,6 +370,19 @@ export interface ResolutionContext {
 
 const DEFAULT_CTX: ResolutionContext = { parentFontSize: 16, parentFontWeight: 400 };
 
+/** A length in any unit but % as px, `em` being `emPx`; null when it isn't one (or is px already). */
+function lengthToPx(v: string, emPx: number, ctx: ResolutionContext): string | null {
+  const m = /^(-?\d*\.?\d+)(em|rem|ex|ch|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax)$/i.exec(v);
+  if (!m) return null;
+  const vw = ctx.viewportWidth ?? 0, vh = ctx.viewportHeight ?? 0;
+  const per: Record<string, number> = {
+    em: emPx, rem: ctx.rootFontSize ?? 16, ex: emPx / 2, ch: emPx / 2,
+    pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6,
+    vw: vw / 100, vh: vh / 100, vmin: Math.min(vw, vh) / 100, vmax: Math.max(vw, vh) / 100,
+  };
+  return `${Math.round(parseFloat(m[1]!) * per[m[2]!.toLowerCase()]! * 100) / 100}px`;
+}
+
 /**
  * Resolves a specified value to its computed form for a given property.
  *
@@ -377,7 +390,7 @@ const DEFAULT_CTX: ResolutionContext = { parentFontSize: 16, parentFontWeight: 4
  *   - Named colors → hex
  *   - Font-size keywords → px
  *   - Font-weight keywords → numeric
- *   - Border-width keywords → px
+ *   - Border widths → px
  *   - Opacity clamping (values outside [0,1])
  *   - Display/visibility/overflow/position normalization
  *   - `auto` pass-through for dimensions
@@ -460,18 +473,8 @@ export function resolveComputedValue(
     // The computed font-size is px (children's em and % resolve against it). rem and the other
     // units were left as written, so a child's `0.75em` of a `1rem` parent read parseFloat("1rem")
     // = 1 and became 0.75px: Wikipedia's citation markers ([1]) were invisible dots.
-    const m = /^(-?\d*\.?\d+)(rem|ex|ch|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax)$/i.exec(v);
-    if (m) {
-      const n = parseFloat(m[1]!);
-      const unit = m[2]!.toLowerCase();
-      const vw = ctx.viewportWidth ?? 0, vh = ctx.viewportHeight ?? 0;
-      const per: Record<string, number> = {
-        rem: ctx.rootFontSize ?? 16, ex: ctx.parentFontSize / 2, ch: ctx.parentFontSize / 2,
-        pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6,
-        vw: vw / 100, vh: vh / 100, vmin: Math.min(vw, vh) / 100, vmax: Math.max(vw, vh) / 100,
-      };
-      return `${Math.round(n * per[unit]! * 100) / 100}px`;
-    }
+    const px = lengthToPx(v, ctx.parentFontSize, ctx);
+    if (px) return px;
   }
 
   // ── Font-weight ─────────────────────────────────────────────────────
@@ -484,6 +487,8 @@ export function resolveComputedValue(
   if (prop.endsWith('-width') || prop === 'border-width' || prop === 'outline-width') {
     const resolved = resolveBorderWidthKeyword(v);
     if (resolved) return resolved;
+    // Painting reads px: a `.25rem` line was drawn a quarter of a pixel thick.
+    if (/^(border|outline|column-rule)/.test(prop)) return lengthToPx(v, ctx.fontSize ?? ctx.parentFontSize, ctx) ?? v;
   }
 
   // ── Opacity clamping ────────────────────────────────────────────────
