@@ -81,7 +81,7 @@ describe('NavigationFetcher: the page bitmap never replaces a built-in page', ()
       { on, off } as unknown as IBrowserEngine,
       renderer as unknown as IContentRenderer,
       paint,
-      { on, off } as unknown as INavigationController,
+      { on, off, getCurrentEntry: () => null } as unknown as INavigationController,
     );
     fetcher.start();
     const emit = (kind: string, type: RouteType | null, url = 'https://example.com/') => {

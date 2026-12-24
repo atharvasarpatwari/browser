@@ -97,6 +97,7 @@ class NavigationFetcher implements INavigationFetcher, PageScroller {
     this.navController.on('navigationCommitted', this.navHandler);
     this.navController.on('hashChanged', this.navHandler);
     this.navController.on('entryPushed', this.navHandler);
+    this.navController.on('urlRedirected', this.navHandler);
   }
 
   stop(): void {
@@ -109,6 +110,7 @@ class NavigationFetcher implements INavigationFetcher, PageScroller {
     this.navController.off('navigationCommitted', this.navHandler);
     this.navController.off('hashChanged', this.navHandler);
     this.navController.off('entryPushed', this.navHandler);
+    this.navController.off('urlRedirected', this.navHandler);
   }
 
   private handleEngineEvent(e: EngineEvent): void {
@@ -175,6 +177,11 @@ class NavigationFetcher implements INavigationFetcher, PageScroller {
         // Where it is now, which its new address need not say.
         if (this.shownEntryId === e.entry.id) this.scrolls.set(e.entry.id, this.shownAt);
         break;
+      case 'urlRedirected': {
+        const session = this.engine.getCurrentSession();
+        if (session) this.keepPlace(session.entry);
+        break;
+      }
       case 'hashChanged': {
         const { id, url } = e.entry;
         const onScreen = this.shownEntryId === this.committedEntryId;
@@ -226,7 +233,8 @@ class NavigationFetcher implements INavigationFetcher, PageScroller {
    * Puts the page painted last where the reader had it, at its #fragment, or at the top: the paint engine still has the
    * previous page's offset. True if that moved it. An open dialog that has locked the page does not cost it its place.
    */
-  private placePage({ id, url }: NavigationEntry): boolean {
+  private placePage(entry: NavigationEntry): boolean {
+    const { id, url } = entry;
     const { document, setTo } = this.paintEngine.getScroll();
     const isNew = document !== this.shownDocument || id !== this.shownEntryId;
     if (isNew) this.goal = null;
@@ -235,7 +243,18 @@ class NavigationFetcher implements INavigationFetcher, PageScroller {
     const at = this.scrolls.get(id);
     const placed = (this.goal !== null && this.goTo(this.goal, true)) || this.goTo(at === undefined ? fragment(url) : saved(at));
     if (isNew && !placed) this.shownAt = this.paintEngine.setScroll(0);
+    this.keepPlace(entry);
     return this.shownAt !== setTo;
+  }
+
+  /**
+   * The address says where a page is that nothing has scrolled: at the #fragment it was opened with, or at the top. Once a
+   * script has changed that (history.replaceState), its place is stored.
+   */
+  private keepPlace(opened: NavigationEntry): void {
+    const now = this.navController.getCurrentEntry();
+    if (!now || now.id !== this.shownEntryId || now.parsedUrl.hash === opened.parsedUrl.hash) return;
+    if (this.scrolls.get(now.id) === undefined) this.scrolls.set(now.id, this.shownAt);
   }
 
   /** Takes the page on screen to a goal. False if that has no place on it, or none yet. */

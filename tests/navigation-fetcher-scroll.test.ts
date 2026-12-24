@@ -40,7 +40,7 @@ function setup() {
     { on, off, notifyPageRepainted: () => {} } as unknown as IBrowserEngine,
     { renderFromImageData: vi.fn(), renderHtml: vi.fn(), renderError: vi.fn(), renderLoading: vi.fn() } as unknown as IContentRenderer,
     paint,
-    { on, off } as unknown as INavigationController,
+    { on, off, getCurrentEntry: () => null } as unknown as INavigationController,
   );
   fetcher.start();
   const emit = (kind: string, payload: Record<string, unknown>) => { for (const h of handlers[kind] ?? []) h({ kind, ...payload }); };
@@ -851,5 +851,32 @@ describe('NavigationFetcher: a page that scrolls itself', () => {
     await t.end();
     expect(t.shown()).toBe(800);
     expect(t.tabUrl()).toBe(`https://example.com${to}`);
+  });
+
+  it.each([
+    ['takes the #fragment out', 'while it loads', '/a#s', '/a', 800],
+    ['takes the #fragment out', 'once it is on screen', '/a#s', '/a', 800],
+    ['takes the #fragment out', 'after its load', '/a#s', '/a', 800],
+    ['puts one in', 'after its load', '/a', '/a#s', 0],
+  ])('a page whose script changes its address keeps its place: it %s %s', async (_, when, from, to, place) => {
+    const t = await browse();
+    const change = (now: string): void => { if (when === now) t.nav.replaceState(null, '', to); };
+    const one = await t.openTab(from);
+    change('while it loads');
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    change('once it is on screen');
+    await t.end();
+    change('after its load');
+    expect(t.shown()).toBe(place);
+    await t.openTab('/b');
+    await t.finish(300);
+    await t.switchTo(one);
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    expect(t.shown()).toBe(place);
+    await t.end();
+    await t.read('/c', 100);
+    await t.back();
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    expect(t.shown()).toBe(place);
   });
 });
