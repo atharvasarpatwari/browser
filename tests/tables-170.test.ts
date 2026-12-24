@@ -60,6 +60,10 @@ describe('table parsing', () => {
   it('<colgroup> stays inside the table, before its rows', () => {
     expect(tree('<table><colgroup><col><col></colgroup><tr><td>a</td></tr></table><p>x</p>')).toBe('table(colgroup(col(),col()),tbody(tr(td()))),p()');
   });
+  it('line breaks between the tags: every row is one of the table\'s', () => {
+    expect(tree('<table>\n<tr>\n<td>a</td>\n<td>b</td>\n</tr>\n<tr>\n<td>c</td>\n</tr>\n</table>\n<p>x</p>')).toBe('table(tbody(tr(td(),td()),tr(td()))),p()');
+    expect(tree('<table><tr><td>a</td><script>1</script></tr><tr><td>b</td></tr></table>')).toBe('table(tbody(tr(td(),script()),tr(td())))');
+  });
   it('a bare <col> gets an implicit <colgroup>', () => {
     expect(tree('<table><col><tr><td>a</td></tr></table>')).toBe('table(colgroup(col()),tbody(tr(td())))');
   });
