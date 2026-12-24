@@ -2672,7 +2672,7 @@ export function createGlobalEnv(
 
   // Wire History API and Location if a controller is provided.
   if (controller) {
-    const historyObj = createHistoryBinding(controller, windowObj);
+    const historyObj = createHistoryBinding(controller, windowObj, env);
     windowObj.properties.set('history', {
       value: historyObj, writable: false, enumerable: true, configurable: false,
     });

@@ -221,6 +221,16 @@ describe('History API bindings', () => {
     expect(controller.getCurrentEntry()!.url).toContain('/replaced');
   });
 
+  it('a script that calls history.back() cannot change the page it went back to', async () => {
+    const first = controller.getCurrentEntry();
+    await controller.navigate('https://other.com/');
+    const { env } = evalJSWithController('', controller);
+    controller.on('navigationCommitted', () => env.dispose()); // as the engine does (stopPageScripts)
+    const script = `history.back(); history.replaceState(null, '', '/changed'); history.pushState(null, '', '/pushed')`;
+    new Interpreter(env).run(new Parser([], new Lexer(script)).parse());
+    expect(controller.getCurrentEntry()).toBe(first);
+  });
+
   // ── state serialization ──────────────────────────────────────────────────
 
   it('should serialize state via structured clone-like behavior', async () => {

@@ -190,12 +190,19 @@ function plainToPage(v: unknown): JSValue {
  *
  * @param controller The NavigationController that owns this tab's history.
  * @param winObj     The window JSObject (used for event dispatch).
+ * @param env        The page's global scope, which the engine disposes when the page is left.
  */
 export function createHistoryBinding(
   controller: INavigationController,
   winObj: JSObject,
+  env: Environment,
 ): JSObject {
   const historyObj = createObject(null);
+
+  // back(), forward() and go() leave the page at once, while the script that called them runs on. Its next pushState()
+  // or replaceState() must not change the entry of the page it went to.
+  let left = false;
+  env.onDispose(() => { left = true; });
 
   // ── history.state (getter) ────────────────────────────────────────────────
 
@@ -262,6 +269,7 @@ export function createHistoryBinding(
 
   historyObj.properties.set('pushState', {
     value: createNativeFunction('pushState', (_this, args) => {
+      if (left) return undefined;
       const state = serializeState(args[0]);
       const title = args.length > 1 ? toString(args[1]) : '';
       const url   = args.length > 2 ? toString(args[2]) : undefined;
@@ -275,6 +283,7 @@ export function createHistoryBinding(
 
   historyObj.properties.set('replaceState', {
     value: createNativeFunction('replaceState', (_this, args) => {
+      if (left) return undefined;
       const state = serializeState(args[0]);
       const title = args.length > 1 ? toString(args[1]) : '';
       const url   = args.length > 2 ? toString(args[2]) : undefined;

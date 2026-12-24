@@ -614,7 +614,8 @@ class NavigationBridge implements INavigationBridge {
         void Promise.resolve(this.nav.navigate(url)).finally(() => { if (this.syncNavigating === url) this.syncNavigating = null; });
       }
     } else if (tab.url && switched && currentEntry) {
-      void this.nav.navigateTo({ url: tab.url, type: NavigationType.Replace, userInitiated: false });
+      // The same entry, not a new one: NavigationFetcher keeps the reader's place on the page under its id.
+      void this.nav.navigateTo({ url: tab.url, type: NavigationType.Replace, userInitiated: false, entryId: currentEntry.id });
     }
   }
 
