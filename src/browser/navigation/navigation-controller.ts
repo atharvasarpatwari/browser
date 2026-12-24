@@ -159,6 +159,8 @@ interface NavigationRequest {
   readonly state?: unknown;
   /** A form POST: the request body and its content type. Absent for ordinary GET navigations. */
   readonly postData?: PostData;
+  /** With Replace: the current entry is shown again (its tab is back on screen) and keeps this id. Absent for another page. */
+  readonly entryId?: string;
 }
 
 /** The body of a form POST navigation. */
@@ -243,12 +245,13 @@ interface HashChangedEvent {
 
 /**
  * Fired when a server-side redirect changed the current entry's URL in place
- * (e.g. https://mail.com/ → https://www.mail.com/). Unlike navigationCommitted,
- * this does NOT re-trigger a document fetch — the URL is informational only.
+ * (e.g. https://mail.com/ → https://www.mail.com/), or the page itself did, with
+ * history.replaceState(). Unlike navigationCommitted, this does NOT re-trigger
+ * a document fetch — the URL is informational only.
  */
 interface UrlRedirectedEvent {
   readonly kind: 'urlRedirected';
-  /** The final post-redirect URL. */
+  /** The URL from now on. */
   readonly url: string;
   /** The updated history entry (same id, new URL). */
   readonly entry: NavigationEntry;
@@ -677,7 +680,7 @@ class NavigationController implements INavigationController {
 
     // ── Step 6: Write history entry ──────────────────────────────────────────
     const entry: NavigationEntry = {
-      id:        nextId(),
+      id:        request.entryId ?? nextId(),
       url:       parsedUrl.href,
       title:     parsedUrl.hostname || parsedUrl.href,
       timestamp: Date.now(),
@@ -907,19 +910,7 @@ class NavigationController implements INavigationController {
     const current = this.stack.current();
     if (current === null) return;
 
-    let parsedUrl = current.parsedUrl;
-    if (url !== undefined) {
-      try {
-        // Resolve relative URLs against the current URL.
-        const resolved = new URL(url, current.url);
-        parsedUrl = this.parser.parse(resolved.href);
-      } catch {
-        try {
-          parsedUrl = this.parser.parse(url);
-        } catch { /* invalid URL — keep current */ }
-      }
-    }
-
+    const parsedUrl = this.stateUrl(current, url);
     const updated: NavigationEntry = {
       id:        nextId(),
       url:       parsedUrl.href,
@@ -935,12 +926,34 @@ class NavigationController implements INavigationController {
   }
 
   /**
-   * Update the current entry's state without creating a new entry (history.replaceState).
+   * Update the current entry's state without creating a new entry (history.replaceState). It keeps its id: the end of
+   * its load and the reader's place on the page are looked up by it.
    */
   replaceState(state: unknown, title: string, url?: string): void {
     const current = this.stack.current();
     if (current === null) return;
 
+    const parsedUrl = this.stateUrl(current, url);
+    const updated: NavigationEntry = {
+      id:        current.id,
+      url:       parsedUrl.href,
+      title:     title || current.title,
+      timestamp: Date.now(),
+      type:      NavigationType.Replace,
+      scrollX:   current.scrollX,
+      scrollY:   current.scrollY,
+      parsedUrl,
+      state,
+    };
+    this.stack.replace(updated);
+    if (updated.url !== current.url) this.bus.emit({ kind: 'urlRedirected', url: updated.url, entry: updated });
+  }
+
+  /**
+   * The address pushState() or replaceState() asks for. The tab and the address bar show it, so another site's is
+   * refused, as in every browser: the page could pass for that site.
+   */
+  private stateUrl(current: NavigationEntry, url: string | undefined): ParsedUrl {
     let parsedUrl = current.parsedUrl;
     if (url !== undefined) {
       try {
@@ -953,19 +966,10 @@ class NavigationController implements INavigationController {
         } catch { /* invalid URL — keep current */ }
       }
     }
-
-    const updated: NavigationEntry = {
-      id:        nextId(),
-      url:       parsedUrl.href,
-      title:     title || current.title,
-      timestamp: Date.now(),
-      type:      NavigationType.Replace,
-      scrollX:   current.scrollX,
-      scrollY:   current.scrollY,
-      parsedUrl,
-      state,
-    };
-    this.stack.replace(updated);
+    if (parsedUrl.origin !== current.parsedUrl.origin) {
+      throw new DOMException(`'${parsedUrl.href}' is not on the origin of '${current.url}'`, 'SecurityError');
+    }
+    return parsedUrl;
   }
 
   // ── redirect URL update ─────────────────────────────────────────────────────

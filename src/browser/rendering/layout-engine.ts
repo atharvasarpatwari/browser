@@ -86,14 +86,18 @@ const NAMED_FONT_SIZES: Record<string, number> = {
  * lifts a box by 1 (positioned boxes paint after in-flow ones in their context), plus its z-index
  * (scaled so it outweighs nesting); a negative z-index sinks it below in-flow content. A whole page
  * often sits inside one position:relative wrapper, so only counting the nearest one tied a nested
- * positioned button with the in-flow footer around it.
+ * positioned button with the in-flow footer around it. A float lifts by less than any positioned box: it paints over the
+ * in-flow blocks around it, and the block of text beside it runs on behind it (taps on Wikipedia's floats hit that).
  * ponytail: an approximation of stacking-context order, not the paint tree itself.
  */
 function paintLayerOf(el: DomElement): number {
   let layer = 0;
   for (let n: DomElement | null = el; n && n.nodeType === 'element'; n = n.parent as DomElement | null) {
     const style = n.computedStyle;
-    if ((style?.get('position') ?? 'static') === 'static') continue;
+    if ((style?.get('position') ?? 'static') === 'static') {
+      if (layer < 1 && (style?.get('float') ?? 'none') !== 'none') layer += 0.01;
+      continue;
+    }
     const z = parseInt(style?.get('z-index') ?? '', 10);
     layer += Number.isFinite(z) ? (z < 0 ? -1000 : 1 + z * 100) : 1;
   }
@@ -187,7 +191,7 @@ function preservesWhitespace(el: DomElement): boolean {
 }
 
 /** Is `el` a `position: fixed` box or inside one? */
-function inFixedBox(el: DomElement): boolean {
+export function inFixedBox(el: DomElement): boolean {
   for (let n: DomNode | null = el; n && n.nodeType === 'element'; n = n.parent) {
     if ((n as DomElement).computedStyle?.get('position') === 'fixed') return true;
   }
@@ -406,7 +410,10 @@ class LayoutEngine implements ILayoutEngine {
     let best: DomElement | null = null;
     let bestLayer = -Infinity;
     for (let i = this.elementPositions.length - 1; i >= 0; i--) {
-      const { element, box } = this.elementPositions[i]!;
+      const { element } = this.elementPositions[i]!;
+      // Where it is painted now: an element laid out twice (a flex item) also has an entry where it no longer is.
+      const box = this.layoutBoxes.get(element.domId);
+      if (!box) continue;
       // Fixed boxes are drawn over the scrolled page at their viewport position (paint-engine).
       const py = scrollY !== 0 && inFixedBox(element) ? y - scrollY : y;
       if (

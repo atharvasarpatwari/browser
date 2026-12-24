@@ -87,6 +87,9 @@ export function isNativeHostPresent(): boolean {
  */
 export function installAndroidNativeBridge(page: IBrowserWindowPage, loader?: SnapshotLoader): void {
   if (!isNativeHostPresent()) return;
+  // The tap-to-play video is the one thing the WebView downloads itself. Sent with this app's own address as the referrer,
+  // it looks like hotlinking and gets refused; the usual rule against that lets a request without one through.
+  document.head.append(Object.assign(document.createElement('meta'), { name: 'referrer', content: 'no-referrer' }));
 
   page.setSavedPageSource((id) => {
     try {

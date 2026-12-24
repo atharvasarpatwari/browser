@@ -113,6 +113,7 @@ The other pages did not change.
 ## Not Fixed
 None of these changed in this session.
 - **Pictures with `loading="lazy"` below the first screen never load,** however far the page is scrolled. `LazyLoader.setScroll` has no caller, and its observer looks once and then stops (`IntersectionObserver.ensureRunning` returns while the old scheduler is still set). Tried in the app: a lazy picture at y = 3000 stays a grey box and its file is never requested. W3C's three news pictures and two icons stay empty too. Page scripts' own `IntersectionObserver` uses the same class, with a fixed 1920 × 1080 screen (`js/index.ts`), so what a site loads or reveals by script on scroll never appears either.
+- **A slow memory leak on pages that keep animating.** `PaintEngine.paintIncremental` adds one entry per element to `this.layers` on every frame, and only `paint()`, for the next page, empties the list. In the app, a page with 1,000 paragraphs and one endless animation adds 1,004 entries per frame, which is roughly 10 MB a minute at the one frame per second it manages. `buildFlatLayers()`, the only place that fills the list, could empty it first.
 - **A flex row wraps too late.** It adds up `flexBasis` and ignores `min-width` (`flex-context.ts`, `resolveMainSizes`; CSS Flexbox §9.3 uses the clamped size). On W3C's home page at 928 px the sidebar stays beside the text and ends 36 px past the right edge of the screen; in Chrome it goes below.
 - When a script swaps an image's picture, the old one disappears until the new one has loaded, and an image without a size takes no room meanwhile (it was one line tall before). A browser keeps the old picture until then.
 - Text beside an image sits at its top edge, not its bottom, and vertical margins of images in text are ignored.
@@ -151,6 +152,11 @@ npx vitest run --shard=n/3 --maxWorkers=1, before cause 7 was fixed             
 npx vitest related src/browser/engine/page-renderer.ts, after it                 → Test Files  86 passed (86)
                                                                                    Tests  1656 passed | 87 expected fail (1743)
 7 related test files on a trial merge with main (9819e8c), before it             → 209 passed
+
+For the pull request, with main (c89385c: PRs #26, #27, #28 and #30) merged in, 2026-12-24:
+npx vitest run --shard=n/6 --maxWorkers=1                                        → Test Files  395 passed (395)
+                                                                                   Tests  12153 passed | 85 expected fail (12238)
+npx tsc --noEmit -p .                                                            → 0 errors
 ```
 
 ## Verification
@@ -161,4 +167,5 @@ npx vitest related src/browser/engine/page-renderer.ts, after it                
 - The runs on old source used a build hook that loads the files from 734b5ad. Nothing was reverted on disk.
 - The third part of the suite was stopped once and run again: four other sessions were working on the computer and its memory ran low. The setup of `search-performance` had passed its time limit there. It passed in the second run.
 - A trial merge with main, with `claude/focused-nobel-38dac1` (PR #28) and with `claude/quizzical-satoshi-464790` conflicts only in the two indexes, `doc/README.md` and `doc/analytics.html`.
+- Main now loads a video's `poster` through the image loader. It does not change the video's size, as main's own test expects.
 - Not checked on a device: Android needs a rebuilt web bundle.

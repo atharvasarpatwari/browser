@@ -41,7 +41,7 @@ import { parseFilter } from './css-filters';
 import { parseClipPath, parseMask } from './clip-mask';
 import { parseTransform, isPureTranslation4x4 } from './transform-parser';
 import type { BlendMode } from './blend-modes';
-import { paintControlContent } from './form-controls';
+import { paintControlContent, videoSources } from './form-controls';
 import { EMPTY_CLIP, clipFromAncestors, overflowClipRect } from './clip';
 import { cssOpacity } from './formatting/stacking';
 
@@ -108,7 +108,11 @@ interface PaintConfig {
 
 /** The page's vertical scroll: the bitmap shows `viewportHeight` rows of a `documentHeight` tall page, starting at `y`. */
 interface PageScroll {
+  /** The page: the document painted last. */
+  readonly document: DomDocument | null;
   readonly y: number;
+  /** Where `setScroll` last put it, for this page or the one before. `y` is less while the page is too short for that. */
+  readonly setTo: number;
   /** The largest `y` the page can scroll to. */
   readonly max: number;
   readonly viewportHeight: number;
@@ -253,6 +257,7 @@ class PaintEngine implements IPaintEngine {
   private readonly recordedGeometry = new WeakMap<DomElement, { x: number; y: number; w: number; h: number; runs: unknown }>();
   private rasterizer: Rasterizer | GpuRasterizer;
   private scrollY = 0;
+  private document: DomDocument | null = null;
   private documentHeight = 0;
   /** The page's own canvas colour (root, else body background); null → config.backgroundColor. */
   private canvasBackground: string | null = null;
@@ -293,6 +298,7 @@ class PaintEngine implements IPaintEngine {
     const root = document.htmlElement ?? document.bodyElement;
     if (!root) return;
 
+    this.document = document;
     this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
     this.renderTree = buildRenderObject(root);
     this.documentHeight = measureDocumentHeight(document);
@@ -335,6 +341,7 @@ class PaintEngine implements IPaintEngine {
     const root = document.htmlElement ?? document.bodyElement;
     if (!root) return paintDamage;
 
+    this.document = document;
     this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
     this.renderTree = buildRenderObject(root);
     this.documentHeight = measureDocumentHeight(document);
@@ -526,7 +533,10 @@ class PaintEngine implements IPaintEngine {
 
   getScroll(): PageScroll {
     const max = this.maxScroll();
-    return { y: Math.min(this.scrollY, max), max, viewportHeight: this.config.height, documentHeight: this.documentHeight };
+    return {
+      document: this.document, y: Math.min(this.scrollY, max), setTo: this.scrollY, max,
+      viewportHeight: this.config.height, documentHeight: this.documentHeight,
+    };
   }
 
   private maxScroll(): number {
@@ -792,7 +802,8 @@ class PaintEngine implements IPaintEngine {
       // ── Image (lazy-loaded or eager) ────────────────────────────────────
       if (node.imageData && node.loadingState === 'loaded') {
         const imgData = node.imageData;
-        const objectFit = style.get('object-fit') ?? 'fill';
+        // A video's poster keeps its ratio inside the box (ponytail: Chrome honours object-fit on video too; add when a site sets it).
+        const objectFit = node.tagName.toLowerCase() === 'video' ? 'contain' : style.get('object-fit') ?? 'fill';
         const contentX = layoutBox.x + layoutBox.borderLeft + layoutBox.paddingLeft;
         const contentY = layoutBox.y + layoutBox.borderTop + layoutBox.paddingTop;
         const contentW = layoutBox.width - layoutBox.borderLeft - layoutBox.borderRight - layoutBox.paddingLeft - layoutBox.paddingRight;
@@ -848,6 +859,20 @@ class PaintEngine implements IPaintEngine {
         const iconX = contentX + (contentW - iconW) / 2;
         const iconY = contentY + (contentH - iconH) / 2;
         commands.push({ type: 'fillRect', params: [iconX, iconY, iconW, iconH] });
+      }
+
+      // ── Video: a ▶ badge where a tap plays it (the page UI lays a real player over the box), not on a backdrop ──
+      if (node.tagName.toLowerCase() === 'video' && layoutBox.width >= 24 && layoutBox.height >= 24
+        && !node.attributes.has('autoplay') && videoSources(node).length > 0) {
+        const s = Math.min(56, layoutBox.width / 3, layoutBox.height / 3);
+        const cx = layoutBox.x + layoutBox.width / 2, cy = layoutBox.y + layoutBox.height / 2;
+        commands.push({ type: 'setFillStyle', params: ['rgba(0,0,0,0.6)'] });
+        commands.push({ type: 'fillRect', params: [cx - s / 2, cy - s / 2, s, s] });
+        commands.push({ type: 'setFillStyle', params: ['#fff'] });
+        commands.push({ type: 'setFont', params: [`${Math.round(s * 0.6)}px sans-serif`] });
+        commands.push({ type: 'setTextAlign', params: ['center'] });
+        commands.push({ type: 'fillText', params: ['▶\uFE0E', cx, cy + s * 0.2] }); // FE0E: the text glyph, not a phone's emoji
+        commands.push({ type: 'setTextAlign', params: ['left'] });
       }
 
       // ── Form control content: value/placeholder, tick, chosen option ──
@@ -1070,6 +1095,7 @@ class PaintEngine implements IPaintEngine {
   dispose(): void {
     this.layers.length = 0;
     this.elementCommands.clear();
+    this.document = null;
     this.stackingTree = null;
     this.renderTree = null;
     this.eventListeners.clear();
@@ -1166,13 +1192,50 @@ class PaintEngine implements IPaintEngine {
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-/** The bottom edge of the laid-out document: the root or body box, whichever reaches further. */
+/**
+ * How far down the page reaches: the html and body boxes and whatever sticks out of them (the scrollable overflow, CSS
+ * Overflow 3 §2.2). `html, body { height: 100% }` with `overflow-y: scroll` on body holds both at one viewport, so by
+ * their boxes alone no Wikipedia article could be scrolled on a phone.
+ */
 function measureDocumentHeight(document: DomDocument): number {
+  const roots = [document.htmlElement, document.bodyElement];
   let bottom = 0;
-  for (const el of [document.htmlElement, document.bodyElement]) {
+  for (const el of roots) {
     const box = el?.layoutBox;
     if (box) bottom = Math.max(bottom, box.y + box.height);
   }
+  // Their overflow is the viewport's: `hidden` (the page behind an open dialog) puts what sticks out beyond reach.
+  if (roots.some((el) => /^(hidden|clip)$/.test(el?.computedStyle?.get('overflow-y') ?? el?.computedStyle?.get('overflow') ?? ''))) return bottom;
+
+  // `limit`: how far down the overflow of the boxes around it lets an element show. Handed down, as looking it up for each
+  // one was 40% of a frame with 20,000 elements in an inner scroller.
+  const visit = (el: DomElement, limit: number): void => {
+    const style = el.computedStyle;
+    const display = style?.get('display') ?? '';
+    const position = style?.get('position');
+    // A display:none subtree keeps the boxes of its last layout; a box fixed to the viewport does not scroll.
+    if (display === 'none' || (position === 'fixed' && !findContainingBlock(el, 'fixed'))) return;
+    if (position === 'absolute' || position === 'fixed') { // only the boxes that contain it clip it
+      const clip = clipFromAncestors(el);
+      limit = clip ? clip.y + clip.h : Infinity;
+    }
+    const own = overflowClipRect(el);
+    const box = el.layoutBox;
+    if (box && box.width > 0 && box.height > 0) {
+      let end = box.y + box.height;
+      const text = box.textRuns?.[box.textRuns.length - 1];
+      if (text && text.y > end && !own) end = text.y + 0.212 * text.fontSize; // bare text in a pinned body
+      end = Math.min(end, limit);
+      // What lies left of the page can't be scrolled to (a closed slide-in menu). Table rows are not laid out, their cells
+      // are: a row's box dates from when it was a block (a responsive table before the phone was turned).
+      if (end > bottom && box.x + box.width > 0 && !/^table-(row|column|header|footer)/.test(display)
+        && !/^(hidden|collapse)$/.test(style?.get('visibility') ?? '')) bottom = end;
+    }
+    if (own) limit = Math.min(limit, own.y + own.h);
+    for (const child of boxChildren(el)) if (child.nodeType === 'element') visit(child as DomElement, limit);
+  };
+  const root = document.htmlElement ?? document.bodyElement;
+  if (root) visit(root, Infinity);
   return bottom;
 }
 
