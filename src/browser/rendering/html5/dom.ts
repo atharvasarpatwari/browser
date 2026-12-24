@@ -63,6 +63,8 @@ interface HtmlElement extends HtmlNode {
   readonly isVoid:      boolean;
   readonly isRawText:   boolean;
   readonly rawContent:  string;
+  /** It had an inline `onclick`: Nova runs none, and leaves them out (mutation-observer.ts). */
+  onclickRemoved?:      boolean;
   // DOM API
   readonly firstChild:  HtmlNode | null;
   readonly lastChild:   HtmlNode | null;
