@@ -144,6 +144,8 @@ interface IPageRenderer {
   getDocumentTitle?(): string;
   /** Stops the shown page's scripts (timers, animation frames, queued callbacks): it is being left. */
   stopPageScripts?(): void;
+  /** The page was scrolled or redrawn: loads the lazy pictures that are near the screen now. */
+  loadVisible?(): void;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -487,6 +489,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
    */
   notifyPageRepainted(): void {
     this.bus.emit({ kind: 'pageRepainted', session: this._session });
+    this.renderer.loadVisible?.();
   }
 
   // ── Private: page load pipeline ───────────────────────────────────────────
@@ -603,6 +606,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     session.completedAt = Date.now();
     const elapsedMs     = session.completedAt - session.startedAt;
     this.bus.emit({ kind: 'pageLoadReady', session, elapsedMs });
+    this.renderer.loadVisible?.(); // it may be shown further down, where the reader left it
     this.log(`Page ready: ${session.entry.url} (${elapsedMs}ms)`);
     // Always on (not only in debug): one line per load, so device timing can be read from logcat.
     console.info(`[nova-timing] ready ${session.entry.url} ${elapsedMs}ms`);

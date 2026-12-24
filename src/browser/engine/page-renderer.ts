@@ -1836,6 +1836,11 @@ class PageRenderer implements IPageRenderer, IDisposable {
     this.schedulePagePump();
   }
 
+  /** Loads the lazy pictures and frames near the screen: nothing below the first screen ever loaded, however far one scrolled. */
+  loadVisible(): void {
+    this.lazyLoader?.setScroll(0, this.deps.paintEngine.getScroll().y);
+  }
+
   /** Stops the shown page's scripts: its timers, animation frames and queued callbacks never run again. */
   stopPageScripts(): void {
     this.lazyLoader?.dispose();
