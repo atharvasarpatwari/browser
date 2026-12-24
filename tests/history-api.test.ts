@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NavigationController, NavigationState } from '../src/browser/navigation/navigation-controller';
 import { UrlParser } from '../src/browser/navigation/url-parser';
 import { Lexer } from '../src/browser/js/lexer';
 import { Parser } from '../src/browser/js/parser';
 import { Interpreter, jsToPlain } from '../src/browser/js/interpreter';
 import { createGlobalEnv, runJS } from '../src/browser/js/index';
-import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents } from '../src/browser/js/history-bindings';
+import { createHistoryBinding, createLocationBinding, wireHistoryEvents, bindWindowEvents, setUserActivation } from '../src/browser/js/history-bindings';
 import { createObject, createNativeFunction, type JSValue, type JSObject, Environment } from '../src/browser/js/values';
 import { EventLoop } from '../src/browser/js/event-loop';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
@@ -464,8 +464,17 @@ describe('hashchange events', () => {
 
   beforeEach(async () => {
     controller = makeController();
+    setUserActivation(false);
     await controller.navigate('https://example.com/page');
   });
+
+  /** Runs a script, then what it has put on the page's event loop (page-renderer.ts pumps it). */
+  function run(source: string, env: Environment, eventLoop: EventLoop): void {
+    const interpreter = new Interpreter(env);
+    eventLoop.setInterpreter(interpreter);
+    interpreter.run(new Parser([], new Lexer(source)).parse());
+    eventLoop.runWithInterpreter(() => eventLoop.runAll());
+  }
 
   it('should fire hashchange when navigating to a new hash', () => {
     evalJSWithController(`
@@ -498,6 +507,80 @@ describe('hashchange events', () => {
 
     // Verify the entry has the new hash
     expect(controller.getCurrentEntry()!.url).toContain('#second');
+  });
+
+  it('location.hash takes a name with or without "#", and setting the same one does nothing; the script finishes before its listeners run', () => {
+    const { env, eventLoop } = evalJSWithController(`
+      var log = '';
+      window.addEventListener('hashchange', function (e) { log += e.oldURL.slice(24) + '>' + e.newURL.slice(24) + ' '; });
+    `, controller);
+    run(`location.hash = 'a'; log += location.hash + ' '; location.hash = '#b'; location.hash = 'b'; location.hash = ''; log += location.href + ' '`, env, eventLoop);
+    expect(env.get('log')).toBe('#a https://example.com/page# >#a #a>#b #b># ');
+  });
+
+  it('popstate comes before hashchange, on a jump and when Back crosses one; window.onpopstate and onhashchange hear them too', () => {
+    setUserActivation(true);
+    const { env, eventLoop } = evalJSWithController(`
+      var log = '';
+      window.addEventListener('popstate', function (e) { log += 'pop:' + JSON.stringify(e.state) + location.hash + ' '; });
+      window.onpopstate = function () { log += 'onpop '; };
+      window.onhashchange = function (e) { log += 'hash:' + e.newURL.slice(24) + ' '; };
+      history.replaceState({ n: 1 }, '');
+    `, controller);
+    run(`location.hash = 'a'`, env, eventLoop);
+    run(`history.back()`, env, eventLoop);
+    expect(env.get('log')).toBe('pop:null#a onpop hash:#a pop:{"n":1} onpop hash: ');
+  });
+
+  it('the reader\'s own jumps and Back reach the page\'s listeners too, though none of its scripts is running then', async () => {
+    const { env, eventLoop } = evalJSWithController(`
+      var log = '';
+      window.addEventListener('hashchange', function () { log += location.hash + ' '; });
+      window.addEventListener('popstate', function () { log += 'pop '; });
+    `, controller);
+    await controller.navigate('https://example.com/page#a');
+    run('', env, eventLoop);
+    controller.back();
+    run('', env, eventLoop);
+    expect(env.get('log')).toBe('pop #a pop  ');
+  });
+
+  it('addresses are resolved against the page, and going to the #fragment it is at loads nothing', async () => {
+    const loads = vi.fn();
+    controller.on('navigationCommitted', loads);
+    setUserActivation(true);
+    evalJSWithController(`location.href = '#a'; location.replace('#b'); location.replace(location.href); location.assign('?q=1#b')`, controller);
+    expect(controller.getCurrentEntry()!.url).toBe('https://example.com/page#b');
+    expect(controller.historyLength).toBe(2);
+    expect(loads).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(controller.getCurrentEntry()!.url).toBe('https://example.com/page?q=1#b'); // another page: loaded
+    expect(loads).toHaveBeenCalledTimes(1);
+  });
+
+  it('a script\'s jumps add an entry only in answer to the reader: one for each tap', () => {
+    evalJSWithController(`location.hash = 'slide2'`, controller);
+    expect(controller.historyLength).toBe(1);
+    setUserActivation(true);
+    evalJSWithController(`location.hash = 'section'; location.hash = 'slide3'; location.hash = 'slide4'`, controller);
+    expect(controller.historyLength).toBe(2);
+    expect(controller.getCurrentEntry()!.url).toContain('#slide4');
+  });
+
+  it('a script of a page whose load was stopped still jumps in it, and does not start the load again', () => {
+    const loads = vi.fn();
+    controller.on('navigationCommitted', loads);
+    controller.stop();
+    evalJSWithController(`location.hash = 'a'; location.replace('#b')`, controller);
+    expect(controller.getCurrentEntry()!.url).toBe('https://example.com/page#b');
+    expect(loads).not.toHaveBeenCalled();
+  });
+
+  it('a page the reader has left does not change the address of the next one', async () => {
+    const { env, eventLoop } = evalJSWithController('', controller);
+    await controller.navigate('https://other.com/next');
+    run(`location.hash = 'late'`, env, eventLoop);
+    expect(controller.getCurrentEntry()!.url).toBe('https://other.com/next');
   });
 });
 

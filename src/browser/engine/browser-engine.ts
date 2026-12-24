@@ -50,6 +50,7 @@ import type {
   NavigationEntry,
   NavigationEvent,
   NavigationCommittedEvent,
+  PostData,
 } from '../navigation/navigation-controller';
 import type { IRouter, RouteResult } from '../navigation/router';
 import { isEngineRendered, RouteType } from '../navigation/router';
@@ -59,6 +60,7 @@ import { DevTools }                    from '../devtools';
 import { renderDevToolsPage }          from '../devtools/devtools-page';
 import type { DOMNodeLike }            from '../networking/devtools';
 import { setPageConsoleSink }          from '../js/index';
+import { setUserActivation }           from '../js/history-bindings';
 import type { IPageLoader, PageLoadResult } from './engine-types';
 
 // Re-export shared types (also imported by networking to avoid circular dep).
@@ -101,8 +103,8 @@ enum PageLoadState {
 interface PageLoadSession {
   /** Unique identifier for this load attempt. */
   readonly id: string;
-  /** The navigation entry that triggered this load. */
-  readonly entry: NavigationEntry;
+  /** The page's history entry: the one that triggered this load, or since then a redirect, a #fragment jump or history.pushState(). */
+  entry: NavigationEntry;
   /** The route the engine resolved for this entry. */
   routeResult: RouteResult | null;
   /**
@@ -338,8 +340,8 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
 
   private _session:         PageLoadSession | null = null;
   private sessionSeq        = 0;
-  /** Responses to form POSTs by history entry id (the last 5), so back/forward never resubmit. */
-  private readonly postResults = new Map<string, PageLoadResult>();
+  /** Responses to form POSTs (the last 5), so back/forward never resubmit. The entries of a result's #fragments share its PostData. */
+  private readonly postResults = new Map<PostData, PageLoadResult>();
   private _initialized      = false;
 
   /** Bound reference kept so we can unsubscribe in shutdown(). */
@@ -352,6 +354,11 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
    * A new navigation stops the previous one before it commits, so this only ever ends the load being replaced.
    */
   private readonly navStoppedHandler = (): void => { this._session?.abortController.abort(); };
+
+  /** The page has another history entry, whether it is still loading or not. Its load completes that one. */
+  private readonly pageEntryHandler = (event: NavigationEvent): void => {
+    if ((event.kind === 'hashChanged' || event.kind === 'entryPushed') && this._session) this._session.entry = event.entry;
+  };
 
   constructor(
     navController: INavigationController,
@@ -386,6 +393,8 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     if (this._initialized) return;
     this.navController.on('navigationCommitted', this.navCommittedHandler);
     this.navController.on('navigationStopped', this.navStoppedHandler);
+    this.navController.on('hashChanged', this.pageEntryHandler);
+    this.navController.on('entryPushed', this.pageEntryHandler);
     this._initialized = true;
     this.log('Initialized');
   }
@@ -400,6 +409,8 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
 
     this.navController.off('navigationCommitted', this.navCommittedHandler);
     this.navController.off('navigationStopped', this.navStoppedHandler);
+    this.navController.off('hashChanged', this.pageEntryHandler);
+    this.navController.off('entryPushed', this.pageEntryHandler);
     this._router.disconnectController(this.navController);
     this.bus.dispose();
     this._initialized = false;
@@ -464,6 +475,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
   }
 
   dispatchPageEvent(el: DomElement, type: string): boolean {
+    setUserActivation(true);
     return this.renderer.dispatchPageEvent?.(el, type) ?? true;
   }
 
@@ -501,6 +513,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
     // Netflix to CNN article paths and kept the engine busy, so later pages took over a minute.
     this._session?.abortController.abort();
     this.renderer.stopPageScripts?.();
+    setUserActivation(false);
 
     const session: PageLoadSession = {
       id:              `pls-${(++this.sessionSeq).toString(36)}`,
@@ -531,6 +544,7 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
         session.state       = PageLoadState.Error;
         session.error       = error;
         session.completedAt = Date.now();
+        this.navController.stop(); // the page is not open: asking for its address again, #fragment and all, loads it
         this.bus.emit({ kind: 'pageLoadError', session, error });
       }
     }
@@ -567,26 +581,29 @@ class BrowserEngine implements IBrowserEngine, ISharedService {
       raw = this.devtoolsPage(session.entry.url);
     } else if (isEngineRendered(routeResult.type)) {
       this.throwIfAborted(signal, session);
-      const post = session.entry.postData;
+      const { url, postData: post } = session.entry;
       if (post) {
         // A form result: sent once. Back/forward to it reuse the response instead of resubmitting
         // the form (which could repeat an order or a payment).
-        const kept = this.postResults.get(session.entry.id);
-        raw = kept ?? await this.loader.load(session.entry.url, signal, { postData: post });
+        const kept = this.postResults.get(post);
+        raw = kept ?? await this.loader.load(url, signal, { postData: post });
         if (!kept) {
-          this.postResults.set(session.entry.id, raw);
+          this.postResults.set(post, raw);
           if (this.postResults.size > 5) this.postResults.delete(this.postResults.keys().next().value!);
         }
       } else {
-        raw = await this.loader.load(session.entry.url, signal, { bypassCache: session.entry.type === 'reload' });
+        raw = await this.loader.load(url, signal, { bypassCache: session.entry.type === 'reload' });
       }
+      this.throwIfAborted(signal, session); // the current entry is another page's by now
       this.bus.emit({ kind: 'pageLoadFetched', session, raw });
 
       // A 3xx redirect changed the committed URL — surface the final URL so
       // the address bar / history follow the redirect without a new fetch.
-      if (raw.url !== session.entry.url) {
-        session.finalUrl = raw.url;
-        this.navController.commitRedirectedUrl(raw.url);
+      // (Not session.entry.url: a jump during the download has changed that. Its #fragment goes before the redirect's.)
+      if (raw.url !== url) {
+        session.finalUrl = session.entry.url === url ? raw.url : raw.url.split('#', 1)[0] + session.entry.parsedUrl.hash;
+        this.navController.commitRedirectedUrl(session.finalUrl);
+        session.entry = this.navController.getCurrentEntry() ?? session.entry; // the page opens at its #fragment
       }
     }
 
