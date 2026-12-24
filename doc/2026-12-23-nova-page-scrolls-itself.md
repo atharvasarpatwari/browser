@@ -116,16 +116,33 @@ key: url,
 url: data.url,
 ```
 
+### 9. A place at a fragment was lost once a script changed the address
+**File:** `src/ui/components/navigation-fetcher.ts`
+**Problem:** Found while merging `main`, where a history entry now survives the page's own `history.replaceState()`. The place of a page that nothing has scrolled is not stored, because its fragment says where it is. Some pages take the fragment out of their address after a jump, or put one in. After a tab switch or Back, such a page opened at the top, or at the other fragment.
+
+**Fix:** The place is stored as soon as the address no longer has the fragment that the page was opened with.
+```ts
+if (!now || now.id !== this.shownEntryId || now.parsedUrl.hash === opened.parsedUrl.hash) return;
+if (this.scrolls.get(now.id) === undefined) this.scrolls.set(now.id, this.shownAt);
+```
+
 ## Decisions
 - **A jump adds a history entry**, as in Chrome. A script's jump does so only in answer to the reader: one entry for each tap, within five seconds. Otherwise it replaces the entry. A slideshow that sets `location.hash` would keep the reader from getting back out of the page.
 - **`scrollY` and `scroll` events are left out, both.** A real `scrollY` needs the events. It also needs a `getBoundingClientRect()` relative to the screen (it is relative to the page now), and a limit on how often listeners run, since each change they make costs a full layout. `scrollY`, `pageYOffset` and the root element's `scrollTop` still read 0.
 - **They read `-0`**, which compares and prints as 0. Dialogs read the offset when they open and scroll back to it when they close. The `-0` tells that from a script that goes to the top, so the page stays where it is.
 - **Some scripts are not listened to:** those of an iframe, those of a page the reader is leaving, and those of a page that is loading to return to a saved place, unless the reader has just tapped it. Many pages scroll to their top as they load.
 
+## Merged with main (2026-12-24)
+`main` had received the fix for places lost on a tab switch in the meantime (PR #30, `2026-12-23-nova-keep-place-on-tab-switch.md`). Four files conflicted, and both sides were kept in each: `navigation-controller.ts` (a new field each in `NavigationRequest`), `tests/navigation-fetcher-scroll.test.ts` (imports), `doc/README.md` and `doc/analytics.html`. The two changes meet in these places:
+- A tab that is shown again loads its page under the same history entry. A fragment in its address is not taken for a jump within the page on screen, because that one is another tab's.
+- `replaceState()` during the load does not move the page. It goes to the fragment it was opened with.
+- `replaceState()` sends the event that a redirect sends. The load therefore takes the new entry over right after a redirect (root cause 7), not from that event.
+- The place at a fragment holds when a script changes the address: root cause 9.
+
 ## Files Modified
 | File | Change |
 |------|--------|
-| `src/ui/components/navigation-fetcher.ts` | Goals: fragment, saved place, script. It scrolls the page for scripts, and keeps offsets per entry across jumps |
+| `src/ui/components/navigation-fetcher.ts` | Goals: fragment, saved place, script. It scrolls the page for scripts, and keeps offsets per entry across jumps and address changes |
 | `src/ui/pages/browser-window.ts` | `#` links are followed; links resolve against the history entry; a jump does not draw the page's content anew; the video under a tap is looked up where it was before the click |
 | `src/ui/components/navigation-bridge.ts` | A jump shows in the tab and the address bar |
 | `src/browser/navigation/navigation-controller.ts` | Jumps add an entry; Back, Forward and `go()` within the page; the `entryPushed` event |
@@ -137,13 +154,14 @@ url: data.url,
 | `src/browser/rendering/layout-engine.ts` | The place of an empty inline element |
 | `src/browser/rendering/dom-tree.ts`, `html5/dom.ts`, `html5/mutation-observer.ts` | `onclickRemoved` |
 | `src/browser/rendering/form-controls.ts` | `descendants()` is exported |
-| `tests/navigation-fetcher-scroll.test.ts` | 19 new cases, on the real controller and engine; one on the real renderer too |
+| `tests/navigation-fetcher-scroll.test.ts` | 26 new cases, on the real controller and engine; one on the real renderer too |
 | `tests/navigation-controller.test.ts`, `tests/history-api.test.ts` | 8 and 7 new cases |
 | `tests/page-tap-activation.test.ts` | 4 new cases; the one that expected `'none'` for `#top` changed |
 | `tests/script-activation.test.ts`, `tests/navigation-bridge.test.ts` | 2 and 1 new cases |
 | `tests/resource-loader.test.ts`, `tests/cache-manager.test.ts` | 3 and 1 new cases |
-| `tests/form-post.test.ts`, `tests/layout-positioning-174.test.ts` | An existing case checks more |
-| `tests/builtin-pages-engine.test.ts`, `tests/search-integration.test.ts` | The fake paint engine returns `setTo`, as the real one does |
+| `tests/layout-positioning-174.test.ts` | 1 new case |
+| `tests/form-post.test.ts` | An existing case checks more |
+| `tests/builtin-pages-engine.test.ts`, `tests/search-integration.test.ts` | The fake paint engine returns `setTo`, as the real one does; the first one's fake controller has `getCurrentEntry()` |
 | `doc/README.md`, `doc/analytics.html` | This log registered |
 
 ## Files Created
@@ -154,15 +172,24 @@ url: data.url,
 
 ## Test Results
 ```
-npx vitest run --shard=1/6 --maxWorkers=1  … 6/6   → 395 files, 12,207 tests: 12,120 passed | 87 expected fail
-npx tsc --noEmit -p .                              → exit 0
-npx eslint <the 28 changed .ts files>              → 0 errors, 60 warnings (62 on main, none new)
+On GitHub, for the pull request: 78289bc merged into main (c89385c)
+  npx vitest run, on Windows, Linux and macOS          → 395 files, 12,223 tests: 12,138 passed | 85 expected fail (all three)
+  npx tsc --noEmit                                     → exit 0
+  npx eslint src/ tests/                               → 0 errors, 813 warnings (815 on main)
+  npm run build:web, Electron e2e                      → pass
+
+Here
+  npx vitest run --shard=1/6 … 6/6, before the merge   → 395 files, 12,207 tests: 12,120 passed | 87 expected fail
+  npx vitest run --shard=1/6 … 4/6, merged             → 264 files, 7,983 tests: all pass (5/6 and 6/6 ran on GitHub only)
+  npx tsc --noEmit -p . --incremental, merged          → exit 0
 
 The ten test files with new or changed cases:
-  with main's source (fcbb397)                     → Tests  46 failed | 280 passed (326)
-  with the change (part of the full run)           → all pass
+  with main's source (c89385c)                         → Tests  52 failed | 290 passed (342)
+  with the change (part of the full run)               → all pass
 ```
-45 cases are new. 42 of them fail on `main`'s source; the other three guard what must not change. The remaining four failures are older cases that changed with the behaviour.
+53 cases are new. 49 of them fail on `main`'s source; the other four guard what must not change. The remaining three failures are older cases that changed with the behaviour.
+
+`tests/dom-apis-174.test.ts` needed a second run here, by itself: other test runs kept the computer busy, and its page was not ready in time.
 
 ## Verification Steps
 - The app in a desktop browser with a stand-in for the Android bridge, so that clicks take the tap route:
@@ -171,8 +198,12 @@ The ten test files with new or changed cases:
   - The MDN page recorded in `tests/fixtures`: its table of contents tapped at 500 went to "How to" (2679), Back to 500, Forward to 2679.
   - Wikipedia's live article on tea: a jump to a section without loading anything. Wikimedia then refused automated requests (429), so the rest used recorded pages.
   - Redirects with real 302 answers: a share link to `/new#usage`, twice, the second time without a request; `/old#install` to `/new#usage`; two links to `/guide` tapped one after the other during its slow redirect to `/guide/`, then Back; and from one site to another, where the page reports the site and the cookies it sees.
-- This check found two holes that the tests had not: root cause 6, and that pages without an `<html>` tag had no targets (Nova has no such element then; the `<body>` now stands in for it). Both have a test.
-- The first full test run found a leak in this change: a closed page's `location` went on listening to the navigation controller (`tests/memory-leaks-224.test.ts`). It now stops when the page is disposed. The numbers above are from the last full run, on the final code.
+- The same set-up on the merged code, with two tabs:
+  - A page that takes `#usage` out of its address while it loads, and one opened at `#install`: each in its place again after every tab switch.
+  - A page that takes `#usage` out after a tap on the link: still at "Usage" after Back from another page and after a tab switch. One more Back: at the top, where the link was tapped.
+  - `/old#install` to `/new#usage`, and the redirect from one site to another twice. The second visit made no request, ran as the site the page came from, and saw no cookie of the first.
+- The first check found two holes that the tests had not: root cause 6, and that pages without an `<html>` tag had no targets (Nova has no such element then; the `<body>` now stands in for it). Both have a test.
+- The first full test run found a leak in this change: a closed page's `location` went on listening to the navigation controller (`tests/memory-leaks-224.test.ts`). It now stops when the page is disposed. The numbers above are from the final code.
 - Not checked on a phone or tablet. The Android web bundle is not rebuilt.
 
 ## Known Limits
@@ -181,7 +212,6 @@ The ten test files with new or changed cases:
 - The page also follows a target that the reader's own tap has moved, for example by opening something above it.
 - A script that adds to `scrollY`, or goes to the top itself before it scrolls "back", ends up near the top, since `scrollY` reads 0.
 - After Stop, the next `#` link loads the page again, even if part of it is on screen.
-- `history.replaceState()` still costs a page its saved place. `claude/trusting-sanderson-30e669` fixes that.
 
 ## Found, Not Fixed
 All of these are older than this change.
