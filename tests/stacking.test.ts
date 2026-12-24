@@ -3,6 +3,7 @@ import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { DomTree } from '../src/browser/rendering/dom-tree';
 import type { DomDocument, DomElement } from '../src/browser/rendering/dom-tree';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
+import { DamageTracker } from '../src/browser/rendering/damage-tracker';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import type { PaintCommand } from '../src/browser/rendering/paint-engine';
 import type { PaintCmd } from '../src/browser/rendering/formatting/stacking';
@@ -558,6 +559,24 @@ describe('StackingContext', () => {
 
       const layers = paintEngine.getLayers();
       expect(layers.length).toBeGreaterThan(0);
+    });
+
+    it('a page with more commands than a call can take arguments still paints (long Wikipedia articles showed only their address)', () => {
+      const { doc } = buildDoc('<html><body><div id="a"></div></body></html>');
+      const many: PaintCmd[] = Array.from({ length: 300_000 }, () => ({ type: 'fillRect', params: [] }));
+      const { commands } = { commands: renderStackingContext(buildStackingContextTree(doc.htmlElement!), () => many) };
+      expect(commands.length).toBeGreaterThanOrEqual(300_000);
+    });
+
+    it('the layer list holds the page as it is, not one more copy of it per change', () => {
+      const { doc, tree } = buildDoc('<html><body><div id="a"></div></body></html>');
+      applyStyles(tree, tree.getElementById('a')!, { display: 'block', width: '50px', height: '50px', 'background-color': 'red' });
+      new LayoutEngine({ viewportWidth: 800, viewportHeight: 600, defaultFontSize: 16 }).layout(doc, tree);
+      const paintEngine = new PaintEngine({ width: 800, height: 600 });
+      paintEngine.paint(doc);
+      const { length } = paintEngine.getLayers();
+      for (let i = 0; i < 3; i++) paintEngine.paintIncremental(doc, new DamageTracker());
+      expect(paintEngine.getLayers()).toHaveLength(length);
     });
 
     it('backward compat: compositeFrame produces commands', () => {

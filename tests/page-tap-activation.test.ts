@@ -74,6 +74,18 @@ describe('BrowserWindowPage.activateAt', () => {
     expect(navigate).toHaveBeenCalledWith('https://example.com/dir/next.html');
   });
 
+  it('finds what is under the finger on a dense screen, where the canvas has several pixels per CSS px', async () => {
+    const { page } = await pageWith(await link('href="/n"'));
+    const { contentArea, browserEngine } = page as unknown as { contentArea: HTMLElement; browserEngine: { getPageLayoutEngine: unknown } };
+    const canvas = contentArea.querySelector('canvas')!;
+    canvas.width = canvas.height = 900;
+    canvas.dataset.density = '2.25';
+    const getElementAtPoint = vi.fn(() => null);
+    browserEngine.getPageLayoutEngine = () => ({ getElementAtPoint });
+    page.activateAt(100, 200);
+    expect(getElementAtPoint).toHaveBeenCalledWith(100, 200, 0);
+  });
+
   it('opens target=_blank links in a new tab', async () => {
     const { page, createTab, navigate } = await pageWith(await link('href="/n" target="_blank"'));
     page.activateAt(10, 10);

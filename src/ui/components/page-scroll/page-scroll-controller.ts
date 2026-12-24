@@ -1,5 +1,5 @@
 import type { IDisposable } from '../../../app/dependency-container';
-import { computeViewTransform } from '../find-bar/find-overlay';
+import { computeViewTransform, pageFrame } from '../find-bar/find-overlay';
 
 const PAGE_CANVAS = 'canvas:not(.nova-find-overlay):not(.nova-selection-overlay)';
 /** A wheel "line" and an arrow key step, in screen pixels (the page is scaled into the content area, so they are converted). */
@@ -231,7 +231,7 @@ class PageScrollController implements IDisposable {
   /** Screen pixels per page pixel: the bitmap is scaled into the content area. */
   private scaleOf(canvas: HTMLCanvasElement): number {
     const rect = canvas.getBoundingClientRect();
-    return computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }).scale || 1;
+    return computeViewTransform({ width: rect.width, height: rect.height }, pageFrame(canvas)).scale || 1;
   }
 
   // ── scrollbar ──────────────────────────────────────────────────────────────

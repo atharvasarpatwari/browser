@@ -50,6 +50,7 @@ import { LazyLoader } from '../rendering/lazy-loader';
 import { DomTree } from '../rendering/dom-tree';
 import { LayoutEngine } from '../rendering/layout-engine';
 import { PaintEngine } from '../rendering/paint-engine';
+import { hasCanvas } from '../rendering/text-raster';
 import { ResourcePrioritizer } from '../networking/resource-prioritizer';
 import { computeComputedStyles, computePseudoElementStyles, collectKeyframes, evaluatePrefersReducedMotion, setQuirksMode } from '../rendering/css5/cascade';
 import { makePseudoElement, applyCounterProperties, insideMarker, type Counters } from '../rendering/generated-content';
@@ -1685,10 +1686,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
         const res = await this.deps.resourceLoader.loadResource(absolute, 'document');
         if (res.error || !res.body) continue;
 
-        // Size the embedded frame from the iframe's laid-out box.
-        const layoutBox = this.deps.layoutEngine.getLayoutBox(iframe.domId);
-        const width = Math.max(1, Math.round(layoutBox?.width ?? 400));
-        const height = Math.max(1, Math.round(layoutBox?.height ?? 200));
+        // Size the embedded frame from the room inside the iframe's laid-out box: it is drawn there, and stretched if it has another size.
+        const box = this.deps.layoutEngine.getLayoutBox(iframe.domId);
+        const width = Math.max(1, Math.round(box ? box.width - box.borderLeft - box.borderRight - box.paddingLeft - box.paddingRight : 400));
+        const height = Math.max(1, Math.round(box ? box.height - box.borderTop - box.borderBottom - box.paddingTop - box.paddingBottom : 200));
 
         const imageData = this.renderNestedDocument(res.body, absolute, width, height);
         if (imageData) {
@@ -1705,8 +1706,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
 
   /**
    * Renders a standalone HTML document (iframe child page) through a fresh
-   * parse → style → layout → paint → rasterize sub-pipeline. Returns the
-   * rasterized ImageData sized to the given width/height, or null on failure.
+   * parse → style → layout → paint sub-pipeline. Returns its first screen of
+   * width × height CSS px, with the pixels of the screen, or null on failure.
    */
   private renderNestedDocument(
     body: string,
@@ -1741,7 +1742,15 @@ class PageRenderer implements IPageRenderer, IDisposable {
       layoutEngine.layout(doc, domTree, { viewportWidth: width, viewportHeight: height });
       paintEngine.updateConfig({ width, height, backgroundColor: '#ffffff' });
       paintEngine.paint(doc);
-      return paintEngine.rasterize();
+      if (!hasCanvas()) return paintEngine.rasterize();
+      // At most 16 million pixels (64 MB): a frame as tall as a long page is drawn less finely.
+      const density = Math.max(1, Math.min(this.dpr, Math.sqrt(2 ** 24 / (width * height))));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(width * density);
+      canvas.height = Math.round(height * density);
+      const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
+      paintEngine.drawTo(ctx, density);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height);
     } catch {
       return null;
     }

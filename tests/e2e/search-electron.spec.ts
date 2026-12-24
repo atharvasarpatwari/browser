@@ -312,6 +312,52 @@ test('text on a rendered page can be selected, copied, and searched from the rig
   await expect(page.locator('canvas.nova-selection-overlay')).toHaveCount(0);
 });
 
+test('on a dense screen the page has all the pixels of the screen; find, a selection and a click land on what is shown', async () => {
+  test.setTimeout(180_000);
+  nova = await launchNova(profile, '--force-device-scale-factor=2');
+  const { page } = nova;
+  const menu = page.locator('.nova-context-menu');
+  await openPage(page, `${site.origin}/select`);
+  const shown = await page.locator('.content-area canvas').first().evaluate((c: HTMLCanvasElement) => {
+    const { left, right, top, bottom } = c.getBoundingClientRect();
+    return { density: devicePixelRatio, canvas: [c.width, c.height], screen: [Math.round(right * 2) - Math.round(left * 2), Math.round(bottom * 2) - Math.round(top * 2)] };
+  });
+  expect(shown.density).toBe(2);
+  expect(shown.canvas).toEqual(shown.screen);
+
+  // Where the word is drawn (its dark pixels), and where find marks it: the same place.
+  const inked = (selector: string, dark: boolean) => page.locator(selector).first().evaluate((c: HTMLCanvasElement, wantDark) => {
+    const { data } = c.getContext('2d')!.getImageData(0, 0, c.width, c.height), k = c.getBoundingClientRect().width / c.width;
+    let [x0, y0, x1, y1] = [Infinity, Infinity, 0, 0];
+    for (let y = Math.round(380 / k); y < 440 / k; y++) for (let x = 0; x < 90 / k; x++) {
+      const i = (y * c.width + x) * 4;
+      if (wantDark ? data[i]! < 90 : data[i + 3]! > 0) { x0 = Math.min(x0, x * k); x1 = Math.max(x1, x * k); y0 = Math.min(y0, y * k); y1 = Math.max(y1, y * k); }
+    }
+    return { x0, y0, x1, y1 };
+  }, dark);
+  const word = await inked('.content-area canvas', true);
+  await page.keyboard.press('Control+f');
+  await page.locator('.nova-find-bar input[type="search"]').fill('Alpha');
+  await expect(page.locator('canvas.nova-find-overlay')).toBeVisible({ timeout: 15_000 });
+  const mark = await inked('canvas.nova-find-overlay', false);
+  expect(mark.x0).toBeLessThanOrEqual(word.x0 + 1);
+  expect(mark.x1).toBeGreaterThanOrEqual(word.x1 - 1);
+  expect(mark.y0).toBeLessThanOrEqual(word.y0 + 1);
+  expect(mark.y1).toBeGreaterThanOrEqual(word.y1 - 1);
+  expect(mark.x1 - mark.x0).toBeLessThan(2 * (word.x1 - word.x0));
+  await page.locator('.nova-find-bar input[type="search"]').press('Escape');
+
+  // A double click selects that word, and a right click finds it (and, on another page, the link that is there).
+  const at = await pagePointToClient(page, TEXT_AT);
+  await page.mouse.dblclick(at.x, at.y);
+  await page.mouse.click(at.x, at.y, { button: 'right' });
+  await expect(menu.getByText('Search Nova for “Alpha”')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await openPage(page, `${site.origin}/links`);
+  await rightClickPage(page, LINK_AT);
+  await expect(menu.getByText('Open link in new tab', { exact: true })).toBeVisible();
+});
+
 test('a long page scrolls with the wheel, the keys and the scrollbar; clicks land on what is shown; Back restores the place', async () => {
   test.setTimeout(240_000);
   nova = await launchNova(profile);
