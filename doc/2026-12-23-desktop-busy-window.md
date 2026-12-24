@@ -78,7 +78,7 @@ The real desktop app (`electron/main.cjs`, its preload and a production web bund
 
 Windows went into standby during one of these runs: about 20 s of sleep counted as a single missed answer.
 
-`doc/analytics.html` was loaded in a headless browser: no errors, its fixed numbers match the computed ones, and its search finds this log. Its entries match the files in `doc/` one to one (534).
+`doc/analytics.html` was loaded in a headless browser: no errors, its fixed numbers match the computed ones, and its search finds this log. Its entries match the files in `doc/` one to one.
 
 ## Known Limits
 - Work of more than about 30 s without a break still ends the window. No program can tell that from an endless loop.
