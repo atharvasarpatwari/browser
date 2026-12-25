@@ -889,6 +889,8 @@ class LayoutEngine implements ILayoutEngine {
       0, // height computed during layout
     );
     if (!bfcRoot) this.floatContext.takeFloatsFrom(oldFloatContext!);
+    const ownBox = this.layoutBoxes.get(parent.domId);
+    if (ownBox) ownBox.textRuns = undefined; // each run of loose text below adds its own
 
     let childY = contentY;
     let inlineRun: ClassifiedChild[] = [];
@@ -1379,7 +1381,11 @@ class LayoutEngine implements ILayoutEngine {
     }
 
     const totalHeight = ifc.finalize(this.measuringShrinkToFit ? 'start' : effectiveTextAlign(parent));
+    const box = this.layoutBoxes.get(parent.domId);
+    const before = box?.textRuns;
     this.populateTextRuns(parent, ifc, parentFontSize);
+    // The last text replaced the ones before it: of `text<div>…</div>more` only "more" was shown.
+    if (box?.textRuns && before && box.textRuns !== before) box.textRuns = [...before, ...box.textRuns];
     this.placeInlineBlocks(inlineBlocksFrom);
     return startY + (totalHeight && Math.max(totalHeight, parentLineHeight)); // 0: it holds nothing
   }

@@ -440,15 +440,12 @@ class TreeBuilder implements TreeBuilderContext {
   // CLOSE ELEMENT HELPERS
   // ─────────────────────────────────────────────────────────────────────────
 
+  /**
+   * "Close a p element": what is open inside the paragraph ends with it. Only the <p> was closed, so after
+   * `<p><b>text<table>` the table still went into the <b>, and so into the paragraph.
+   */
   closePElement(): void {
-    this.generateImpliedEndTags('p');
-    const stack = this.openElements.array;
-    for (let i = stack.length - 1; i >= 0; i--) {
-      if (stack[i]!.tagName === 'p') {
-        this.openElements.remove(stack[i]!);
-        break;
-      }
-    }
+    this.popCurrentNodeUntil('p');
   }
 
   closeTableCellElement(): void {
