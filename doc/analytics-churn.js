@@ -1,8 +1,8 @@
-// Auto-generated 2026-12-17 20:39 by doc/gen-analytics-churn.mjs — do not edit by hand.
+// Auto-generated 2026-12-25 10:10 by doc/gen-analytics-churn.mjs — do not edit by hand.
 // Lines added/removed per day from `git log --numstat` (merges, build output,
 // vendored code and lockfiles excluded). Re-run: node doc/gen-analytics-churn.mjs
 window.CODE_CHURN = {
-  generated: "2026-12-17 20:39",
+  generated: "2026-12-25 10:10",
   days: [
     {"date":"2026-07-08","commits":2,"files":100,"added":21039,"removed":0,"net":21039,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-07-10","commits":1,"files":9,"added":1340,"removed":2,"net":1338,"authors":["Atharva Sarpatwari"]},
@@ -117,6 +117,14 @@ window.CODE_CHURN = {
     {"date":"2026-12-13","commits":9,"files":15,"added":520,"removed":56,"net":464,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-12-15","commits":5,"files":20,"added":1069,"removed":50,"net":1019,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-12-16","commits":5,"files":85,"added":283,"removed":895,"net":-612,"authors":["Atharva Sarpatwari"]},
-    {"date":"2026-12-17","commits":12,"files":17,"added":438,"removed":114,"net":324,"authors":["Atharva Sarpatwari","Claude"]}
+    {"date":"2026-12-17","commits":12,"files":17,"added":438,"removed":114,"net":324,"authors":["Atharva Sarpatwari","Claude"]},
+    {"date":"2026-12-18","commits":3,"files":10,"added":418,"removed":48,"net":370,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-19","commits":1,"files":7,"added":419,"removed":26,"net":393,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-20","commits":17,"files":53,"added":4385,"removed":317,"net":4068,"authors":["Atharva Sarpatwari","Claude"]},
+    {"date":"2026-12-21","commits":2,"files":8,"added":232,"removed":7,"net":225,"authors":["Claude"]},
+    {"date":"2026-12-22","commits":12,"files":40,"added":2335,"removed":165,"net":2170,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-23","commits":25,"files":70,"added":3851,"removed":634,"net":3217,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-24","commits":13,"files":75,"added":3339,"removed":548,"net":2791,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-25","commits":5,"files":36,"added":1331,"removed":802,"net":529,"authors":["Atharva Sarpatwari"]}
   ]
 };
