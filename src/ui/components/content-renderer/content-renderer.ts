@@ -1,4 +1,7 @@
 import type { IDisposable } from '../../../app/dependency-container';
+import type { IPaintEngine } from '../../../browser/rendering/paint-engine';
+import { forgetPictures } from '../../../browser/rendering/canvas-painter';
+import { hasCanvas } from '../../../browser/rendering/text-raster';
 
 interface ContentRenderOptions {
   readonly baseUrl?: string;
@@ -13,6 +16,8 @@ interface IContentRenderer extends IDisposable {
   setBrandName(name: string): void;
   setLinkHoverHandler(handler: (url: string | null) => void): void;
   renderHtml(html: string, options?: ContentRenderOptions): void;
+  /** Shows the page `paint` has, drawn at the screen's full resolution. False without a 2D canvas (tests): use renderFromImageData. */
+  renderPage?(paint: IPaintEngine, freshCanvas?: boolean): boolean;
   renderFromImageData(imageData: ImageData, freshCanvas?: boolean): void;
   renderSearchResults(query: string, searchUrl: string, results: readonly SearchResult[]): void;
   renderError(title: string, message: string, url?: string): void;
@@ -78,36 +83,45 @@ class ContentRenderer implements IContentRenderer {
     }
   }
 
+  renderPage(paint: IPaintEngine, freshCanvas = false): boolean {
+    if (!this.container || !hasCanvas()) return false;
+    const canvas = this.pageCanvas(freshCanvas);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return false;
+    // The pixels the screen has there: one more or less, and the canvas would be stretched to fit, and blurred.
+    const density = window.devicePixelRatio || 1, box = canvas.getBoundingClientRect(), page = paint.getConfig();
+    const width = Math.round(box.right * density) - Math.round(box.left * density) || Math.round(page.width * density);
+    const height = Math.round(box.bottom * density) - Math.round(box.top * density) || Math.round(page.height * density);
+    if (canvas.width !== width) canvas.width = width; // setting it empties the canvas, even to the same size
+    if (canvas.height !== height) canvas.height = height;
+    canvas.dataset.density = String(density); // for pageFrame()
+    canvas.oncontextrestored = () => { forgetPictures(); this.renderPage(paint); }; // the graphics chip was needed elsewhere, and the canvas came back empty
+    paint.drawTo(ctx, density);
+    return true;
+  }
+
   renderFromImageData(imageData: ImageData, freshCanvas = false): void {
     if (!this.container) return;
+    const canvas = this.pageCanvas(freshCanvas);
+    canvas.width = imageData.width;
+    canvas.height = imageData.height;
+    canvas.getContext('2d')?.putImageData(imageData, 0, 0);
+  }
 
-    // Reuse the existing canvas when the page is only being repainted in place
-    // (e.g. per-frame animation updates). A fresh canvas is created on
-    // navigation so consumers can detect a new page by element identity.
-    const existing = this.container.querySelector('canvas');
-    const canvas = existing && !freshCanvas
-      ? existing
-      : null;
-
-    if (!canvas) {
-      // Everything but a video playing over the page, which has just finished loading: taken out, it stops and leaves fullscreen.
-      for (const c of [...this.container.childNodes]) if ((c as Element).className !== 'nova-video-player') c.remove();
-    }
-
-    const target = canvas ?? (() => {
-      const el = document.createElement('canvas');
-      el.width = imageData.width;
-      el.height = imageData.height;
-      el.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#fff;display:block;';
-      this.container!.appendChild(el);
-      return el;
-    })();
-
-    target.width = imageData.width;
-    target.height = imageData.height;
-    const ctx = target.getContext('2d');
-    if (!ctx) return;
-    ctx.putImageData(imageData, 0, 0);
+  /**
+   * The canvas that shows the page. It is reused when the page is only being repainted in place (e.g. per-frame animation
+   * updates); a fresh one is made on navigation, so consumers can detect a new page by element identity.
+   */
+  private pageCanvas(fresh: boolean): HTMLCanvasElement {
+    const container = this.container!;
+    const existing = container.querySelector('canvas');
+    if (existing && !fresh) return existing;
+    // Everything but a video playing over the page, which has just finished loading: taken out, it stops and leaves fullscreen.
+    for (const c of [...container.childNodes]) if ((c as Element).className !== 'nova-video-player') c.remove();
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#fff;display:block;';
+    container.appendChild(canvas);
+    return canvas;
   }
 
   renderSearchResults(query: string, searchUrl: string, results: readonly SearchResult[]): void {

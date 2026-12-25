@@ -46,6 +46,12 @@ const CASES: Array<[string, string, string]> = [
   ['canvas width:100%', '<div style="width:442px"><canvas id="v" style="width:100%"></canvas></div>', '442x221'],
   ['unloaded img width:100% follows its attributes', '<div style="width:442px"><img id="v" width="300" height="150" style="width:100%"></div>', '442x221'],
   ['unloaded img width:100% in a column', '<div style="width:442px;display:flex;flex-direction:column"><img id="v" width="300" height="150" style="width:100%"></div>', '442x221'],
+  // A box that is as wide as its text is laid out twice: to find its width, where a percentage counts as auto (150 px tall), and for real.
+  // With the first height kept for the second layout, the text lay over the video.
+  ...['float:left', 'display:inline-block', 'position:absolute', 'display:table-cell'].flatMap((box) => ['flex;flex-direction:column', 'grid'].flatMap((kind) => [
+    ['video', '<video style="width:100%"></video>'], ['box around a video', '<div><video style="width:100%;display:block"></video></div>'],
+  ].map(([what, item]): [string, string, string] => [`width:100%, above a text: a ${what} in a ${kind.split(';')[0]} in a box with ${box}`,
+    `<div style="width:400px;position:relative"><div style="${box}"><div id="v" style="display:${kind}">${item}<p style="margin:0;height:20px;overflow:hidden">${'a long text '.repeat(12)}</p></div></div></div>`, '400x220']))),
 ];
 
 // Tap-to-play (doc/2026-12-22-nova-tap-to-play-video.md): a tap finds its <video> and media URL; the poster is drawn.

@@ -1,9 +1,11 @@
 package com.nova.browser.ui.components
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.net.Uri
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -14,18 +16,14 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebSettingsCompat
@@ -56,21 +54,9 @@ fun EngineWebView(
     modifier: Modifier = Modifier
 ) {
     // Fullscreen video (the tap-to-play player in browser-window.ts). WebView only offers it when the
-    // client shows its view. The dialog covers the app, and Back dismisses it, which asks the page to exit.
+    // client shows its view (onShowCustomView below). Back asks the page to leave it.
     var fullscreen by remember { mutableStateOf<Pair<View, WebChromeClient.CustomViewCallback>?>(null) }
-    fullscreen?.let { (view, callback) ->
-        Dialog(
-            onDismissRequest = { callback.onCustomViewHidden() },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            // The system bars stay hidden while the dialog is up; black shows where it doesn't reach (a camera cutout).
-            (LocalView.current.parent as? DialogWindowProvider)?.window?.run {
-                setDimAmount(1f)
-                WindowCompat.getInsetsController(this, decorView).hide(WindowInsetsCompat.Type.systemBars())
-            }
-            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-        }
-    }
+    BackHandler(enabled = fullscreen != null) { fullscreen?.second?.onCustomViewHidden() }
 
     AndroidView(
         modifier = modifier,
@@ -167,12 +153,30 @@ fun EngineWebView(
                 }
 
                 webChromeClient = object : WebChromeClient() {
+                    /**
+                     * Into the window right here, not by Compose a frame later (a Dialog): a view without a
+                     * window makes the page count as hidden. WebView then stops the video and restarts it,
+                     * which took over 13 s on a slow server, and stops keeping the screen on afterwards.
+                     */
                     override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                        (rootView as ViewGroup).addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                         fullscreen = view to callback
+                        coverApp(true)
                     }
 
                     override fun onHideCustomView() {
+                        fullscreen?.first?.let { (it.parent as? ViewGroup)?.removeView(it) }
                         fullscreen = null
+                        coverApp(false)
+                    }
+
+                    /** Behind a fullscreen video: no system bars, and the app is out of a screen reader's reach. */
+                    private fun coverApp(covered: Boolean) {
+                        val window = (context as Activity).window
+                        val bars = WindowCompat.getInsetsController(window, window.decorView)
+                        if (covered) bars.hide(WindowInsetsCompat.Type.systemBars()) else bars.show(WindowInsetsCompat.Type.systemBars())
+                        window.findViewById<View>(android.R.id.content).importantForAccessibility =
+                            if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                     }
 
                     override fun onConsoleMessage(msg: ConsoleMessage): Boolean {

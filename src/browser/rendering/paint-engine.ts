@@ -12,8 +12,9 @@ import {
   type StackingContext,
   type PaintCmd,
 } from './formatting/stacking';
-import { buildRenderObject, sortByPaintOrder, type RenderObject } from './render-tree';
 import { Rasterizer, isParsableColor, parseColor } from './rasterizer';
+import { drawList, toDrawList, type DrawItem } from './canvas-painter';
+import { hasCanvas } from './text-raster';
 import { cssImageFor, firstCssUrl, tintThroughMask, type CssImage } from './css-images';
 import { GpuRasterizer } from './gpu/gpu-rasterizer';
 import { LayerCompositor } from './compositing/layer-compositor';
@@ -35,7 +36,7 @@ function splitLayers(value: string): string[] {
   return out;
 }
 import { parseBackgrounds } from './enhanced-backgrounds';
-import { parseBorders, parseBorderRadius, renderBorderSide } from './borders-enhanced';
+import { noBorders, parseBorders, parseBorderRadius, renderBorderSide } from './borders-enhanced';
 import { parseBoxShadow, parseTextShadow } from './shadows';
 import { parseFilter } from './css-filters';
 import { parseClipPath, parseMask } from './clip-mask';
@@ -94,7 +95,10 @@ interface FrameCompositedEvent extends PaintEvent {
 
 type PaintEventUnion = LayerPaintedEvent | FrameCompositedEvent;
 
-/** The tallest page rasterised (rows): 1920 × 16,384 × 4 bytes ≈ 126 MB. Content below it cannot be scrolled to. */
+/**
+ * The tallest page rasterised (rows): 1920 × 16,384 × 4 bytes ≈ 126 MB. Content below it cannot be scrolled to. Only where
+ * there is no canvas to draw on (drawTo), as in tests.
+ */
 const MAX_PAGE_HEIGHT = 16_384;
 
 interface PaintConfig {
@@ -136,8 +140,10 @@ interface IPaintEngine extends IDisposable {
   compositeFrame(): PaintCommand[];
   rasterize(): ImageData;
   rasterizeAsync(): Promise<ImageData>;
+  /** Draws what the canvas shows of the page as scrolled, at `density` device pixels per CSS px: what `rasterize()` paints, but sharp. */
+  drawTo(ctx: CanvasRenderingContext2D, density: number): void;
   resize(width: number, height: number): void;
-  /** Scrolls the page to `y` (clamped to the document); returns where it ended up. Takes effect on the next `rasterize()`. */
+  /** Scrolls the page to `y` (clamped to the document); returns where it ended up. Takes effect on the next drawing. */
   setScroll(y: number): number;
   getScroll(): PageScroll;
   getConfig(): PaintConfig;
@@ -152,6 +158,10 @@ let _layerSeq = 0;
 function nextLayerId(): string {
   return `layer-${(++_layerSeq).toString(36)}`;
 }
+
+/** Differs after every layout: a change anywhere gives the body a new box, unless it hides the body or is on the root itself. */
+const layoutState = (document: DomDocument, root: DomElement): readonly unknown[] =>
+  [document, document.bodyElement?.layoutBox, document.bodyElement?.computedStyle, root.computedStyle];
 
 /**
  * CSS Backgrounds §2.11.2: the canvas (everything below a short page) takes the root
@@ -251,11 +261,17 @@ class PaintEngine implements IPaintEngine {
   private readonly layers: PaintLayer[] = [];
   private readonly eventListeners = new Map<PaintEventType, Set<(e: PaintEventUnion) => void>>();
   private stackingTree: StackingContext | null = null;
-  private renderTree: RenderObject | null = null;
+  /** The page's elements in document order; the layout they and the painting order were worked out from; whether any was animated. */
+  private elements: DomElement[] = [];
+  private surveyed: readonly unknown[] = [];
+  private animated = false;
   private readonly elementCommands = new Map<DomElement, PaintCommand[]>();
   /** The box and text runs each element's cached commands were recorded from (their coordinates are absolute). */
-  private readonly recordedGeometry = new WeakMap<DomElement, { x: number; y: number; w: number; h: number; runs: unknown }>();
-  private rasterizer: Rasterizer | GpuRasterizer;
+  private readonly recordedGeometry = new WeakMap<DomElement, { x: number; y: number; w: number; h: number; runs: unknown; pieces: unknown }>();
+  /** Made when first used: with a canvas to draw on it never is, and it holds a screenful of pixels. */
+  private rasterizer: Rasterizer | GpuRasterizer | null = null;
+  /** The page for drawTo(), made once per change: what scrolls, and the fixed boxes over it. */
+  private drawn: { readonly page: DrawItem[]; readonly fixed: DrawItem[] } | null = null;
   private scrollY = 0;
   private document: DomDocument | null = null;
   private documentHeight = 0;
@@ -286,12 +302,11 @@ class PaintEngine implements IPaintEngine {
 
   constructor(config?: Partial<PaintConfig>) {
     this.config = { ...DEFAULT_PAINT_CONFIG, ...config };
-    this.rasterizer = this.createRasterizer();
   }
 
   paint(document: DomDocument, config?: Partial<PaintConfig>): void {
     if (config) this.config = { ...this.config, ...config };
-    this.layers.length = 0;
+    this.outdated();
     this.elementCommands.clear();
 
     // Build the stacking context tree
@@ -299,27 +314,37 @@ class PaintEngine implements IPaintEngine {
     if (!root) return;
 
     this.document = document;
-    this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
-    this.renderTree = buildRenderObject(root);
-    this.documentHeight = measureDocumentHeight(document);
+    this.survey(document, root);
     this.canvasBackground = propagatedCanvasBackground(document);
-    this.fullFrameStale = true;
 
     // Build compositing layer tree from stacking context
     if (this.layerCompositor) {
       this.layerTree = LayerTree.fromStackingContext(
-        this.stackingTree,
+        this.stackingTree!,
         this.layerPromoter,
         { enableTiling: true, tileThreshold: 512 },
       );
     }
 
-    // Also build a flat list of PaintLayers for backward compat (getLayers/getLayerById)
-    this.buildFlatLayers(root);
+    for (const el of this.elements) this.getElementPaintCommands(el);
+    this.fillContexts(this.stackingTree!);
 
     // Clear all paint-dirty flags so incremental paint knows what changed
     this.clearAllPaintDirty(root);
   }
+
+  /** Works out everything that follows from the layout: painting order, height, the elements and which of them are fixed. */
+  private survey(document: DomDocument, root: DomElement): void {
+    this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
+    this.documentHeight = measureDocumentHeight(document);
+    this.elements = [];
+    this.collectElements(root, this.elements);
+    this.fixedElements = new Set(this.elements.filter(isInFixedBox));
+    this.surveyed = layoutState(document, root);
+    this.animated = this.elements.some(this.isAnimated);
+  }
+
+  private isAnimated = (el: DomElement): boolean => (this._opacityResolver?.(el) ?? this._transformResolver?.(el) ?? null) !== null;
 
   private clearAllPaintDirty(node: DomElement): void {
     node._dirtyPaint = false;
@@ -342,19 +367,18 @@ class PaintEngine implements IPaintEngine {
     if (!root) return paintDamage;
 
     this.document = document;
-    this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
-    this.renderTree = buildRenderObject(root);
-    this.documentHeight = measureDocumentHeight(document);
+    // A picture has arrived, a field was filled in: nothing was laid out and nothing is animated, so what follows from the
+    // layout still holds. Worked out again for each photo, it was half of a redraw on NPR.
+    const same = layoutState(document, root).every((v, i) => v === this.surveyed[i]) && !this.animated && !this.elements.some(this.isAnimated);
+    if (!same) this.survey(document, root);
     this.canvasBackground = propagatedCanvasBackground(document);
-    this.fullFrameStale = true;
+    this.outdated();
 
-    const allElements: DomElement[] = [];
-    this.collectElements(root, allElements);
-    const currentElements = new Set(allElements);
-
-    for (const el of allElements) {
+    for (const el of this.elements) {
+      if (same && !el._dirtyPaint) continue;
       const lb = el.layoutBox;
       if (!lb || lb.width === 0 && lb.height === 0) {
+        this.elementCommands.delete(el); // a text that a script emptied stayed on the page
         continue;
       }
       const cached = this.elementCommands.get(el);
@@ -362,7 +386,7 @@ class PaintEngine implements IPaintEngine {
       // not paint-dirty. A flex item shifted by a sibling inserted before it kept its old commands: NPR's
       // "Newsletters" stayed where it was and the "Sign In" put in its place was drawn over it.
       const was = this.recordedGeometry.get(el);
-      const moved = !!was && (was.x !== lb.x || was.y !== lb.y || was.w !== lb.width || was.h !== lb.height || was.runs !== lb.textRuns);
+      const moved = !!was && (was.x !== lb.x || was.y !== lb.y || was.w !== lb.width || was.h !== lb.height || was.runs !== lb.textRuns || was.pieces !== lb.pieces);
       if (cached && !el._dirtyPaint && !moved) {
         continue;
       }
@@ -374,19 +398,36 @@ class PaintEngine implements IPaintEngine {
       el._dirtyPaint = false;
     }
 
-    for (const [el] of this.elementCommands) {
-      if (!currentElements.has(el)) this.elementCommands.delete(el);
+    if (!same) {
+      const present = new Set(this.elements);
+      for (const el of this.elementCommands.keys()) if (!present.has(el)) this.elementCommands.delete(el);
     }
 
-    this.buildFlatLayers(root);
+    this.fillContexts(this.stackingTree!);
 
     if (!paintDamage.isEmpty()) paintDamage.compact();
     return paintDamage;
   }
 
+  /** Everything made from the page as it was: the bitmap, the draw list and the layers. */
+  private outdated(): void {
+    this.fullFrameStale = true;
+    this.drawn = null;
+    this.layers.length = 0;
+  }
+
   /**
-   * Build a flat layer list for backward-compatible getLayers/getLayerById.
-   * This traverses the DOM in document order, same as before.
+   * Gives each stacking context the commands of the element that forms it. The tree is new after every paint, so elements
+   * that did not change need this too: animated groups painted nothing after the first two frames.
+   */
+  private fillContexts(ctx: StackingContext): void {
+    ctx.bgCommands = this.getElementPaintCommands(ctx.element);
+    for (const child of ctx.children) this.fillContexts(child);
+  }
+
+  /**
+   * The flat layer list, in document order. Only tests ask for it, so it is made when they do: made after every change, it
+   * cost a tenth of a second on a news page and was never emptied.
    */
   private buildFlatLayers(root: DomElement): void {
     // Background layer
@@ -404,8 +445,6 @@ class PaintEngine implements IPaintEngine {
 
     const allElements: DomElement[] = [];
     this.collectElements(root, allElements);
-    this.fixedElements = new Set(allElements.filter(isInFixedBox));
-
     for (const el of allElements) {
       this.paintElement(el);
     }
@@ -425,11 +464,13 @@ class PaintEngine implements IPaintEngine {
   }
 
   getLayers(): readonly PaintLayer[] {
+    const root = this.document?.htmlElement ?? this.document?.bodyElement;
+    if (this.layers.length === 0 && root) this.buildFlatLayers(root);
     return [...this.layers];
   }
 
   getLayerById(id: string): PaintLayer | null {
-    return this.layers.find(l => l.id === id) ?? null;
+    return this.getLayers().find(l => l.id === id) ?? null;
   }
 
   /** `part`: 'page' leaves out fixed boxes, 'fixed' draws only them (no background). */
@@ -438,7 +479,8 @@ class PaintEngine implements IPaintEngine {
     const allCommands: PaintCommand[] = part === 'fixed' ? [] : [
       { type: 'clearRect', params: [0, 0, this.config.width, height] },
       { type: 'setFillStyle', params: [this.canvasBackground ?? this.config.backgroundColor] },
-      { type: 'fillRect', params: [0, 0, this.config.width, height] },
+      // One px more than the page: the window it is shown in can be 0.7 px higher.
+      { type: 'fillRect', params: [0, 0, this.config.width + 1, height + 1] },
     ];
 
     if (this.stackingTree) {
@@ -447,14 +489,13 @@ class PaintEngine implements IPaintEngine {
       // the animated cards on httpforever (opacity makes them contexts) went into the fixed
       // overlay, opaque, and covered their own text on every frame after the first.
       const include = part === 'all' ? undefined : (el: DomElement) => this.fixedElements.has(el) === (part === 'fixed');
-      const ctxCommands = renderStackingContext(this.stackingTree, (el) => {
+      renderStackingContext(this.stackingTree, (el) => {
         if (include && !include(el)) return [];
         return this.getElementPaintCommands(el);
-      }, include);
-      allCommands.push(...(ctxCommands as PaintCommand[]));
+      }, include, allCommands);
     } else {
       // Fallback: flat sort (shouldn't happen but safe)
-      const sortedLayers = [...this.layers].sort((a, b) => a.zIndex - b.zIndex);
+      const sortedLayers = [...this.getLayers()].sort((a, b) => a.zIndex - b.zIndex);
       for (const layer of sortedLayers) {
         if (layer.opacity <= 0) continue;
 
@@ -487,8 +528,8 @@ class PaintEngine implements IPaintEngine {
    * is not simply shifted.
    */
   rasterize(): ImageData {
-    const height = this.rasterHeight();
-    if (height <= this.config.height) return this.rasterizer.rasterize(this.compositeFrame());
+    const height = Math.min(MAX_PAGE_HEIGHT, this.rasterHeight());
+    if (height <= this.config.height) return this.software().rasterize(this.compositeFrame());
 
     if (this.fullFrameStale || !this.fullFrame || this.fullFrame.height !== height) {
       // Software, always: a GpuRasterizer's sync rasterize() returns its software fallback's pixels anyway, and
@@ -503,27 +544,37 @@ class PaintEngine implements IPaintEngine {
       this.fullFrameStale = false;
     }
     const { width } = this.fullFrame;
-    const from = this.getScroll().y * width * 4;
+    const from = Math.min(this.getScroll().y, height - this.config.height) * width * 4;
     const frame = new ImageData(this.fullFrame.data.slice(from, from + this.config.height * width * 4), width, this.config.height);
     if (this.fixedOverlay) blendOver(frame.data, this.fixedOverlay.data);
     return frame;
   }
 
-  /** Rows rasterised: the document's height, at least the viewport and at most MAX_PAGE_HEIGHT. */
+  drawTo(ctx: CanvasRenderingContext2D, density: number): void {
+    // On a page that doesn't scroll, fixed boxes keep their place in the painting order.
+    const split = this.fixedElements.size > 0 && this.maxScroll() > 0;
+    this.drawn ??= { page: toDrawList(this.compositeFrame(split ? 'page' : 'all')), fixed: split ? toDrawList(this.compositeFrame('fixed')) : [] };
+    ctx.fillStyle = this.config.backgroundColor;
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    drawList(ctx, this.drawn.page, density, this.getScroll().y);
+    drawList(ctx, this.drawn.fixed, density, 0);
+  }
+
+  /** Rows the page has: the document's height, at least the viewport and, without a canvas to draw on, at most MAX_PAGE_HEIGHT. */
   private rasterHeight(): number {
-    return Math.min(MAX_PAGE_HEIGHT, Math.max(this.config.height, Math.ceil(this.documentHeight)));
+    return Math.min(hasCanvas() ? Infinity : MAX_PAGE_HEIGHT, Math.max(this.config.height, Math.ceil(this.documentHeight)));
   }
 
   async rasterizeAsync(): Promise<ImageData> {
     const commands = this.compositeFrame();
-    return this.rasterizer.rasterizeAsync(commands);
+    return this.software().rasterizeAsync(commands);
   }
 
   resize(width: number, height: number): void {
     this.config = { ...this.config, width, height };
     this.replaceRasterizer();
     this.tall = null;
-    this.fullFrameStale = true;
+    this.outdated();
   }
 
   setScroll(y: number): number {
@@ -549,7 +600,7 @@ class PaintEngine implements IPaintEngine {
 
   updateConfig(config: Partial<PaintConfig>): void {
     this.config = { ...this.config, ...config };
-    this.fullFrameStale = true;
+    this.outdated();
     if ('hardwareAcceleration' in config || 'width' in config || 'height' in config) {
       this.replaceRasterizer();
       this.tall = null;
@@ -558,8 +609,12 @@ class PaintEngine implements IPaintEngine {
 
   /** A replaced GpuRasterizer's GPU buffers are freed only by dispose(), never by garbage collection. */
   private replaceRasterizer(): void {
-    if ('dispose' in this.rasterizer) (this.rasterizer as GpuRasterizer).dispose();
-    this.rasterizer = this.createRasterizer();
+    if (this.rasterizer && 'dispose' in this.rasterizer) this.rasterizer.dispose();
+    this.rasterizer = null;
+  }
+
+  private software(): Rasterizer | GpuRasterizer {
+    return (this.rasterizer ??= this.createRasterizer());
   }
 
   private createRasterizer(height: number = this.config.height, gpu = this.config.hardwareAcceleration): Rasterizer | GpuRasterizer {
@@ -602,23 +657,23 @@ class PaintEngine implements IPaintEngine {
 
   /**
    * Generate paint commands for a single element (background, borders, text).
-   * Also populates bgCommands on the stacking context if the element forms one.
    */
   private getElementPaintCommands(node: DomElement): PaintCommand[] {
     const cached = this.elementCommands.get(node);
-    if (cached) {
-      this.syncStackingBgCommands(node, cached);
-      return cached;
-    }
+    if (cached) return cached;
 
     let commands: PaintCommand[] = [];
     const style = node.computedStyle ?? new Map();
-    const layoutBox: LayoutBox | null = (node as { layoutBox: LayoutBox | null }).layoutBox ?? null;
+    const whole: LayoutBox | null = (node as { layoutBox: LayoutBox | null }).layoutBox ?? null;
     // visibility is inherited, so a visible child of a hidden parent still paints itself.
     const visible = style.get('visibility') !== 'hidden' && style.get('visibility') !== 'collapse';
-    const outerClip = visible && layoutBox ? clipFromAncestors(node) : null;
+    const outerClip = visible && whole ? clipFromAncestors(node) : null;
 
-    if (layoutBox && layoutBox.width > 0 && layoutBox.height > 0 && visible && outerClip !== EMPTY_CLIP) {
+    // A table row paints only its background (its cells draw the lines), and most rows have none.
+    const emptyRow = /^table-(row|header|footer)/.test(style.get('display') ?? '')
+      && ['background-color', 'background-image', 'background'].every((p) => /^(transparent|none)?$/.test(style.get(p) ?? ''));
+    const boxes = whole && visible && !emptyRow && outerClip !== EMPTY_CLIP ? (whole.pieces ?? [whole]).filter((b) => b.width > 0 && b.height > 0) : [];
+    for (const [nth, layoutBox] of boxes.entries()) {
       const bx = layoutBox.x + layoutBox.borderLeft;
       const by = layoutBox.y + layoutBox.borderTop;
       const bw = layoutBox.width - layoutBox.borderLeft - layoutBox.borderRight;
@@ -631,26 +686,27 @@ class PaintEngine implements IPaintEngine {
         commands.push({ type: 'beginClipShape', params: [layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height] });
       }
 
-      // ── Box shadow: behind the element (before its background), around its border box ──
-      // It was painted after the background and over the whole padding box, so the shadow colour
-      // veiled the element itself.
-      const boxShadowVal = style.get('box-shadow');
-      if (boxShadowVal && boxShadowVal !== 'none') {
-        for (const shadow of parseBoxShadow(boxShadowVal)) {
-          if (!shadow.inset) {
-            commands.push({ type: 'applyBoxShadow', params: [shadow, layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height] });
-          }
-        }
-      }
-
-      // Rounded corners (border-radius) clip this element's background and borders. The radius was
+      // Rounded corners (border-radius) clip this element's background and borders, and round its shadow. The radius was
       // only sent when the element had a border, never cleared, and the rasterizer ignored it, so
       // every rounded button, card and radio button painted square.
-      const borderInfo = parseBorders(style, layoutBox.width, layoutBox.height);
+      const borderInfo = parseBorders(layoutBox.borders ?? style, layoutBox.width, layoutBox.height);
+      // No side line and no round corners where a line break cuts an inline box (box-decoration-break: slice).
+      const cut = noBorders();
+      if (nth > 0) Object.assign(borderInfo, { left: cut.left, radius: { ...borderInfo.radius, topLeft: cut.radius.topLeft, bottomLeft: cut.radius.topLeft } });
+      if (nth < boxes.length - 1) Object.assign(borderInfo, { right: cut.right, radius: { ...borderInfo.radius, topRight: cut.radius.topRight, bottomRight: cut.radius.topRight } });
       const hasRadius = borderInfo.radius.topLeft.w > 0 || borderInfo.radius.topRight.w > 0 ||
         borderInfo.radius.bottomLeft.w > 0 || borderInfo.radius.bottomRight.w > 0;
       if (hasRadius) {
         commands.push({ type: 'setBorderRadius', params: [borderInfo.radius, layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height] });
+      }
+
+      // ── Box shadow: behind the element (before its background), around its border box ──
+      // It was painted after the background and over the whole padding box, so the shadow colour
+      // veiled the element itself.
+      const boxShadowVal = style.get('box-shadow');
+      const boxShadows = boxShadowVal && boxShadowVal !== 'none' ? parseBoxShadow(boxShadowVal) : [];
+      for (const shadow of boxShadows) {
+        if (!shadow.inset) commands.push({ type: 'applyBoxShadow', params: [shadow, layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height] });
       }
 
       // ── Background (enhanced with gradients + multi-layer) ────────────
@@ -744,22 +800,27 @@ class PaintEngine implements IPaintEngine {
           { w: borderInfo.left.width, x: layoutBox.x, y: layoutBox.y + borderInfo.top.width, rw: borderInfo.left.width, rh: layoutBox.height - borderInfo.top.width - borderInfo.bottom.width, color: colorToString(borderInfo.left.color), style: borderInfo.left.style },
           { w: borderInfo.right.width, x: layoutBox.x + layoutBox.width - borderInfo.right.width, y: layoutBox.y + borderInfo.top.width, rw: borderInfo.right.width, rh: layoutBox.height - borderInfo.top.width - borderInfo.bottom.width, color: colorToString(borderInfo.right.color), style: borderInfo.right.style },
         ];
-        // A rounded border in one colour and style is drawn as a ring (outer rounded box minus the
-        // inner one). Four straight strips clipped to the rounded box left only stubs: radio
-        // buttons became four dashes.
+        // A rounded border is drawn as a ring (outer rounded box minus the inner one): four straight strips clipped to
+        // the rounded box left only stubs, radio buttons became four dashes. So is one whose colour changes at a corner:
+        // a ring for each colour, with its sides up to the diagonals of their corners. Menu arrows are made of that.
         const t = borderInfo.top, rt = borderInfo.right, b = borderInfo.bottom, lf = borderInfo.left;
-        const uniform = hasRadius && [rt, b, lf].every((sd) => colorToString(sd.color) === colorToString(t.color) && sd.style === t.style)
-          && t.style !== 'dashed' && t.style !== 'dotted';
-        if (uniform) {
-          commands.push({ type: 'setFillStyle', params: [colorToString(t.color)] });
-          commands.push({ type: 'fillRoundedRing', params: [borderInfo.radius, layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height, t.width, rt.width, b.width, lf.width] });
+        const [top, bottom, left, right] = borderSides as [typeof borderSides[0], typeof borderSides[0], typeof borderSides[0], typeof borderSides[0]];
+        const broken = (s: typeof top): boolean => s.style === 'dashed' || s.style === 'dotted';
+        const asRing = hasRadius || [top, bottom].some((h) => [left, right].some((v) => h.w > 0 && v.w > 0 && h.color !== v.color));
+        const around = [top, right, bottom, left].map((s) => (s.w > 0 && !broken(s) ? s.color : null));
+        for (const color of asRing ? new Set(around) : []) {
+          if (color === null) continue;
+          const only = [top, right, bottom, left].every((s, i) => s.w <= 0 || around[i] === color) ? undefined : around.map((c) => c === color);
+          commands.push({ type: 'setFillStyle', params: [color] });
+          commands.push({ type: 'fillRoundedRing', params: [borderInfo.radius, layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height, t.width, rt.width, b.width, lf.width, only] });
         }
-        for (const s of uniform ? [] : borderSides) {
-          if (s.w <= 0) continue;
-          if (s.style === 'dashed' || s.style === 'dotted') {
+        const frame = [layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height, t.width, b.width, lf.width, rt.width];
+        for (const [i, s] of borderSides.entries()) {
+          if (s.w <= 0 || (asRing && !broken(s))) continue;
+          if (broken(s)) {
             commands.push({ type: 'setFillStyle', params: [s.color] });
             const dashLen = s.style === 'dotted' ? s.w : s.w * 3;
-            const gapLen = s.w * 2;
+            const gapLen = s.style === 'dotted' ? s.w : s.w * 2;
             const isHoriz = s.rw > s.rh;
             const total = isHoriz ? s.rw : s.rh;
             for (let start = 0; start < total; start += dashLen + gapLen) {
@@ -771,7 +832,7 @@ class PaintEngine implements IPaintEngine {
             }
           } else {
             commands.push({ type: 'setFillStyle', params: [s.color] });
-            commands.push({ type: 'fillRect', params: [s.x, s.y, s.rw, s.rh] });
+            commands.push({ type: 'fillRect', params: [s.x, s.y, s.rw, s.rh, frame, i] }); // the last two for canvas-painter's borderSide()
           }
         }
       }
@@ -879,11 +940,11 @@ class PaintEngine implements IPaintEngine {
       commands.push(...paintControlContent(node, layoutBox, style));
 
       // ── Text runs (actual text content from inline formatting context) ───
-      const textRuns = layoutBox.textRuns;
+      const textRuns = nth === boxes.length - 1 ? whole!.textRuns : undefined; // over the background of every piece
       if (textRuns && textRuns.length > 0) {
         const textShadowVal = style.get('text-shadow');
         const textShadows = textShadowVal ? parseTextShadow(textShadowVal) : [];
-        const ellipsisAt = ellipsisEdge(layoutBox, style);
+        const ellipsisAt = ellipsisEdge(whole!, style);
         const ellipsized = ellipsisAt !== null ? ellipsizeRuns(textRuns, ellipsisAt) : null;
         for (let ri = 0; ri < textRuns.length; ri++) {
           let run = textRuns[ri]!;
@@ -943,13 +1004,11 @@ class PaintEngine implements IPaintEngine {
       if (style.get('display') === 'list-item' && style.get('list-style-position') !== 'inside') commands.push(...listMarkerCommands(node, layoutBox, style));
 
       // ── Inset box shadows (after content) ─────────────────────────────
-      if (boxShadowVal && boxShadowVal !== 'none') {
-        const shadows = parseBoxShadow(boxShadowVal);
-        for (const shadow of shadows) {
-          if (shadow.inset) {
-            commands.push({ type: 'applyBoxShadow', params: [shadow, bx, by, bw, bh] });
-          }
-        }
+      for (const shadow of boxShadows) {
+        if (!shadow.inset) continue;
+        if (hasRadius) commands.push({ type: 'setBorderRadius', params: [borderInfo.radius, layoutBox.x, layoutBox.y, layoutBox.width, layoutBox.height] });
+        commands.push({ type: 'applyBoxShadow', params: [shadow, bx, by, bw, bh] });
+        if (hasRadius) commands.push({ type: 'setBorderRadius', params: [null, 0, 0, 0, 0] });
       }
 
       // ── Filter effects ──────────────────────────────────────────────
@@ -1011,41 +1070,8 @@ class PaintEngine implements IPaintEngine {
     }
 
     this.elementCommands.set(node, commands);
-    if (layoutBox) this.recordedGeometry.set(node, { x: layoutBox.x, y: layoutBox.y, w: layoutBox.width, h: layoutBox.height, runs: layoutBox.textRuns });
-    this.syncStackingBgCommands(node, commands);
-
+    if (whole) this.recordedGeometry.set(node, { x: whole.x, y: whole.y, w: whole.width, h: whole.height, runs: whole.textRuns, pieces: whole.pieces });
     return commands;
-  }
-
-  /**
-   * If the element forms a stacking context, keep its context's bgCommands
-   * in sync with the (possibly cached) paint commands. The stacking tree is
-   * rebuilt every incremental paint, so this must run on cache hits too or
-   * animated opacity/transform groups would paint nothing after the first
-   * two frames.
-   */
-  private syncStackingBgCommands(node: DomElement, commands: PaintCommand[]): void {
-    if (this.stackingTree) {
-      const ctx = this.findStackingContext(this.stackingTree, node);
-      if (ctx) {
-        ctx.bgCommands = commands;
-      }
-    }
-  }
-
-  /**
-   * Find a stacking context for the given element in the tree.
-   */
-  private findStackingContext(
-    ctx: StackingContext,
-    el: DomElement,
-  ): StackingContext | null {
-    if (ctx.element === el) return ctx;
-    for (const child of ctx.children) {
-      const found = this.findStackingContext(child, el);
-      if (found) return found;
-    }
-    return null;
   }
 
   /**
@@ -1093,19 +1119,16 @@ class PaintEngine implements IPaintEngine {
   }
 
   dispose(): void {
-    this.layers.length = 0;
+    this.outdated();
     this.elementCommands.clear();
     this.document = null;
     this.stackingTree = null;
-    this.renderTree = null;
     this.eventListeners.clear();
     this.layerTree?.dispose();
     this.layerTree = null;
     this.layerCompositor?.dispose();
     this.layerCompositor = null;
-    if ('dispose' in this.rasterizer) {
-      (this.rasterizer as GpuRasterizer).dispose();
-    }
+    this.replaceRasterizer();
   }
 
   // ── COMPOSITOR INTEGRATION ───────────────────────────────────────
@@ -1173,7 +1196,7 @@ class PaintEngine implements IPaintEngine {
     if (!this.layerCompositor || !this.layerTree) {
       // Fallback: use flat compositing
       const commands = this.compositeFrame();
-      return this.rasterizer.rasterize(commands);
+      return this.software().rasterize(commands);
     }
     return this.layerCompositor.composite(this.layerTree);
   }
@@ -1184,7 +1207,7 @@ class PaintEngine implements IPaintEngine {
   compositeFrameIncrementalLayers(): ImageData {
     if (!this.layerCompositor || !this.layerTree) {
       const commands = this.compositeFrame();
-      return this.rasterizer.rasterize(commands);
+      return this.software().rasterize(commands);
     }
     return this.layerCompositor.compositeIncremental(this.layerTree);
   }

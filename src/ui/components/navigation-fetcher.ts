@@ -298,6 +298,7 @@ class NavigationFetcher implements INavigationFetcher, PageScroller {
     const url = session.finalUrl ?? session.entry.url;
     const hostname = this.extractHostname(url);
     try {
+      if (this.contentRenderer.renderPage?.(this.paintEngine, freshCanvas)) return;
       const imageData = this.paintEngine.rasterize();
       if (imageData.width > 0 && imageData.height > 0) {
         this.contentRenderer.renderFromImageData(imageData, freshCanvas);

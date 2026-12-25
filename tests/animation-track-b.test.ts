@@ -306,7 +306,7 @@ describe('CssTransitionEngine', () => {
     expect(el.computedStyle!.get('opacity')).toBe('1');
 
     // Change the property
-    el.computedStyle!.set('opacity', '0.5');
+    el.computedStyle = new Map(el.computedStyle!).set('opacity', '0.5'); // a changed style is a new map, as in the app
     engine.sync(doc);
 
     // Should have registered an animation
@@ -327,10 +327,28 @@ describe('CssTransitionEngine', () => {
     const timeline = new AnimationTimeline();
     const engine = new CssTransitionEngine({ domTree, timeline, registerAnimation: vi.fn(), unregisterAnimation: vi.fn() });
     engine.sync(doc); // baseline
-    el.computedStyle!.set('opacity', '0.5');
+    el.computedStyle = new Map(el.computedStyle!).set('opacity', '0.5'); // a changed style is a new map, as in the app
     engine.sync(doc); // counter unchanged: nothing recorded a change, so the walk is skipped
     expect(timeline._animations.size).toBe(0);
     domTree.mutationCount = 6; // setComputedStyle / any DOM change moves it
+    engine.sync(doc);
+    expect(timeline._animations.size).toBe(1);
+    engine.dispose();
+    timeline.dispose();
+  });
+
+  it('looks only at elements with a new style: all styles of a page were read and copied at every redraw', () => {
+    let reads = 0;
+    class Counted extends Map<string, string> { get(k: string): string | undefined { reads++; return super.get(k); } }
+    const el = createMockDomElement('el1', {});
+    el.computedStyle = new Counted([['transition-property', 'opacity'], ['transition-duration', '300ms'], ['opacity', '1']]);
+    const doc = createMockDocument([el]);
+    const timeline = new AnimationTimeline();
+    const engine = new CssTransitionEngine({ domTree: { getDocument: () => doc, getElementById: () => null, markDirty: vi.fn() } as any, timeline, registerAnimation: vi.fn(), unregisterAnimation: vi.fn() });
+    engine.sync(doc);
+    engine.sync(doc);
+    expect(reads).toBe(0);
+    el.computedStyle = new Counted([...el.computedStyle!, ['opacity', '0']]);
     engine.sync(doc);
     expect(timeline._animations.size).toBe(1);
     engine.dispose();
@@ -358,7 +376,7 @@ describe('CssTransitionEngine', () => {
     });
 
     engine.sync(doc);
-    el.computedStyle!.set('opacity', '0.5');
+    el.computedStyle = new Map(el.computedStyle!).set('opacity', '0.5'); // a changed style is a new map, as in the app
     engine.sync(doc);
 
     expect(timeline._animations.size).toBe(0);
@@ -390,8 +408,8 @@ describe('CssTransitionEngine', () => {
     });
 
     engine.sync(doc);
-    el.computedStyle!.set('opacity', '0');
-    el.computedStyle!.set('background-color', '#00ff00');
+    el.computedStyle = new Map(el.computedStyle!).set('opacity', '0'); // a changed style is a new map, as in the app
+    el.computedStyle = new Map(el.computedStyle!).set('background-color', '#00ff00'); // a changed style is a new map, as in the app
     engine.sync(doc);
 
     // Should register one animation per changed property
@@ -422,7 +440,7 @@ describe('CssTransitionEngine', () => {
     });
 
     engine.sync(doc);
-    el.computedStyle!.set('opacity', '0.5');
+    el.computedStyle = new Map(el.computedStyle!).set('opacity', '0.5'); // a changed style is a new map, as in the app
     engine.sync(doc);
     expect(timeline._animations.size).toBe(1);
 

@@ -10,6 +10,9 @@ import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
+import { CssParser as Css5Parser } from '../src/browser/rendering/css5/parser';
+import { ancestorsExist, matchesSelector } from '../src/browser/rendering/css5/selector';
+import type { CssStyleRule } from '../src/browser/rendering/css5/types';
 
 async function page(css: string, html: string) {
   const domTree = new DomTree();
@@ -125,6 +128,32 @@ describe('selectors and the cascade', () => {
     frame();
     expect(domTree.getElementById('t')!.computedStyle!.get('display')).toBe('flex');
     r.dispose();
+  });
+
+  it('the quick check for ancestors never rules out a selector that matches', () => {
+    let seed = 3;
+    const pick = <V>(from: readonly V[]): V => from[(seed = (seed * 48271) % 2147483647) % from.length]!;
+    type El = { tagName: string; attributes: Map<string, string>; parent: El | null; children: El[] };
+    const els: El[] = [];
+    for (let i = 0; i < 60; i++) {
+      const parent = i > 0 ? pick(els) : null;
+      const el: El = { tagName: pick(['DIV', 'p', 'li']), attributes: new Map([['class', pick(['a', 'B', 'a b', 'c A', ''])], ['id', pick(['x', 'y', 'Z'])]]), parent, children: [] };
+      parent?.children.push(el);
+      els.push(el);
+    }
+    const part = (): string => pick(['div', 'P', '.a', '.B', '.a.b', '#x', '#Z', '*', 'li.c', ':not(.a)']);
+    let matched = 0, ruledOut = 0;
+    for (let i = 0; i < 300; i++) {
+      const text = part() + pick([' ', '>', '+', '~']) + part() + pick([' ', ' ', '>', '~']) + part();
+      const [selector] = (new Css5Parser().parseStylesheet(`${text}{color:red}`).rules[0] as CssStyleRule).selectors;
+      for (const el of els) {
+        const possible = ancestorsExist(el, selector!);
+        if (!possible) ruledOut++;
+        if (matchesSelector(el, selector!)) { matched++; expect(possible, `${text} on ${el.tagName}.${el.attributes.get('class')}`).toBe(true); }
+      }
+    }
+    expect(matched).toBeGreaterThan(300);
+    expect(ruledOut).toBeGreaterThan(300);
   });
 
   it('escaped class names survive the stylesheet round trip', () => {

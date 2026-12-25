@@ -110,9 +110,9 @@ interface NovaApp {
  * hermetic: online search suggestions are switched off, so typing in the address bar never queries the network —
  * their late arrival re-rendered the dropdown in the middle of a test (hover state lost) and sent the typed text out.
  */
-async function launchNova(userDataDir: string): Promise<NovaApp> {
+async function launchNova(userDataDir: string, ...switches: string[]): Promise<NovaApp> {
   const app = await electron.launch({
-    args: ['.', `--user-data-dir=${userDataDir}`],
+    args: ['.', `--user-data-dir=${userDataDir}`, ...switches],
     cwd: process.cwd(),
     env: { ...process.env, NOVA_HEALTH_LOG: '0' }, // keep nova-health.log out of the working tree
   });
@@ -181,7 +181,7 @@ const EMPTY_AT = { x: 1000, y: 650 };
 async function pagePointToClient(page: Page, point: { x: number; y: number }): Promise<{ x: number; y: number }> {
   const canvas = page.locator('.content-area canvas').first();
   const box = (await canvas.boundingBox())!;
-  const frame = await canvas.evaluate((c: HTMLCanvasElement) => ({ width: c.width, height: c.height }));
+  const frame = await canvas.evaluate((c: HTMLCanvasElement) => { const density = Number(c.dataset.density) || 1; return { width: c.width / density, height: c.height / density }; });
   const scale = Math.min(box.width / frame.width, box.height / frame.height);
   return {
     x: box.x + (box.width - frame.width * scale) / 2 + point.x * scale,

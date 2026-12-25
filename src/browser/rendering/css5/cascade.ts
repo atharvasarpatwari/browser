@@ -27,7 +27,7 @@ import type {
 } from './types';
 
 import { cssPropName, splitOnSemicolon } from './parser';
-import { matchesSelectorList, matchesSelectorListForPseudo, selectorPseudoElement } from './selector';
+import { ancestorsExist, matchesSelectorList, matchesSelectorListForPseudo, selectorPseudoElement } from './selector';
 import { getPreferredColorScheme, getPrimaryPointer } from '../color-scheme';
 import { controlUaDefaults } from '../form-controls';
 import { isInheritedProperty, getInitialValue, getInheritedProperties, getAllPropertyDefinitions } from './property-definitions';
@@ -694,13 +694,15 @@ function expandBorderShorthand(
   let color = 'currentcolor';
 
   for (const part of parts) {
-    if (
+    if (/^(inherit|initial|unset|revert|revert-layer)$/i.test(part)) {
+      width = style = color = part; // the keyword is for all three: it was taken for a colour
+    } else if (
       /^(none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset)$/i.test(
         part,
       )
     ) {
       style = part;
-    } else if (/^\d/.test(part) || /^(thin|medium|thick)$/i.test(part)) {
+    } else if (/^(\.?\d|(calc|min|max|clamp)\()/i.test(part) || /^(thin|medium|thick)$/i.test(part)) { // .25rem was taken for a colour
       width = part;
     } else {
       color = part;
@@ -932,6 +934,11 @@ function splitTopLevel(value: string, commas = true): string[] {
 }
 
 function expandFontShorthand(value: string): Map<string, string> {
+  // `font: inherit` was read as "normal, medium": headings and fields that take their font from around them were not
+  // bold and 16px (the "Contents" of Wikipedia's articles).
+  if (/^\s*(inherit|initial|unset|revert|revert-layer)\s*$/i.test(value)) {
+    return new Map(['font-family', 'font-style', 'font-variant', 'font-weight', 'font-size', 'line-height'].map((p) => [p, value.trim()]));
+  }
   const result = new Map<string, string>();
 
   let fontStyle = 'normal';
@@ -1187,7 +1194,9 @@ const LOGICAL_LONGHANDS: Record<string, string> = (() => {
   return m;
 })();
 
-const BORDER_LOGICAL_SIDES: Record<string, string[]> = {
+/** The sides that border-<name> is the shorthand of. */
+const BORDER_SIDES: Record<string, string[]> = {
+  top: ['top'], right: ['right'], bottom: ['bottom'], left: ['left'],
   inline: ['left', 'right'], block: ['top', 'bottom'], 'inline-start': ['left'], 'inline-end': ['right'], 'block-start': ['top'], 'block-end': ['bottom'],
 };
 
@@ -1298,9 +1307,11 @@ export function expandShorthands(
       if (parts.length > 0) expanded = new Map([[start, parts[0]!], [end, parts[1] ?? parts[0]!]]);
     } else if (LOGICAL_LONGHANDS[prop]) {
       expanded = new Map([[LOGICAL_LONGHANDS[prop]!, decl.value]]);
-    } else if (/^border-(inline|block)(-start|-end)?$/.test(prop)) {
-      // border-inline-start: 1px solid … → border-left-*; border-block → top and bottom.
-      const sides = BORDER_LOGICAL_SIDES[prop.replace(/^border-/, '')]!;
+    } else if (prop.startsWith('border-') && BORDER_SIDES[prop.slice('border-'.length)]) {
+      // border-bottom: 1px solid … → border-bottom-width, -style and -color. Only the logical ones were expanded, so
+      // the lines under headings and table rows, beside quotes and between menu items were missing on every site.
+      // border-inline-start → left; border-block → top and bottom.
+      const sides = BORDER_SIDES[prop.slice('border-'.length)]!;
       const all = expandBorderShorthand(decl.value);
       expanded = new Map([...all].filter(([k]) => sides.some((side) => k.startsWith(`border-${side}-`))));
     }
@@ -1717,8 +1728,43 @@ export function getUserAgentDefaults(
     case 'code':
     case 'kbd':
     case 'samp':
-    case 'var':
+    case 'tt':
       styles.set('font-family', 'monospace');
+      break;
+
+    // The other text tags of HTML §15.3.4: none of them looked any different from the text around it.
+    case 'b':
+    case 'strong':
+      styles.set('font-weight', 'bold');
+      break;
+
+    case 'i':
+    case 'em':
+    case 'cite':
+    case 'dfn':
+    case 'var':
+    case 'address':
+      styles.set('font-style', 'italic');
+      break;
+
+    case 'u':
+    case 'ins':
+      styles.set('text-decoration', 'underline');
+      break;
+
+    case 's':
+    case 'strike':
+    case 'del':
+      styles.set('text-decoration', 'line-through');
+      break;
+
+    case 'mark':
+      styles.set('background-color', 'yellow');
+      styles.set('color', 'black');
+      break;
+
+    case 'big':
+      styles.set('font-size', 'larger');
       break;
 
     case 'dialog':
@@ -1949,7 +1995,7 @@ function bucketRules(rules: readonly CssStyleRule[], keep: (rule: CssStyleRule, 
     if (id) take(byId.get(id));
     const cls = element.attributes.get('class');
     if (cls) for (const c of cls.split(/\s+/)) if (c) take(byClass.get(c.toLowerCase()));
-    return [...picked].sort((a, b) => a - b).map((i) => rules[i]!);
+    return [...picked].filter((i) => rules[i]!.selectors.some((s) => ancestorsExist(element, s))).sort((a, b) => a - b).map((i) => rules[i]!);
   };
 }
 

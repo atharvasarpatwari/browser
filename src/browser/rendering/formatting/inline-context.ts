@@ -415,10 +415,10 @@ export class InlineFormattingContext {
     let totalHeight = this.skipped;
     const strutHeight = this.computeStrutHeight();
 
-    // An empty line left after a block (breakForBlock) holds nothing: it takes no height.
+    // A last line that holds nothing takes no height (CSS 2.2 §9.4.2): what is left after a block (breakForBlock), a
+    // <br> or the newline at the end of a <pre>, and the only line of an empty <a>, which pushed Wikipedia's header down.
     const last = this.lineBoxes[this.lineBoxes.length - 1];
-    const beforeLast = this.lineBoxes[this.lineBoxes.length - 2];
-    if (last && beforeLast?.spacer && last.boxes.length === 0 && last.height === 0) this.lineBoxes.pop();
+    if (last && last.boxes.length === 0 && last.height === 0 && last.usedWidth === 0) this.lineBoxes.pop();
     for (const line of this.lineBoxes) {
       // Ensure minimum height of at least the strut height (a block's reserved space is exact).
       if (!line.spacer) line.height = Math.max(line.height, strutHeight);

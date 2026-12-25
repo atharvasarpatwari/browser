@@ -9,7 +9,7 @@ import { findContainingBlock as findContainingBlockForScheme, resolveOutOfFlow, 
 import { classifyDisplay, type ClassifiedChild } from './formatting/types';
 import { classifyChildren, collapseMargins, isMarginCollapseBlocked } from './formatting/block-context';
 import { InlineFormattingContext } from './formatting/inline-context';
-import { getTextMeasurer } from './formatting/text-measure';
+import { fontStyleAndWeight, getTextMeasurer } from './formatting/text-measure';
 import { FloatContext } from './formatting/float-context';
 import {
   FlexFormattingContext,
@@ -33,7 +33,7 @@ import {
   generateAnonymousTableBoxes,
   classifyTableChild,
 } from './formatting/table-context';
-import type { TableCell } from './formatting/table-context';
+import type { TableCell, TableRow } from './formatting/table-context';
 import {
   MultiColumnFormattingContext,
 } from './formatting/multi-column-context';
@@ -179,6 +179,16 @@ function baselineShift(owner: DomElement, block: DomElement): number {
   return shift;
 }
 
+/** How far `position: relative` moves something in a line of `block`: its own offsets and those of the inline boxes around it. */
+function relativeShift(el: DomElement | null, block: DomElement, width: number): { x: number; y: number } {
+  const at = { x: 0, y: 0 } as LayoutBox;
+  for (let n = el; n && n !== block; n = n.parent?.nodeType === 'element' ? n.parent as DomElement : null) {
+    const style = n.computedStyle;
+    if (style?.get('position') === 'relative') applyInFlowOffset(at, style, parseFloat(style.get('font-size') ?? '') || 16, width, 0);
+  }
+  return at;
+}
+
 /** white-space values that never wrap at soft opportunities. */
 function noWrap(el: DomElement): boolean {
   const ws = el.computedStyle?.get('white-space') ?? 'normal';
@@ -210,6 +220,20 @@ const INTRINSIC_WIDTH = /^(fit-content|max-content|min-content)$|^fit-content\(/
  * was not "only translations", so none moved: Yahoo's slide-out menu (`-translate-x-full`) stayed open.
  */
 const IDENTITY_TRANSFORM_FN = /\b(?:rotate[xyz]?|skew[xy]?)\(\s*[-+]?0*\.?0*(?:deg|rad|grad|turn)?\s*(?:,\s*[-+]?0*\.?0*(?:deg|rad|grad|turn)?\s*)?\)|\bscale[xyz]?\(\s*1(?:\.0*)?\s*(?:,\s*1(?:\.0*)?\s*)?\)/gi;
+
+const NO_BORDERS: ReadonlyMap<string, string> = new Map();
+const BORDER_PROPS = {
+  top: ['border-top-width', 'border-top-style', 'border-top-color'],
+  right: ['border-right-width', 'border-right-style', 'border-right-color'],
+  bottom: ['border-bottom-width', 'border-bottom-style', 'border-bottom-color'],
+  left: ['border-left-width', 'border-left-style', 'border-left-color'],
+} as const;
+/** The margins, padding and borders of a box without any. */
+const BARE = {
+  marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0,
+  paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0,
+  borderTop: 0, borderRight: 0, borderBottom: 0, borderLeft: 0,
+};
 
 /** Block-level displays whose auto width fills the containing block. */
 // Not 'table': an auto-width table shrinks to its columns, so its box is its extent. Counted as
@@ -321,7 +345,7 @@ class LayoutEngine implements ILayoutEngine {
     this.rootFontSize = this.documentRootFontSize(document);
     setPositioningRootFontSize(this.rootFontSize);
     this.layoutBoxes.clear();
-    this.measureCache.clear();
+    this.measured = new WeakMap();
     this.elementPositions.length = 0;
     this.positionedQueue.length = 0;
     this.multiColumnContexts.clear();
@@ -374,15 +398,20 @@ class LayoutEngine implements ILayoutEngine {
    * Returns the damage tracker containing bounding boxes of all re-laid-out elements.
    */
   layoutIncremental(document: DomDocument, domTree: IDomTree, config?: Partial<LayoutConfig>): DamageTracker {
+    const { viewportWidth, viewportHeight } = this.config;
+    const oldRootFontSize = this.rootFontSize;
     if (config) this.config = { ...this.config, ...config };
-    this.measureCache.clear(); // the DOM or styles changed since the last pass
     this.rootFontSize = this.documentRootFontSize(document);
     setPositioningRootFontSize(this.rootFontSize);
     const damage = new DamageTracker();
 
     domTree.processMutations();
+    if (this.config.viewportWidth !== viewportWidth || this.config.viewportHeight !== viewportHeight || this.rootFontSize !== oldRootFontSize) this.measured = new WeakMap();
 
     if (document.bodyElement) {
+      this.forgetChanged(document.bodyElement);
+      // Everything is laid out again below. The list grew by the whole page at every redraw and kept all the old boxes.
+      if (document.bodyElement._dirtyLayout) this.elementPositions.length = 0;
       this.layoutNodeIncremental(document.bodyElement, 0, 0, this.config.viewportWidth, this.config.defaultFontSize, domTree, damage);
     } else {
       let y = 0;
@@ -417,8 +446,8 @@ class LayoutEngine implements ILayoutEngine {
       // Fixed boxes are drawn over the scrolled page at their viewport position (paint-engine).
       const py = scrollY !== 0 && inFixedBox(element) ? y - scrollY : y;
       if (
-        x >= box.x && x <= box.x + box.width &&
-        py >= box.y && py <= box.y + box.height &&
+        // Its own lines only, each down to the next: a tap on the text beside a link that wraps opened the link.
+        (box.pieces ?? [box]).some((b, i, all) => x >= b.x && x <= b.x + b.width && py >= b.y && py <= Math.max(b.y + b.height, all[i + 1]?.y ?? 0)) &&
         this.isHitTestable(element, x, py)
       ) {
         const layer = paintLayerOf(element);
@@ -1309,7 +1338,7 @@ class LayoutEngine implements ILayoutEngine {
         const text = textNode.text ?? (child.node as unknown as { text: string }).text ?? '';
         if (text) {
           this.applyTextSpacing(ifc, parent, parentFontSize);
-          ifc.addTextRun(transformText(text, parent), parentFontSize, parentLineHeight, parent.computedStyle?.get('font-family') ?? 'sans-serif', parent.computedStyle?.get('font-weight'), preservesWhitespace(parent), null, noWrap(parent));
+          ifc.addTextRun(transformText(text, parent), parentFontSize, parentLineHeight, parent.computedStyle?.get('font-family') ?? 'sans-serif', fontStyleAndWeight(parent.computedStyle), preservesWhitespace(parent), null, noWrap(parent));
         }
         continue;
       }
@@ -1352,7 +1381,7 @@ class LayoutEngine implements ILayoutEngine {
     const totalHeight = ifc.finalize(this.measuringShrinkToFit ? 'start' : effectiveTextAlign(parent));
     this.populateTextRuns(parent, ifc, parentFontSize);
     this.placeInlineBlocks(inlineBlocksFrom);
-    return startY + Math.max(totalHeight, parentLineHeight);
+    return startY + (totalHeight && Math.max(totalHeight, parentLineHeight)); // 0: it holds nothing
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -1461,29 +1490,32 @@ class LayoutEngine implements ILayoutEngine {
           const rowspan = parseInt(cellEl.attributes.get('rowspan') ?? '1', 10) || 1;
           while (occupied.has(`${rowIndex},${col}`)) col++;
           for (let r = 0; r < rowspan; r++) for (let c = 0; c < colspan; c++) occupied.add(`${rowIndex + r},${col + c}`);
-          const measured = measureBudget-- > 0 ? this.measureCellWidths(cellEl, availableWidth, fontSize, domTree) : null;
           cells.push({
-            minContent: measured?.min,
-            maxContent: measured?.max,
             element: cellEl,
             row: 0,
             col,
             rowspan,
             colspan,
-            box: {
-              x: 0, y: 0, width: 0, height: 0,
-              marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0,
-              paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0,
-              borderTop: 0, borderRight: 0, borderBottom: 0, borderLeft: 0,
-            },
+            box: { ...BARE, x: 0, y: 0, width: 0, height: 0 },
             contentWidth: 0,
             contentHeight: 0,
           });
           col += colspan;
         }
-        tblCtx.addRow(cells);
+        tblCtx.addRow(cells, rowEl, rg);
         rowIndex++;
       }
+    }
+    const rows = tblCtx.getRows();
+    const collapsed = borderCollapse === 'collapse' ? this.collapseBorders(parent, rows) : null;
+    const tableBox = this.layoutBoxes.get(parent.domId);
+    // Its cells draw its frame, unless they are only anonymous ones (a `display: table` around a block): those are never painted.
+    if (collapsed && tableBox && rows.some((row) => row.cells.some((cell) => cell.element.parent))) tableBox.borders = NO_BORDERS;
+    for (const cell of rows.flatMap((row) => row.cells)) {
+      if (measureBudget-- <= 0) break;
+      const { min, max } = this.measureCellWidths(cell.element, availableWidth, fontSize, domTree, collapsed?.get(cell.element));
+      cell.minContent = min;
+      cell.maxContent = max;
     }
 
     tblCtx.resolve(
@@ -1494,13 +1526,7 @@ class LayoutEngine implements ILayoutEngine {
       contentX,
       contentY,
       (cellEl: DomElement, x: number, y: number, w: number, h: number) => {
-        const cellBox: LayoutBox = {
-          x, y,
-          width: w, height: h,
-          marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0,
-          paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0,
-          borderTop: 0, borderRight: 0, borderBottom: 0, borderLeft: 0,
-        };
+        const cellBox: LayoutBox = { ...BARE, x, y, width: w, height: h };
         this.layoutBoxes.set(cellEl.domId, cellBox);
         this.elementPositions.push({ element: cellEl, box: cellBox });
         if (domTree) domTree.setLayoutBox(cellEl, cellBox);
@@ -1508,14 +1534,20 @@ class LayoutEngine implements ILayoutEngine {
         // own width, a `width:25%` cell came out a quarter of its column.
         const cellStyle = cellEl.computedStyle;
         // Its `height` likewise only sizes the row (resolve() counted it): laid out at its natural
-        // height, the row stretch can then place the content per vertical-align.
-        const saved = new Map(['width', 'box-sizing', 'height'].map((k) => [k, cellStyle?.get(k)] as const));
+        // height, the row stretch can then place the content per vertical-align. Margins don't apply to cells
+        // (CSS 2.2 §8.3): `td { margin: 1.2em 0 }` moved them down, out of their rows.
+        const unused = ['height', 'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left'];
+        const borders = collapsed?.get(cellEl);
+        const saved = new Map(['width', 'box-sizing', ...unused, ...(borders?.keys() ?? [])].map((k) => [k, cellStyle?.get(k)] as const));
+        borders?.forEach((v, k) => cellStyle?.set(k, v));
         cellStyle?.set('width', `${w}px`);
         cellStyle?.set('box-sizing', 'border-box');
-        cellStyle?.delete('height');
+        for (const k of unused) cellStyle?.delete(k);
         this.layoutNode(cellEl, x, y, w, fontSize, domTree);
         if (cellStyle) for (const [k, v] of saved) { if (v === undefined) cellStyle.delete(k); else cellStyle.set(k, v); }
-        return this.layoutBoxes.get(cellEl.domId)?.height;
+        const laid = this.layoutBoxes.get(cellEl.domId);
+        if (laid) laid.borders = borders;
+        return laid?.height;
       },
       (cellEl: DomElement, h: number) => {
         const box = this.layoutBoxes.get(cellEl.domId);
@@ -1534,15 +1566,86 @@ class LayoutEngine implements ILayoutEngine {
       },
     );
 
+    // Rows and row groups have a box for their background, painted cell by cell: the spacing between the cells shows the
+    // table, and a cell over two rows keeps the colour of the first. They had none, so striped rows were never painted.
+    const used = tblCtx.getTotalWidth();
+    const spacing = collapsed ? 0 : borderSpacing;
+    const rowBoxes = new Map<DomElement, LayoutBox>();
+    for (const row of rows) {
+      const pieces = row.cells.map((cell): LayoutBox => {
+        const { x, y, width, height } = this.layoutBoxes.get(cell.element.domId)!;
+        return { ...BARE, x, y, width, height, borders: NO_BORDERS };
+      });
+      for (const el of new Set([row.group, row.element])) {
+        if (!el) continue;
+        const box = rowBoxes.get(el) ?? { ...BARE, x: contentX + spacing, y: row.y, width: used - 2 * spacing, height: 0, pieces: [] };
+        rowBoxes.set(el, box);
+        box.height = row.y + row.height - box.y;
+        box.pieces!.push(...pieces);
+        this.layoutBoxes.set(el.domId, box);
+        domTree?.setLayoutBox(el, box);
+      }
+    }
+
     // An auto-width table's box is as wide as its columns (it kept the full line's width, so its
     // background and border ran past the cells).
-    const tableBox = this.layoutBoxes.get(parent.domId);
-    const used = tblCtx.getTotalWidth();
     if ((!specWidth || specWidth === 'auto') && tableBox && used > 0) {
       const frame = tableBox.paddingLeft + tableBox.paddingRight + tableBox.borderLeft + tableBox.borderRight;
       tableBox.width = Math.min(tableBox.width, used + frame);
     }
     return contentY + tblCtx.getTotalHeight();
+  }
+
+  /**
+   * Collapsed borders (CSS 2.2 §17.6.2): one line an edge, the widest that the cells beside it, their rows and row groups
+   * and the table ask for. A cell draws the lines at its top and left, and at its bottom and right where no cell follows.
+   * Every cell drew its own, so `td { border: 1px solid }` made lines of 2px, and a row's `border-bottom` was never drawn.
+   * ponytail: `hidden`, line styles at equal widths and <col> borders don't count, and a cell beside several others (a
+   * rowspan or colspan) takes the widest of their lines for its whole edge. The table's own line ends with a short row.
+   */
+  private collapseBorders(table: DomElement, rows: readonly TableRow[]): Map<DomElement, Map<string, string>> {
+    type Side = keyof typeof BORDER_PROPS;
+    const grid: (TableCell | undefined)[][] = rows.map(() => []);
+    for (const cell of rows.flatMap((row) => row.cells)) {
+      for (const row of grid.slice(cell.row, cell.row + cell.rowspan)) {
+        for (let c = cell.col; c < cell.col + cell.colspan; c++) row[c] = cell;
+      }
+    }
+    const at = (r0: number, r1: number, c0: number, c1: number): DomElement[] => {
+      const found: DomElement[] = [];
+      for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) { const cell = grid[r]?.[c]; if (cell) found.push(cell.element); }
+      return found;
+    };
+    const of = (side: Side, ...els: (DomElement | undefined)[]) => els.map((el) => [el, side] as const);
+    const result = new Map<DomElement, Map<string, string>>();
+    for (const cell of rows.flatMap((row) => row.cells)) {
+      const el = cell.element;
+      const r0 = cell.row, r1 = Math.min(rows.length, r0 + cell.rowspan), c0 = cell.col, c1 = c0 + cell.colspan;
+      const above = rows[r0 - 1], first = rows[r0]!, last = rows[r1 - 1]!, below = rows[r1];
+      const own = rows.slice(r0, r1);
+      const borders = new Map<string, string>();
+      result.set(el, borders);
+      // Of lines of the same width the first one listed is drawn.
+      const draw = (side: Side, lines: (readonly [DomElement | undefined, Side])[]): void => {
+        let width = 0, style = 'none', color = 'transparent';
+        for (const [from, s] of lines) {
+          const w = parseFloat(from?.computedStyle?.get(BORDER_PROPS[s][0]) ?? '') || 0;
+          if (w <= width) continue;
+          width = w;
+          style = from!.computedStyle!.get(BORDER_PROPS[s][1]) ?? 'none';
+          color = from!.computedStyle!.get(BORDER_PROPS[s][2]) ?? 'transparent';
+        }
+        borders.set(BORDER_PROPS[side][0], `${width}px`).set(BORDER_PROPS[side][1], style).set(BORDER_PROPS[side][2], color);
+      };
+      draw('top', [...of('bottom', ...at(r0 - 1, r0, c0, c1)), ...of('top', el), ...of('bottom', above?.element), ...of('top', first.element),
+        ...(above?.group === first.group ? [] : [...of('bottom', above?.group), ...of('top', first.group)]), ...of('top', above ? undefined : table)]);
+      draw('left', [...of('right', ...at(r0, r1, c0 - 1, c0)), ...of('left', el),
+        ...(c0 === 0 ? of('left', ...own.map((r) => r.element), ...own.map((r) => r.group), table) : [])]);
+      draw('bottom', at(r1, r1 + 1, c0, c1).length > 0 ? [] : [...of('bottom', el, last.element), ...of('top', below?.element),
+        ...(below?.group === last.group ? [] : [...of('bottom', last.group), ...of('top', below?.group)]), ...of('bottom', below ? undefined : table)]);
+      draw('right', at(r0, r1, c1, c1 + 1).length > 0 ? [] : of('right', el, ...own.map((r) => r.element), ...own.map((r) => r.group), table));
+    }
+    return result;
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -1724,8 +1827,7 @@ class LayoutEngine implements ILayoutEngine {
       }
       // In a column it is the item's content height, laid out at the container's width.
       if (autoBasis && !isHorizontal) {
-        this.measureLayout(childEl, () => this.layoutNode(childEl, 0, 0, availableWidth, fontSize, domTree), false);
-        item.flexBasis = this.layoutBoxes.get(childEl.domId)?.height ?? 0;
+        item.flexBasis = this.measureHeight(childEl, availableWidth, fontSize, domTree);
       }
       // min-height: auto is the content height in a column (§4.5), so `flex: 1 1 0` items in an
       // auto-height column are as tall as their content. They were 0 tall: IANA's home panels
@@ -1734,8 +1836,7 @@ class LayoutEngine implements ILayoutEngine {
       if (!isHorizontal && (childStyle.get('min-height') ?? 'auto').trim() === 'auto'
           && !/hidden|scroll|auto|clip/.test(childStyle.get('overflow-y') ?? childStyle.get('overflow') ?? 'visible')
           && ((childStyle.get('height') ?? 'auto') === 'auto')) {
-        if (!autoBasis) this.measureLayout(childEl, () => this.layoutNode(childEl, 0, 0, availableWidth, fontSize, domTree), false);
-        item.minMainSize = Math.max(item.minMainSize ?? 0, autoBasis ? item.flexBasis : this.layoutBoxes.get(childEl.domId)?.height ?? 0);
+        item.minMainSize = Math.max(item.minMainSize ?? 0, autoBasis ? item.flexBasis : this.measureHeight(childEl, availableWidth, fontSize, domTree));
       }
 
       // Check if item has explicit cross size
@@ -2112,11 +2213,7 @@ class LayoutEngine implements ILayoutEngine {
         const flex = ['flex', 'inline-flex'].includes(st.get('display') ?? '');
         return this.measureContentWidth(item.element, 1, this.resolveFontSize(st, fontSize), domTree, flex, true) + frame + item.marginLeft + item.marginRight;
       },
-      measureHeight: (item, width) => {
-        this.measureLayout(item.element, () => this.layoutNode(item.element, 0, 0, Math.max(0, width), fontSize, domTree), false);
-        const b = this.layoutBoxes.get(item.element.domId);
-        return b ? b.height + b.marginTop + b.marginBottom : 0;
-      },
+      measureHeight: (item, width) => this.measureHeight(item.element, Math.max(0, width), fontSize, domTree, true),
     });
 
     for (const item of gridItems) gridCtx.addItem(item);
@@ -2248,7 +2345,7 @@ class LayoutEngine implements ILayoutEngine {
         if (text) {
           const lineHeight = this.resolveLineHeight(parent.computedStyle ?? new Map(), parentFontSize);
           this.applyTextSpacing(ifc, parent, parentFontSize);
-          ifc.addTextRun(transformText(text, parent), parentFontSize, lineHeight, parent.computedStyle?.get('font-family') ?? 'sans-serif', parent.computedStyle?.get('font-weight'), preservesWhitespace(parent), null, noWrap(parent));
+          ifc.addTextRun(transformText(text, parent), parentFontSize, lineHeight, parent.computedStyle?.get('font-family') ?? 'sans-serif', fontStyleAndWeight(parent.computedStyle), preservesWhitespace(parent), null, noWrap(parent));
         }
         continue;
       }
@@ -2300,7 +2397,7 @@ class LayoutEngine implements ILayoutEngine {
     this.populateTextRuns(parent, ifc, parentFontSize);
     this.placeInlineBlocks(inlineBlocksFrom);
 
-    return contentY + Math.max(totalHeight, this.resolveLineHeight(parent.computedStyle ?? new Map(), parentFontSize));
+    return contentY + (totalHeight && Math.max(totalHeight, this.resolveLineHeight(parent.computedStyle ?? new Map(), parentFontSize)));
   }
 
   /** letter-spacing, word-spacing and long-word breaking for the text runs of `el`. */
@@ -2335,10 +2432,16 @@ class LayoutEngine implements ILayoutEngine {
 
     const runs: TextRun[] = [];
     const ownerRuns = new Map<DomElement, TextRun[]>();
-    const ownerBounds = new Map<DomElement, { x0: number; y0: number; x1: number; y1: number }>();
+    const ownerBounds = new Map<DomElement, { line: unknown; x0: number; y0: number; x1: number; y1: number }[]>(); // one a line
 
     for (const line of ifc.lineBoxes) {
-      for (const ilBox of line.boxes) {
+      // Spaces at the end of a line hang: they are not part of the boxes they are in.
+      let end = line.boxes.length - 1;
+      if (!preservesWhitespace(el)) while (end >= 0 && /^[ \t\r\n\f]+$/.test(line.boxes[end]!.textContent ?? '')) end--;
+      for (const [i, ilBox] of line.boxes.entries()) {
+        // Not while measuring: an offset never changes how wide the box around it is.
+        const moved = relativeShift(this.measuringShrinkToFit ? null : ilBox.owner ?? ilBox.element, el, ifc.availableWidth);
+        ilBox.box.x += moved.x; ilBox.box.y += moved.y;
         if (ilBox.textContent) {
           // Each run is painted by its owning inline element (its colour, weight, and paint order).
           const owner = ilBox.owner ?? el;
@@ -2350,7 +2453,7 @@ class LayoutEngine implements ILayoutEngine {
             y: ilBox.box.y + ilBox.baselineOffset + baselineShift(owner, el),
             fontSize: ilBox.fontSize ?? fontSize,
             fontFamily: ownerStyle.get('font-family') ?? ilBox.fontFamily ?? 'sans-serif',
-            fontWeight: ownerStyle.get('font-weight') ?? ilBox.fontWeight ?? 'normal',
+            fontWeight: fontStyleAndWeight(ownerStyle),
             color: ownerStyle.get('color') ?? '#000000',
             width: ilBox.box.width,
             ...(decoration ? { decoration } : {}),
@@ -2359,22 +2462,23 @@ class LayoutEngine implements ILayoutEngine {
           if (owner === el) { runs.push(run); continue; }
           if (!ownerRuns.has(owner)) ownerRuns.set(owner, []);
           ownerRuns.get(owner)!.push(run);
+          if (i > end) continue;
           // Grow the owner and every inline ancestor up to the block to cover this fragment.
           // An inline box's height is its content area, the font's ascent + descent around the
           // baseline (CSS 2.2 §10.6.1), not the line height: MDN's inline <code> backgrounds were a
-          // whole 28px line tall and covered the lines above and below. ponytail: Arial-like
-          // metrics (0.905 / 0.212 em); per-font metrics would need the font's tables.
+          // whole 28px line tall and covered the lines above and below. It was kept inside the line, so with
+          // normalize.css (`sup { line-height: 0 }`) it had no height and the text was not painted. ponytail:
+          // Arial-like metrics (0.905 / 0.212 em); per-font metrics would need the font's tables.
           const fs = ilBox.fontSize ?? fontSize;
-          const top = Math.max(ilBox.box.y, run.y - 0.905 * fs);
-          const bottom = Math.min(ilBox.box.y + ilBox.box.height, run.y + 0.212 * fs);
+          const { x, width } = ilBox.box;
+          const y0 = run.y - 0.905 * fs, y1 = run.y + 0.212 * fs;
           for (let n: DomElement | null = owner; n && n !== el; n = n.parent as DomElement | null) {
-            const b = ownerBounds.get(n);
-            const { x, width } = ilBox.box;
-            const y = bottom > top ? top : ilBox.box.y;
-            const height = bottom > top ? bottom - top : ilBox.box.height;
-            ownerBounds.set(n, b
-              ? { x0: Math.min(b.x0, x), y0: Math.min(b.y0, y), x1: Math.max(b.x1, x + width), y1: Math.max(b.y1, y + height) }
-              : { x0: x, y0: y, x1: x + width, y1: y + height });
+            if (!ownerBounds.has(n)) ownerBounds.set(n, []);
+            const bounds = ownerBounds.get(n)!;
+            const b = bounds[bounds.length - 1];
+            if (b?.line !== line) { bounds.push({ line, x0: x, y0, x1: x + width, y1 }); continue; }
+            b.x0 = Math.min(b.x0, x); b.y0 = Math.min(b.y0, y0);
+            b.x1 = Math.max(b.x1, x + width); b.y1 = Math.max(b.y1, y1);
           }
         }
       }
@@ -2387,15 +2491,31 @@ class LayoutEngine implements ILayoutEngine {
       const ownerBox = this.layoutBoxes.get(owner.domId);
       if (ownerBox) ownerBox.textRuns = ownRuns;
     }
-    for (const [owner, b] of ownerBounds) {
+    for (const [owner, bounds] of ownerBounds) {
       const ownerBox = this.layoutBoxes.get(owner.domId);
       if (!ownerBox) continue;
-      // Its padding and borders extend around the text (vertically without moving the line).
-      const x0 = b.x0 - ownerBox.paddingLeft - ownerBox.borderLeft;
-      const y0 = b.y0 - ownerBox.paddingTop - ownerBox.borderTop;
-      ownerBox.x = x0; ownerBox.y = y0;
-      ownerBox.width = b.x1 + ownerBox.paddingRight + ownerBox.borderRight - x0;
-      ownerBox.height = b.y1 + ownerBox.paddingBottom + ownerBox.borderBottom - y0;
+      // Its padding and borders extend around the text of each line it is on (vertically without moving the line), at
+      // the left where it begins and at the right where it ends. It was one box around all its lines: a <mark> over
+      // two lines hid the words beside it, and a link's border-bottom ran under the last line only.
+      const pieces = bounds.map((b, i): LayoutBox => {
+        const piece = { ...ownerBox };
+        if (i > 0) piece.paddingLeft = piece.borderLeft = 0;
+        if (i < bounds.length - 1) piece.paddingRight = piece.borderRight = 0;
+        piece.x = b.x0 - piece.paddingLeft - piece.borderLeft;
+        piece.y = b.y0 - piece.paddingTop - piece.borderTop;
+        piece.width = b.x1 + piece.paddingRight + piece.borderRight - piece.x;
+        piece.height = b.y1 + piece.paddingBottom + piece.borderBottom - piece.y;
+        return piece;
+      });
+      let x1 = -Infinity, y1 = -Infinity;
+      ownerBox.x = ownerBox.y = Infinity;
+      for (const p of pieces) {
+        ownerBox.x = Math.min(ownerBox.x, p.x); ownerBox.y = Math.min(ownerBox.y, p.y);
+        x1 = Math.max(x1, p.x + p.width); y1 = Math.max(y1, p.y + p.height);
+      }
+      ownerBox.width = x1 - ownerBox.x;
+      ownerBox.height = y1 - ownerBox.y;
+      if (pieces.length > 1) ownerBox.pieces = pieces;
     }
   }
 
@@ -2453,7 +2573,7 @@ class LayoutEngine implements ILayoutEngine {
       if (child.nodeType === 'text') {
         const text = (child as DomNode & { text: string }).text ?? '';
         this.applyTextSpacing(ifc, el, parentFontSize);
-        if (text) ifc.addTextRun(transformText(text, el), fontSize, lineHeight, style.get('font-family') ?? 'sans-serif', style.get('font-weight'), preservesWhitespace(el), el, noWrap(el));
+        if (text) ifc.addTextRun(transformText(text, el), fontSize, lineHeight, style.get('font-family') ?? 'sans-serif', fontStyleAndWeight(style), preservesWhitespace(el), el, noWrap(el));
         continue;
       }
       if (child.nodeType !== 'element') continue;
@@ -2692,7 +2812,7 @@ class LayoutEngine implements ILayoutEngine {
   private clearTextRuns(el: DomElement): void {
     const visit = (node: DomElement): void => {
       const b = this.layoutBoxes.get(node.domId);
-      if (b) b.textRuns = undefined;
+      if (b) b.textRuns = b.pieces = undefined;
       for (const c of boxChildren(node)) if (c.nodeType === 'element') visit(c as DomElement);
     };
     visit(el);
@@ -2703,11 +2823,42 @@ class LayoutEngine implements ILayoutEngine {
    * capped there), by a throwaway layout at a local origin that is then rolled back.
    */
   /**
-   * Content widths already measured in this layout pass, by element and arguments. A nested flex
-   * item's min-content measured its whole subtree, and each flex container above it measured that
-   * again, so deep menus on CNN were laid out dozens of times over (4 of 19 s of layout).
+   * Sizes already measured, by element and arguments. A nested flex item's min-content measured its
+   * whole subtree, and each flex container above it measured that again, so deep menus on CNN were
+   * laid out dozens of times over (4 of 19 s of layout). They are kept until something in the element
+   * changes (forgetChanged): at every redraw NPR measured its whole page again, 70% of the layout time.
    */
-  private measureCache = new Map<string, number>();
+  private measured = new WeakMap<DomElement, Map<string, number>>();
+
+  private measureOnce(el: DomElement, args: string, measure: () => number): number {
+    let sizes = this.measured.get(el);
+    if (!sizes) this.measured.set(el, sizes = new Map());
+    // Percentage heights inside depend on its own height (flex and grid set it for a moment) and on what is around it.
+    const key = `${args}|${el.computedStyle?.get('height')}|${this.percentHeightBase(el)}`;
+    let size = sizes.get(key);
+    if (size === undefined) sizes.set(key, size = measure());
+    return size;
+  }
+
+  /** Drops the measured sizes of `el` and of everything in it that is marked for a new layout. */
+  private forgetChanged(el: DomElement): void {
+    if (!el._dirtyLayout) return;
+    this.measured.delete(el);
+    for (const c of boxChildren(el)) if (c.nodeType === 'element') this.forgetChanged(c as DomElement);
+  }
+
+  /** The height an item gets when laid out this wide: its border box, or its margin box. */
+  private measureHeight(el: DomElement, width: number, fontSize: number, domTree?: IDomTree, margins = false): number {
+    const measure = (): number => {
+      this.measureLayout(el, () => this.layoutNode(el, 0, 0, width, fontSize, domTree), false);
+      const b = this.layoutBoxes.get(el.domId);
+      return b ? b.height + (margins ? b.marginTop + b.marginBottom : 0) : 0;
+    };
+    // An image's size also depends on its parent's style (replacedSize), and nothing here forgets it when that changes.
+    if (MEASURED_AS_REPLACED.has(el.tagName.toLowerCase())) return measure();
+    // While a width around it is worked out, percentage widths inside count as auto: another height.
+    return this.measureOnce(el, `${margins ? 'H' : 'h'}${this.measuringShrinkToFit ? 'm' : ''}${width}|${fontSize}`, measure);
+  }
 
   private measureContentWidth(el: DomElement, availableWidth: number, fontSize: number, domTree?: IDomTree, flex = false, uncapped = false): number {
     // A replaced element (img, svg, video…) is as wide as its intrinsic width. It has no laid-out content, so it
@@ -2716,12 +2867,8 @@ class LayoutEngine implements ILayoutEngine {
     const own = MEASURED_AS_REPLACED.has(el.tagName.toLowerCase()) ? this.replacedSize(el, availableWidth, fontSize, true) : null;
     if (own) return uncapped ? own.width - own.frame : Math.min(availableWidth, own.width - own.frame);
     if (skipsChildLayout(el)) return 0;
-    const cacheKey = `${el.domId}|${availableWidth}|${fontSize}|${flex ? 1 : 0}${uncapped ? 1 : 0}`;
-    const known = this.measureCache.get(cacheKey);
-    if (known !== undefined) return known;
-    const measured = this.measureContentWidthUncached(el, availableWidth, fontSize, domTree, flex, uncapped);
-    this.measureCache.set(cacheKey, measured);
-    return measured;
+    return this.measureOnce(el, `${availableWidth}|${fontSize}|${flex ? 1 : 0}${uncapped ? 1 : 0}`,
+      () => this.measureContentWidthUncached(el, availableWidth, fontSize, domTree, flex, uncapped));
   }
 
   private measureContentWidthUncached(el: DomElement, availableWidth: number, fontSize: number, domTree?: IDomTree, flex = false, uncapped = false): number {
@@ -2749,11 +2896,12 @@ class LayoutEngine implements ILayoutEngine {
    * A table cell's min-content (its widest unbreakable piece, laid out in 1px) and max-content
    * (laid out unwrapped) border-box widths.
    */
-  private measureCellWidths(cell: DomElement, availableWidth: number, fontSize: number, domTree?: IDomTree): { min: number; max: number } {
+  private measureCellWidths(cell: DomElement, availableWidth: number, fontSize: number, domTree?: IDomTree, collapsed?: ReadonlyMap<string, string>): { min: number; max: number } {
     const st = cell.computedStyle ?? new Map<string, string>();
+    const lines = collapsed ?? st;
     const r = (p: string): number => this.resolveLength(st.get(p) ?? st.get('padding') ?? '0', fontSize, availableWidth);
     const frame = r('padding-left') + r('padding-right')
-      + this.parseBorderWidth(st.get('border-left-width') ?? '0') + this.parseBorderWidth(st.get('border-right-width') ?? '0');
+      + this.parseBorderWidth(lines.get('border-left-width') ?? '0') + this.parseBorderWidth(lines.get('border-right-width') ?? '0');
     const cellFont = this.resolveFontSize(st, fontSize);
     const min = this.measureContentWidth(cell, 1, cellFont, domTree, false, true);
     const max = this.measureContentWidth(cell, Math.max(1, availableWidth), cellFont, domTree);
@@ -2864,6 +3012,7 @@ class LayoutEngine implements ILayoutEngine {
       if (b) {
         if (node !== el) { b.x += dx; b.y += dy; }
         if (b.textRuns) b.textRuns = b.textRuns.map((r) => ({ ...r, x: r.x + dx, y: r.y + dy }));
+        if (b.pieces) b.pieces = b.pieces.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
       }
       for (const c of boxChildren(node)) if (c.nodeType === 'element') visit(c as DomElement);
     };
@@ -3002,8 +3151,16 @@ class LayoutEngine implements ILayoutEngine {
     const tag = node.tagName.toLowerCase();
     // A canvas's ratio is its bitmap's (HTML §4.12.5). A video's is resolveIntrinsicSize's: its attributes', else 2:1.
     if (tag === 'canvas') { const s = canvasSize(node); return s.width / s.height; }
-    return tag === 'img' && node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0
-      ? node.naturalWidth! / node.naturalHeight! : null;
+    if (tag !== 'img') return null;
+    if (node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0) return node.naturalWidth! / node.naturalHeight!;
+    // Not loaded yet: a picture as wide as a wrapper with a fixed shape will have that shape. It was 0 px tall until then, so
+    // each of NPR's 63 photos had the whole page laid out again as it arrived, and scrolling stopped for 0.3 s every time.
+    if (node.computedStyle?.get('width') !== '100%') return null;
+    for (let p = node.parent, up = 0; p?.nodeType === 'element' && up < 4; p = p.parent, up++) {
+      const wrapper = this.aspectRatioOf(p as DomElement);
+      if (wrapper) return wrapper;
+    }
+    return null;
   }
 
   /** A replaced element's width / height ratio: aspect-ratio, its natural ratio, else its width/height attributes. */
@@ -3202,6 +3359,8 @@ class LayoutEngine implements ILayoutEngine {
    * 'hidden', the width is 0 regardless of the specified width value.
    */
   private resolveBorder(style: ReadonlyMap<string, string>, side: 'top' | 'right' | 'bottom' | 'left'): number {
+    // Its cells draw the border of a table with collapsed ones (collapseBorders).
+    if (style.get('border-collapse') === 'collapse' && /^(inline-)?table$/.test(style.get('display') ?? '')) return 0;
     // Check the per-side style first, then fall back to the shorthand.
     const perSide = style.get(`border-${side}-style`);
     const shorthand = style.get('border-style');

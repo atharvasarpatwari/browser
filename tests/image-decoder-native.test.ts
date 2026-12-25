@@ -10,6 +10,7 @@ type Bitmap = { width: number; height: number; close(): void };
 let lastBlobType = '';
 let resizedTo: { w?: number; h?: number } | null = null;
 let decodeFails = false;
+let canvasOptions: unknown;
 
 function stubPlatform(width: number, height: number): void {
   const g = globalThis as Record<string, unknown>;
@@ -24,7 +25,8 @@ function stubPlatform(width: number, height: number): void {
   };
   g.OffscreenCanvas = class {
     constructor(public width: number, public height: number) {}
-    getContext() {
+    getContext(_type: string, options?: unknown) {
+      canvasOptions = options;
       const { width, height } = this;
       return {
         drawImage() {},
@@ -57,6 +59,7 @@ describe('native image decoding (WebView)', () => {
     const img = await new ImageDecoder().decode(new Uint8Array([0xff, 0xd8]), 'image/jpeg; charset=binary');
     expect(img?.width).toBe(4);
     expect(lastBlobType).toBe('image/jpeg');
+    expect(canvasOptions).toEqual({ willReadFrequently: true }); // in memory: reading back from the graphics chip took 44 ms per photo
   });
 
   it('scales very large images down (longest side 2048) to bound memory', async () => {

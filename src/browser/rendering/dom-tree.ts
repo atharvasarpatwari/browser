@@ -207,6 +207,10 @@ interface LayoutBox {
   readonly borderLeft: number;
   /** Text runs for rendering (populated by inline formatting context). */
   textRuns?: TextRun[];
+  /** The pieces it is painted in, when that isn't one box: the lines of an inline element that wraps, the cells of a table row. */
+  pieces?: LayoutBox[];
+  /** The border it draws, when that isn't its style's: collapsed borders are drawn by a table's cells, never by its rows. */
+  borders?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -268,6 +272,7 @@ interface TextRun {
   readonly y: number;
   readonly fontSize: number;
   readonly fontFamily: string;
+  /** With the style before it when that is not normal: `italic 700` (fontStyleAndWeight). */
   readonly fontWeight?: string;
   readonly color: string;
   /** The width layout gave this run; the painter fits the glyphs into it so text never overruns its box. */

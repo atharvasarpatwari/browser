@@ -75,6 +75,18 @@ describe('BrowserWindowPage.activateAt', () => {
     expect(navigate).toHaveBeenCalledWith('https://example.com/dir/next.html');
   });
 
+  it('finds what is under the finger on a dense screen, where the canvas has several pixels per CSS px', async () => {
+    const { page } = await pageWith(await link('href="/n"'));
+    const { contentArea, browserEngine } = page as unknown as { contentArea: HTMLElement; browserEngine: { getPageLayoutEngine: unknown } };
+    const canvas = contentArea.querySelector('canvas')!;
+    canvas.width = canvas.height = 900;
+    canvas.dataset.density = '2.25';
+    const getElementAtPoint = vi.fn(() => null);
+    browserEngine.getPageLayoutEngine = () => ({ getElementAtPoint });
+    page.activateAt(100, 200);
+    expect(getElementAtPoint).toHaveBeenCalledWith(100, 200, 0);
+  });
+
   it('opens target=_blank links in a new tab', async () => {
     const { page, createTab, navigate } = await pageWith(await link('href="/n" target="_blank"'));
     page.activateAt(10, 10);
@@ -123,6 +135,24 @@ describe('BrowserWindowPage.activateAt', () => {
     expect([y, playing()]).toEqual([900, true]);
     w.scrollPageTo(0);
     expect(playing()).toBe(false);
+  });
+
+  it('a video playing on when it leaves fullscreen is started anew, a paused one is not (Android keeps the screen on for the view it was started in)', async () => {
+    const { byId } = await renderPage('<html><body><video id="v" src="m.mp4"></video></body></html>');
+    const video = byId('v'), { page } = await pageWith(video);
+    page.activateAt(video.layoutBox!.x + 10, video.layoutBox!.y + 10);
+    const player = document.querySelector('.nova-video-player video') as HTMLVideoElement, calls: string[] = [];
+    vi.spyOn(player, 'pause').mockImplementation(() => void calls.push('pause'));
+    vi.spyOn(player, 'play').mockImplementation(async () => void calls.push('play'));
+    const change = (fullscreen: boolean, paused: boolean) => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: fullscreen ? player : null });
+      Object.defineProperty(player, 'paused', { configurable: true, value: paused });
+      player.dispatchEvent(new Event('fullscreenchange'));
+      return calls.splice(0);
+    };
+    const seen = [change(true, false), change(false, true), change(false, false)];
+    document.querySelector('.nova-video-player')!.remove(); // the tests below look for their own
+    expect(seen).toEqual([[], [], ['pause', 'play']]);
   });
 
   it('a video started on the old page while the next one downloads closes when that one appears, and does not scroll it', async () => {

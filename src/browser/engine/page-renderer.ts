@@ -50,6 +50,7 @@ import { LazyLoader } from '../rendering/lazy-loader';
 import { DomTree } from '../rendering/dom-tree';
 import { LayoutEngine } from '../rendering/layout-engine';
 import { PaintEngine } from '../rendering/paint-engine';
+import { hasCanvas } from '../rendering/text-raster';
 import { ResourcePrioritizer } from '../networking/resource-prioritizer';
 import { computeComputedStyles, computePseudoElementStyles, collectKeyframes, evaluatePrefersReducedMotion, setQuirksMode } from '../rendering/css5/cascade';
 import { makePseudoElement, applyCounterProperties, insideMarker, type Counters } from '../rendering/generated-content';
@@ -446,7 +447,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
     setQuirksMode(!htmlDoc.doctype);
     const doc = domTree.buildFromHtml(htmlDoc);
     this.lastDocument = doc;
-    // The previous page's frame loop stops here, as on a first load: it ran on against the new document until step 11
+    // The previous page's frame loop stops here, as on a first load: it ran on against the new document until step 9
     // replaced it, restyling, laying out and rasterizing on every script change. CNN's scripts took 15 s as the first
     // page and 26-36 s after another page on the OnePlus Pad (47% of the load in those frames).
     this.stopFrameLoop();
@@ -517,7 +518,6 @@ class PageRenderer implements IPageRenderer, IDisposable {
     lazyLoader.init(doc, domTree, resourceLoader, result.url);
     // Async image/iframe loads must invalidate the painted subtree and
     // schedule a reflow frame so the decoded resource appears on screen.
-    const early: DomElement[] = [];
     lazyLoader.onAnyLoad((event) => {
       const el = event.target as DomElement;
       // The page's own load / error listeners hear it too: `img.onload` never fired for images on the page.
@@ -529,7 +529,7 @@ class PageRenderer implements IPageRenderer, IDisposable {
       const box = el.layoutBox, nw = el.naturalWidth ?? 0, nh = el.naturalHeight ?? 0;
       const sized = ['width', 'height'].some((k) => el.attributes.has(k) || (el.computedStyle?.get(k) ?? 'auto') !== 'auto');
       if (event.type === 'load' && box && (!sized || box.width === 0 || box.height === 0 || (nw > 0 && nh > 0 && Math.abs(box.width / box.height - nw / nh) > 0.02))) {
-        if (this.reflowController) this.reflowController.invalidateLayout(el); else early.push(el);
+        this.reflowController?.invalidateLayout(el);
       }
       this.reflowController?.invalidatePaint(el);
       this.reflowController?.requestFrame();
@@ -549,7 +549,12 @@ class PageRenderer implements IPageRenderer, IDisposable {
     //    before paintIncremental could re-rasterize them.
     domTree.clearMutations();
 
-    // 9. Render iframe child documents. Each iframe's src is fetched and
+    // 9. Wire the incremental reflow/repaint controller: from here on the page's changes (scripts, timers, pictures that
+    //    load) are followed. That began only after the waits below, 10 s on NPR: photos its script swapped for sharper
+    //    ones until then were never requested, and photos that had loaded stayed 0 px tall.
+    this.initReflowController(doc);
+
+    // 10. Render iframe child documents. Each iframe's src is fetched and
     //     rasterized through a fresh sub-pipeline into el.imageData so the
     //     parent paint pass composites the embedded page.
     const iframeCount = await this.renderIframeChildren(doc, result.url);
@@ -561,16 +566,9 @@ class PageRenderer implements IPageRenderer, IDisposable {
       // Full repaint so embedded frames appear in the very first rasterized
       // output rather than waiting for an incremental reflow frame.
       paintEngine.paint(doc);
-      domTree.clearMutations();
     }
 
-    // 10. Wire the incremental reflow/repaint controller for post-load DOM
-    //     mutations (JS-triggered changes, scroll/scroll-triggered relayout).
-    this.initReflowController(doc);
-    // Images that loaded during the waits above were never laid out again: NPR's photos stayed 0 px tall.
-    for (const el of early) this.reflowController?.invalidateLayout(el);
-
-    // 12. Tell interested parties (e.g. the personal search archive) the document is ready.
+    // 11. Tell interested parties (e.g. the personal search archive) the document is ready.
     try {
       this.deps.onDocumentReady?.(result.url, doc);
     } catch {
@@ -1690,10 +1688,10 @@ class PageRenderer implements IPageRenderer, IDisposable {
         const res = await this.deps.resourceLoader.loadResource(absolute, 'document');
         if (res.error || !res.body) continue;
 
-        // Size the embedded frame from the iframe's laid-out box.
-        const layoutBox = this.deps.layoutEngine.getLayoutBox(iframe.domId);
-        const width = Math.max(1, Math.round(layoutBox?.width ?? 400));
-        const height = Math.max(1, Math.round(layoutBox?.height ?? 200));
+        // Size the embedded frame from the room inside the iframe's laid-out box: it is drawn there, and stretched if it has another size.
+        const box = this.deps.layoutEngine.getLayoutBox(iframe.domId);
+        const width = Math.max(1, Math.round(box ? box.width - box.borderLeft - box.borderRight - box.paddingLeft - box.paddingRight : 400));
+        const height = Math.max(1, Math.round(box ? box.height - box.borderTop - box.borderBottom - box.paddingTop - box.paddingBottom : 200));
 
         const imageData = this.renderNestedDocument(res.body, absolute, width, height);
         if (imageData) {
@@ -1710,8 +1708,8 @@ class PageRenderer implements IPageRenderer, IDisposable {
 
   /**
    * Renders a standalone HTML document (iframe child page) through a fresh
-   * parse → style → layout → paint → rasterize sub-pipeline. Returns the
-   * rasterized ImageData sized to the given width/height, or null on failure.
+   * parse → style → layout → paint sub-pipeline. Returns its first screen of
+   * width × height CSS px, with the pixels of the screen, or null on failure.
    */
   private renderNestedDocument(
     body: string,
@@ -1746,7 +1744,15 @@ class PageRenderer implements IPageRenderer, IDisposable {
       layoutEngine.layout(doc, domTree, { viewportWidth: width, viewportHeight: height });
       paintEngine.updateConfig({ width, height, backgroundColor: '#ffffff' });
       paintEngine.paint(doc);
-      return paintEngine.rasterize();
+      if (!hasCanvas()) return paintEngine.rasterize();
+      // At most 16 million pixels (64 MB): a frame as tall as a long page is drawn less finely.
+      const density = Math.max(1, Math.min(this.dpr, Math.sqrt(2 ** 24 / (width * height))));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(width * density);
+      canvas.height = Math.round(height * density);
+      const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
+      paintEngine.drawTo(ctx, density);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height);
     } catch {
       return null;
     }
@@ -1839,6 +1845,11 @@ class PageRenderer implements IPageRenderer, IDisposable {
     });
     if (mutations() !== before) { this.runInsertedScripts(); this.requestReflow(); }
     this.schedulePagePump();
+  }
+
+  /** Loads the lazy pictures and frames near the screen: nothing below the first screen ever loaded, however far one scrolled. */
+  loadVisible(): void {
+    this.lazyLoader?.setScroll(0, this.deps.paintEngine.getScroll().y);
   }
 
   /** Stops the shown page's scripts: its timers, animation frames and queued callbacks never run again. */
