@@ -179,6 +179,16 @@ function baselineShift(owner: DomElement, block: DomElement): number {
   return shift;
 }
 
+/** How far `position: relative` moves something in a line of `block`: its own offsets and those of the inline boxes around it. */
+function relativeShift(el: DomElement | null, block: DomElement, width: number): { x: number; y: number } {
+  const at = { x: 0, y: 0 } as LayoutBox;
+  for (let n = el; n && n !== block; n = n.parent?.nodeType === 'element' ? n.parent as DomElement : null) {
+    const style = n.computedStyle;
+    if (style?.get('position') === 'relative') applyInFlowOffset(at, style, parseFloat(style.get('font-size') ?? '') || 16, width, 0);
+  }
+  return at;
+}
+
 /** white-space values that never wrap at soft opportunities. */
 function noWrap(el: DomElement): boolean {
   const ws = el.computedStyle?.get('white-space') ?? 'normal';
@@ -1484,7 +1494,8 @@ class LayoutEngine implements ILayoutEngine {
     const rows = tblCtx.getRows();
     const collapsed = borderCollapse === 'collapse' ? this.collapseBorders(parent, rows) : null;
     const tableBox = this.layoutBoxes.get(parent.domId);
-    if (collapsed && tableBox) tableBox.borders = NO_BORDERS;
+    // Its cells draw its frame, unless they are only anonymous ones (a `display: table` around a block): those are never painted.
+    if (collapsed && tableBox && rows.some((row) => row.cells.some((cell) => cell.element.parent))) tableBox.borders = NO_BORDERS;
     for (const cell of rows.flatMap((row) => row.cells)) {
       if (measureBudget-- <= 0) break;
       const { min, max } = this.measureCellWidths(cell.element, availableWidth, fontSize, domTree, collapsed?.get(cell.element));
@@ -2424,6 +2435,9 @@ class LayoutEngine implements ILayoutEngine {
       let end = line.boxes.length - 1;
       if (!preservesWhitespace(el)) while (end >= 0 && /^[ \t\r\n\f]+$/.test(line.boxes[end]!.textContent ?? '')) end--;
       for (const [i, ilBox] of line.boxes.entries()) {
+        // Not while measuring: an offset never changes how wide the box around it is.
+        const moved = relativeShift(this.measuringShrinkToFit ? null : ilBox.owner ?? ilBox.element, el, ifc.availableWidth);
+        ilBox.box.x += moved.x; ilBox.box.y += moved.y;
         if (ilBox.textContent) {
           // Each run is painted by its owning inline element (its colour, weight, and paint order).
           const owner = ilBox.owner ?? el;
@@ -2448,14 +2462,12 @@ class LayoutEngine implements ILayoutEngine {
           // Grow the owner and every inline ancestor up to the block to cover this fragment.
           // An inline box's height is its content area, the font's ascent + descent around the
           // baseline (CSS 2.2 §10.6.1), not the line height: MDN's inline <code> backgrounds were a
-          // whole 28px line tall and covered the lines above and below. ponytail: Arial-like
-          // metrics (0.905 / 0.212 em); per-font metrics would need the font's tables.
+          // whole 28px line tall and covered the lines above and below. It was kept inside the line, so with
+          // normalize.css (`sup { line-height: 0 }`) it had no height and the text was not painted. ponytail:
+          // Arial-like metrics (0.905 / 0.212 em); per-font metrics would need the font's tables.
           const fs = ilBox.fontSize ?? fontSize;
-          const top = Math.max(ilBox.box.y, run.y - 0.905 * fs);
-          const bottom = Math.min(ilBox.box.y + ilBox.box.height, run.y + 0.212 * fs);
           const { x, width } = ilBox.box;
-          const y0 = bottom > top ? top : ilBox.box.y;
-          const y1 = bottom > top ? bottom : ilBox.box.y + ilBox.box.height;
+          const y0 = run.y - 0.905 * fs, y1 = run.y + 0.212 * fs;
           for (let n: DomElement | null = owner; n && n !== el; n = n.parent as DomElement | null) {
             if (!ownerBounds.has(n)) ownerBounds.set(n, []);
             const bounds = ownerBounds.get(n)!;

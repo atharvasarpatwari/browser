@@ -7,7 +7,7 @@
 ---
 
 ## Summary
-`<b>`, `<em>` and similar tags looked like plain text, no text was ever italic, and `border-bottom: 1px solid` drew nothing. All three work now and look as in Chrome. Comparing pages with Chrome showed more flaws in the same places, fixed here too: corners where two colours meet, highlights and links that go on in the next line, lines and stripes of table rows, `font: inherit`, and lines of text that hold nothing. The worst find: a table written with line breaks between its tags showed only its first row.
+`<b>`, `<em>` and similar tags looked like plain text, no text was ever italic, and `border-bottom: 1px solid` drew nothing. All three work now and look as in Chrome. Comparing pages with Chrome showed more flaws in the same places, fixed here too: corners where two colours meet, highlights and links that go on in the next line, lines and stripes of table rows, `font: inherit`, and lines of text that hold nothing. The two worst finds: a table written with line breaks between its tags showed only its first row, and superscripts and subscripts were invisible on every site that uses normalize.css or Bootstrap.
 
 ## Root Causes
 ### 1. Text tags had no default style
@@ -70,14 +70,26 @@ Nova loads no web fonts, so there is no separate italic file to choose.
 **Problem:** An empty `<a></a>` between two blocks, a `<br>` at the end and the last newline of a `<pre>` each added an empty line. Wikipedia's header sat 21 px too low, which would have shown a line that is meant to be hidden above the screen.
 **Fix:** A last line without text, boxes or padding has no height (CSS 2.2 §9.4.2).
 
+### 11. Superscripts on sites with normalize.css were invisible
+**File:** `src/browser/rendering/layout-engine.ts`, `populateTextRuns()`
+**Problem:** normalize.css and Bootstrap give `<sup>` and `<sub>` a line height of 0. The box of a piece of text was kept inside its line, so it had no height, and boxes without height are not painted: "E = mc²" read "E = mc".
+**Fix:** The box has the height of the font, whatever the line height (CSS 2.2 §10.6.1). The limit is gone.
+
+### 12. `position: relative` did nothing inside a line
+**File:** `src/browser/rendering/layout-engine.ts`, `relativeShift()`
+**Problem:** Only blocks, flex items and grid items were moved. The same style sheets raise `<sup>` that way, and many sites move icons and badges by a pixel or two.
+**Fix:** Text, pictures and inline-blocks move by their own offsets and by those of the inline boxes around them. Not while a box is only measured: an offset to the left made a button too narrow, and its text wrapped.
+
 ## Decisions
 - **Rows are painted cell by cell.** The spacing between cells shows the table, and a cell over two rows keeps the colour of the first, as in Chrome.
+- **A table without cells of its own** (`display: table` around a block) draws its collapsed frame itself: the cell made up for it is never painted. **Rows and row groups never clip** what sticks out of them, as in Chrome. My first version had both wrong.
 - **Dotted lines** have gaps as wide as the dots (they were twice as wide).
 - **Left out of collapsed borders** (noted in the code): `border-style: hidden`, the order of line styles at equal widths, borders of `<col>`, and different lines along one cell that spans several others.
 
 ## Found, Not Fixed
 - `double` borders are drawn as one solid line, dots are square, and `<q>` gets no quotation marks.
 - A picture in a line of text gets no room for its top and bottom border. Separate task.
+- Tables: `margin: 0 auto` doesn't centre one without a width; one with `position: absolute` loses its rows; as flex items some are much too wide; text directly in `display: table` doesn't show. Separate task.
 - Google's search box has its microphone and camera icons in the middle, not at the right end. MDN's "Blog" link breaks inside the word.
 
 ## Files Modified
@@ -89,12 +101,13 @@ Nova loads no web fonts, so there is no separate italic file to choose.
 | `src/browser/rendering/formatting/text-measure.ts` | `fontStyleAndWeight()` |
 | `src/browser/rendering/formatting/inline-context.ts` | A last line without content has no height |
 | `src/browser/rendering/formatting/table-context.ts` | Rows know their element, group and position |
-| `src/browser/rendering/layout-engine.ts` | Italic in measuring; pieces of wrapped boxes; row boxes; `collapseBorders()` |
+| `src/browser/rendering/layout-engine.ts` | Italic in measuring; pieces of wrapped boxes; row boxes; `collapseBorders()`; height of text boxes; `relativeShift()` |
+| `src/browser/rendering/clip.ts` | Rows don't clip |
 | `src/browser/rendering/dom-tree.ts` | `LayoutBox.pieces`, `LayoutBox.borders` |
 | `src/browser/rendering/paint-engine.ts` | Painting piece by piece; borders as rings |
 | `src/browser/rendering/canvas-painter.ts`, `rasterizer.ts` | Rings of single sides |
 | `src/browser/rendering/form-controls.ts`, `list-markers.ts` | Italic text in fields and list numbers |
-| `tests/cascade-values-175.test.ts`, `inline-text-168.test.ts`, `tables-170.test.ts`, `rounded-corners-radios.test.ts`, `page-scroll-engine.test.ts` | 31 new tests |
+| `tests/cascade-values-175.test.ts`, `inline-text-168.test.ts`, `tables-170.test.ts`, `rounded-corners-radios.test.ts`, `page-scroll-engine.test.ts` | 37 new tests |
 
 ## Files Created
 | File | Purpose |
@@ -103,10 +116,12 @@ Nova loads no web fonts, so there is no separate italic file to choose.
 
 ## Test Results
 ```
-full suite (npx vitest run --shard=n/3, three parts at once) -> 395 files, 12,275 of 12,275 tests pass
-the 31 new tests on the source before this change          -> 27 fail; the other 4 guard what was right already
-npx tsc --noEmit -p .                                      -> no errors
-npx eslint <changed files>                                 -> 0 errors, 39 warnings, the same as before
+full suite (npx vitest run --shard=n/3, three parts at once) -> 395 files, 12,281 of 12,281 tests pass
+the first 31 new tests on the source before this change     -> 27 fail; the other 4 guard what was right already
+the 6 tests of root causes 11 and 12 and the table frame    -> without those fixes 5 fail; the sixth guards the measuring
+npx tsc --noEmit -p .                                       -> no errors
+npx eslint <changed files>                                  -> 0 errors; as many warnings as before
+debug app (gradlew :app:assembleDebug)                      -> built, installed on the tablet
 ```
 
 **Compared with Chrome** at the tablet's density (2.25), before and after: two pages with every text tag and every kind of border, one with tables, and six recorded pages (Wikipedia, Python tutorial, MDN, W3C, IANA, Google). On Wikipedia all text and lines above the article's sections are now within a pixel or two of Chrome. Differences that are left were there before.

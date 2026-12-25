@@ -10,6 +10,7 @@ import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
+import { overflowClipRect } from '../src/browser/rendering/clip';
 
 type B = { x: number; y: number; width: number; height: number };
 const CASES: Array<[string, string, (b: (id: string) => B) => unknown]> = [
@@ -87,6 +88,17 @@ describe('table rows on the page', () => {
   it('collapsed: the line of a row or a row group is drawn once, over the cells\' own backgrounds', async () => {
     const lines = await draw('<table style="border-collapse:collapse"><thead style="border-bottom:2px solid #ff0000"><tr><td style="background:#eeeeee">a</td></tr></thead><tbody><tr><td style="border-top:1px solid #0000ff">b</td></tr></tbody></table>');
     expect(lines).toEqual(['#eeeeee 0 0 50 20', 'rgba(255,0,0,1) 0 20 50 2']);
+  });
+
+  it('collapsed, without cells of its own: the table draws its frame', async () => {
+    expect(await draw('<div style="display:table;border-collapse:collapse;border:2px solid #ff0000"><div style="width:40px;height:20px;background:#0000ff"></div></div>'))
+      .toEqual(['rgba(255,0,0,1) 0 0 44 2', 'rgba(255,0,0,1) 0 22 44 2', 'rgba(255,0,0,1) 0 2 2 20', 'rgba(255,0,0,1) 42 2 2 20', '#0000ff 2 2 40 20']);
+  });
+
+  it('a row or a row group never clips what sticks out of it', () => {
+    const clip = (display: string) => overflowClipRect({ tagName: 'tr', computedStyle: new Map([['display', display], ['overflow', 'hidden']]), layoutBox: { x: 0, y: 0, width: 50, height: 20, borderTop: 0, borderRight: 0, borderBottom: 0, borderLeft: 0 } } as never);
+    expect(['table-row', 'table-row-group', 'table-header-group', 'table-footer-group'].map(clip)).toEqual([null, null, null, null]);
+    expect(clip('table-cell')).toMatchObject({ w: 50, h: 20 });
   });
 });
 

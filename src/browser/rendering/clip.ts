@@ -36,6 +36,7 @@ export function overflowClipRect(el: DomElement): ClipBox | null {
   const ox = style.get('overflow-x') ?? style.get('overflow') ?? 'visible';
   const oy = style.get('overflow-y') ?? ox;
   if (ox === 'visible' && oy === 'visible' && !el.imageData) return null;
+  if (/^table-(row|header|footer)/.test(style.get('display') ?? '')) return null; // rows and row groups never clip (CSS Overflow 3 §3)
   const x = b.x + b.borderLeft, y = b.y + b.borderTop;
   const w = b.width - b.borderLeft - b.borderRight, h = b.height - b.borderTop - b.borderBottom;
   if (!(w > 0 && h > 0)) return EMPTY_CLIP;

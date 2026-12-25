@@ -31,6 +31,11 @@ const CASES: Array<[string, string, (c: Ctx) => unknown]> = [
   ['an empty inline with padding keeps its line', '<div id="t"><a href="#" style="padding:4px"></a></div>', (c) => c.box('t').height > 0],
   ['br at the end', '<p id="t" style="margin:0;line-height:20px">a<br></p>', (c) => c.box('t').height === 20],
   ['br alone, and two', '<p id="t" style="margin:0;line-height:20px"><br></p><p id="u" style="margin:0;line-height:20px">a<br><br></p>', (c) => c.box('t').height === 20 && c.box('u').height === 40],
+  // normalize.css and Bootstrap place <sup> and <sub> like this: the text was not painted at all.
+  ['text in a line height of 0 is painted', '<p style="margin:0;line-height:20px">x<sup id="t" style="line-height:0;font-size:12px;vertical-align:baseline">2</sup></p>', (c) => c.text('2') && c.box('t').height >= 12],
+  ['position: relative moves text in a line, not what is beside it', '<p style="margin:0;line-height:20px">a<b style="position:relative;top:-6px">2</b>c</p>', (c) => c.text('2')?.y === c.text('a')!.y - 6 && c.text('c')?.y === c.text('a')!.y],
+  ['position: relative moves an inline-block with its text', '<p style="margin:0;line-height:20px"><span id="t" style="display:inline-block">a</span> <span id="u" style="display:inline-block;position:relative;bottom:5px">b</span></p>', (c) => c.box('u').y === c.box('t').y - 5 && c.text('b')?.y === c.text('a')!.y - 5],
+  ['position: relative in a line leaves the width of the box around it', '<span id="t" style="display:inline-block;line-height:20px">aa <b style="font-weight:400">bb</b></span><br><span id="u" style="display:inline-block;line-height:20px">aa <b style="font-weight:400;position:relative;left:-6px">bb</b></span>', (c) => c.box('u').width === c.box('t').width && c.box('u').height === 20],
   ['newline at the end of a pre', '<pre id="t" style="margin:0;line-height:20px">a\nb\n</pre>', (c) => c.box('t').height === 40],
   ['pre-wrap keeps spaces', '<p style="white-space:pre-wrap;margin:0">a     b</p>', (c) => { const b = c.text('b'); return b && b.x > 12; }], // collapsed spaces would put b at ~7
   ['pre-line newline, collapses spaces', '<p id="t" style="white-space:pre-line;margin:0;line-height:20px">a    b\nc</p>', (c) => c.box('t').height === 40],
