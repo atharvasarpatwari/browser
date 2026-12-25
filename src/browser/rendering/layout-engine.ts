@@ -551,6 +551,7 @@ class LayoutEngine implements ILayoutEngine {
     // (img, iframe, video, canvas, embed, object). Used when CSS does not
     // specify a width/height, matching browser default sizing.
     const intrinsic = this.resolveIntrinsicSize(node);
+    const own = MEASURED_AS_REPLACED.has(node.tagName.toLowerCase()) ? this.replacedSize(node, availableWidth, fontSize) : null;
 
     const aspectRatio = this.aspectRatioOf(node);
 
@@ -569,7 +570,9 @@ class LayoutEngine implements ILayoutEngine {
     // width: fit-content / max-content / min-content size the box to its content (CSS Sizing 3
     // §2.1). They resolved as lengths, to 0, so `width: fit-content` tags and pills had no width.
     const intrinsicWidth = specWidth !== undefined && INTRINSIC_WIDTH.test(specWidth.trim());
-    if (intrinsicWidth) {
+    if (own) {
+      borderWidthBox = own.width;
+    } else if (intrinsicWidth) {
       const frame = paddingLeft + paddingRight + borderLeft + borderRight;
       const flex = classifyDisplay(display) === 'flex';
       borderWidthBox = frame + (specWidth!.trim() === 'min-content'
@@ -605,9 +608,9 @@ class LayoutEngine implements ILayoutEngine {
     // ── min-width / max-width (CSS 2.2 §10.4) — were not applied at all ──
     const boxExtras = boxSizing === 'border-box' ? 0 : paddingLeft + paddingRight + borderLeft + borderRight;
     const maxWidth = style.get('max-width');
-    if (maxWidth && maxWidth !== 'none') borderWidthBox = Math.min(borderWidthBox, resolve('max-width', '0') + boxExtras);
+    if (!own && maxWidth && maxWidth !== 'none') borderWidthBox = Math.min(borderWidthBox, resolve('max-width', '0') + boxExtras);
     const minWidth = style.get('min-width');
-    if (minWidth && minWidth !== 'auto') borderWidthBox = Math.max(borderWidthBox, resolve('min-width', '0') + boxExtras);
+    if (!own && minWidth && minWidth !== 'auto') borderWidthBox = Math.max(borderWidthBox, resolve('min-width', '0') + boxExtras);
 
     // ── Auto margins share the remaining space: `margin: 0 auto` centres the box ──
     const freeWidth = availableWidth - borderWidthBox - fixedMargins;
@@ -623,17 +626,13 @@ class LayoutEngine implements ILayoutEngine {
     const pctBase = pctHeight ? this.percentHeightBase(node) : null;
     const hasHeight = !!specHeight && specHeight !== 'auto' && (!pctHeight || pctBase !== null);
     let specifiedContentHeight: number;
-    if (hasHeight) {
+    if (own) {
+      specifiedContentHeight = own.height;
+    } else if (hasHeight) {
       const outer = pctHeight ? parseFloat(specHeight!) / 100 * pctBase! : resolve('height', '0');
       specifiedContentHeight = boxSizing === 'border-box'
         ? outer - paddingTop - paddingBottom - borderTop - borderBottom
         : outer;
-    } else if (intrinsic.height != null && intrinsic.width != null && specWidth !== undefined && /^[\d.]+%$/.test(specWidth.trim())
-        && MEASURED_AS_REPLACED.has(node.tagName.toLowerCase())) {
-      // A percentage width: the intrinsic height belongs to the intrinsic width, so the auto height follows the
-      // ratio at the used width (CSS 2.2 §10.6.2). A `width: 100%` video in a column was 442×150, not 442×221.
-      const ratio = aspectRatio ?? intrinsic.width / intrinsic.height;
-      specifiedContentHeight = Math.max(0, borderWidthBox - paddingLeft - paddingRight - borderLeft - borderRight) / ratio;
     } else if (intrinsic.height != null) {
       // height attribute supplies the intrinsic height (box-sizing aware).
       specifiedContentHeight = boxSizing === 'border-box'
@@ -747,7 +746,7 @@ class LayoutEngine implements ILayoutEngine {
     // their content, leaving a large empty box where nothing was meant to be.
     const collapsed = hasHeight && (specifiedContentHeight <= 0 || style.get('visibility') === 'hidden');
     const clips = collapsed || (hasHeight && !['visible', undefined].includes(style.get('overflow-y') ?? style.get('overflow')));
-    const contentHeight = this.clampContentHeight(style, clips ? specifiedContentHeight : Math.max(specifiedContentHeight, childY - contentY),
+    const contentHeight = own ? own.height : this.clampContentHeight(style, clips ? specifiedContentHeight : Math.max(specifiedContentHeight, childY - contentY),
       resolve, boxSizing, paddingTop + paddingBottom + borderTop + borderBottom);
     if (!/^(inline-)?(flex|grid)$/.test(fmtType)) this.centreButtonContent(node, contentHeight, childY - contentY);
 
@@ -937,7 +936,7 @@ class LayoutEngine implements ILayoutEngine {
 
         // Handle float
         const floatVal = childStyle.get('float') ?? 'none';
-        if (floatVal === 'left' || floatVal === 'right') {
+        if ((floatVal === 'left' || floatVal === 'right') && childStyle.get('display') !== 'none') {
           flushInlineRun();
           // While a shrink-to-fit width is measured, a right float packs at the start like everything else: placed at the
           // right edge of the whole available width it made the box measure that wide (Google's account bar, a block
@@ -1036,7 +1035,22 @@ class LayoutEngine implements ILayoutEngine {
     return base === null ? null : parseFloat(h) / 100 * base;
   }
 
+  /**
+   * A size in px, or null for one that isn't a length this engine can compute: auto, `fit-content`, Wikipedia's `width: round(…)`. It
+   * counts as auto, as a declaration a browser doesn't know does; resolveLength alone makes it 0.
+   */
+  private lengthOrNull(value: string, fontSize: number, base: number): number | null {
+    const n = this.resolveLength(value, fontSize, base);
+    return n !== 0 || parseFloat(value) === 0 || (base === 0 && value.endsWith('%')) ? n : null;
+  }
+
   private percentHeightBase(el: DomElement, depth = 0): number | null {
+    const position = el.computedStyle?.get('position');
+    if (position === 'absolute' || position === 'fixed') {
+      // Of its containing block's padding box, which is laid out before it (CSS 2.2 §10.1).
+      const cb = findContainingBlockForScheme(el, position), box = cb && this.layoutBoxes.get(cb.domId);
+      return !cb ? this.config.viewportHeight : box ? Math.max(0, box.height - box.borderTop - box.borderBottom) : null;
+    }
     const parent = el.parent;
     if (!parent || parent.nodeType !== 'element' || depth > 32) return this.config.viewportHeight;
     const p = parent as DomElement;
@@ -1044,14 +1058,9 @@ class LayoutEngine implements ILayoutEngine {
     const h = (style.get('height') ?? 'auto').trim();
     if (h === 'auto') return p.tagName.toLowerCase() === 'html' ? this.config.viewportHeight : null;
     const fontSize = parseFloat(style.get('font-size') ?? '') || this.config.defaultFontSize;
-    let outer: number;
-    if (/^-?[\d.]+%$/.test(h)) {
-      const base = this.percentHeightBase(p, depth + 1);
-      if (base === null) return null;
-      outer = parseFloat(h) / 100 * base;
-    } else {
-      outer = this.resolveLength(h, fontSize, 0);
-    }
+    const base = h.includes('%') ? this.percentHeightBase(p, depth + 1) : 0;
+    const outer = base === null ? null : this.lengthOrNull(h, fontSize, base);
+    if (outer === null) return null;
     if ((style.get('box-sizing') ?? 'content-box') !== 'border-box') return outer;
     const side = (prop: string): number => this.resolveLength(style.get(prop) ?? '0', fontSize, 0);
     return Math.max(0, outer - side('padding-top') - side('padding-bottom')
@@ -1194,10 +1203,17 @@ class LayoutEngine implements ILayoutEngine {
     // Resolve width — floated elements shrink-wrap
     const boxSizing = elStyle.get('box-sizing') ?? 'content-box';
     const specWidth = elStyle.get('width');
+    const frame = paddingLeft + paddingRight + borderLeft + borderRight;
+    const room = Math.max(0, availableWidth - marginLeft - marginRight - frame);
+    // A replaced element or a control is sized by itself, as in the flow (CSS 2.2 §10.3.6, §10.6.2), not by its children:
+    // it has none to lay out, so a floated `<img width="100" height="50">` was 100×0 and text ran through its place.
+    const own = this.replacedSize(el, availableWidth, elFontSize);
     let borderWidthBox: number;
 
     // A float's fit-content width is its shrink-to-fit width (the auto branch); as a length it was 0.
-    if (specWidth && specWidth !== 'auto' && !INTRINSIC_WIDTH.test(specWidth.trim())) {
+    if (own) {
+      borderWidthBox = own.width;
+    } else if (specWidth && specWidth !== 'auto' && !INTRINSIC_WIDTH.test(specWidth.trim())) {
       const specified = resolve('width', '0');
       if (boxSizing === 'border-box') {
         borderWidthBox = specified;
@@ -1207,8 +1223,6 @@ class LayoutEngine implements ILayoutEngine {
     } else {
       // Auto width: shrink-to-fit (CSS 2.2 §10.3.5). It took the whole line, so floated menu items
       // (IANA's header nav, `li { float: left }` menus) stacked vertically instead of in a row.
-      const frame = paddingLeft + paddingRight + borderLeft + borderRight;
-      const room = Math.max(0, availableWidth - marginLeft - marginRight - frame);
       const flex = ['flex', 'inline-flex'].includes(elStyle.get('display') ?? '');
       // A floated table starts at the room it has: table layout shrinks it to its columns, and a
       // caption wraps to that width instead of widening the table to its own line length.
@@ -1216,7 +1230,7 @@ class LayoutEngine implements ILayoutEngine {
     }
     // min-width / max-width cap a float too (CSS 2.2 §10.4); they were never read here, so Wikipedia's infobox
     // (`float: right; max-width: 320px`) on a tablet took the whole column and squeezed the text beside it to a word.
-    {
+    if (!own) {
       const extras = boxSizing === 'border-box' ? 0 : paddingLeft + paddingRight + borderLeft + borderRight;
       const maxW = elStyle.get('max-width');
       if (maxW && maxW !== 'none' && !maxW.includes('content')) borderWidthBox = Math.min(borderWidthBox, resolve('max-width', '0') + extras);
@@ -1227,14 +1241,8 @@ class LayoutEngine implements ILayoutEngine {
     // Resolve height
     // A percentage of an auto-height parent is auto (it resolved against the available width).
     const outerHeight = this.specifiedHeight(el, elFontSize);
-    let specifiedContentHeight: number;
-    if (outerHeight !== null) {
-      specifiedContentHeight = boxSizing === 'border-box'
-        ? outerHeight - paddingTop - paddingBottom - borderTop - borderBottom
-        : outerHeight;
-    } else {
-      specifiedContentHeight = 0;
-    }
+    const specifiedContentHeight = own ? own.height
+      : (outerHeight ?? 0) - (outerHeight !== null && boxSizing === 'border-box' ? paddingTop + paddingBottom + borderTop + borderBottom : 0);
 
     // Create preliminary box
     const box: LayoutBox = {
@@ -1260,7 +1268,9 @@ class LayoutEngine implements ILayoutEngine {
     let childY = contentY;
     const fmtType = classifyDisplay(elStyle.get('display') ?? 'block');
 
-    if (fmtType === 'flex' || fmtType === 'inline-flex') {
+    if (skipsChildLayout(el)) {
+      childY = childContentY;
+    } else if (fmtType === 'flex' || fmtType === 'inline-flex') {
       childY = this.layoutFlexContainer(el, childContentX, childContentY, contentWidth, elFontSize, domTree);
     } else if (fmtType === 'grid' || fmtType === 'inline-grid') {
       childY = this.layoutGridContainer(el, childContentX, childContentY, contentWidth, elFontSize, domTree);
@@ -1759,7 +1769,8 @@ class LayoutEngine implements ILayoutEngine {
       // A replaced item (an svg icon, an img) is as wide as its intrinsic width, as a basis and as its automatic
       // minimum: an svg's content measures 0 (its children are never laid out), so `<svg width="24" height="24">`
       // was 0 px wide, never drawn, and shrank to nothing in a shrink-to-fit button.
-      const replacedWidth = REPLACED_TAGS.has(childEl.tagName.toLowerCase()) ? this.resolveIntrinsicSize(childEl).width : null;
+      const own = REPLACED_TAGS.has(childEl.tagName.toLowerCase()) ? this.replacedSize(childEl, availableWidth, this.resolveFontSize(childStyle, fontSize)) : null;
+      const replacedWidth = own && own.width - own.frame;
       const flexShorthand = childStyle.get('flex');
       const flex = flexShorthand ? parseFlexShorthand(flexShorthand) : null;
       if (flex) { item.flexGrow = flex.grow; item.flexShrink = flex.shrink; }
@@ -1809,24 +1820,14 @@ class LayoutEngine implements ILayoutEngine {
           const childFont = this.resolveFontSize(childStyle, fontSize);
           const childIsFlex = /flex/.test(childStyle.get('display') ?? '');
           let measured: number | undefined;
-          item.autoMinMainSize = () => (measured ??= (replacedWidth ?? this.measureContentWidth(childEl, 1, childFont, domTree, childIsFlex, true)) + frameW);
+          // A percentage width can shrink to nothing (CSS Sizing 3 §5.2.2).
+          item.autoMinMainSize = () => (measured ??= (replacedWidth === null ? this.measureContentWidth(childEl, 1, childFont, domTree, childIsFlex, true)
+            : childStyle.get('width')?.includes('%') ? 0 : replacedWidth) + frameW);
         }
       }
       // In a column it is the item's content height, laid out at the container's width.
       if (autoBasis && !isHorizontal) {
         item.flexBasis = this.measureHeight(childEl, availableWidth, fontSize, domTree);
-        // A replaced item with a percentage width is as tall as its ratio at that width: the column's width is
-        // definite, but the measuring pass treats percentages as cyclic and sized it at its intrinsic width
-        // (a `width: 100%` video in a 442 px column was 150 tall, not 221).
-        const rawItemW = (childStyle.get('width') ?? '').trim();
-        const ratio = MEASURED_AS_REPLACED.has(childEl.tagName.toLowerCase()) && /^[\d.]+%$/.test(rawItemW) ? this.replacedRatio(childEl) : null;
-        if (ratio) {
-          const frameW = item.paddingLeft + item.paddingRight + item.borderLeft + item.borderRight;
-          const frameH = item.paddingTop + item.paddingBottom + item.borderTop + item.borderBottom;
-          let w = parseFloat(rawItemW) / 100 * availableWidth;
-          if ((childStyle.get('box-sizing') ?? 'content-box') === 'border-box') w -= frameW;
-          item.flexBasis = Math.max(0, w) / ratio + frameH;
-        }
       }
       // min-height: auto is the content height in a column (§4.5), so `flex: 1 1 0` items in an
       // auto-height column are as tall as their content. They were 0 tall: IANA's home panels
@@ -1891,10 +1892,10 @@ class LayoutEngine implements ILayoutEngine {
 
       let itemAvailWidth = isHorizontal ? item.mainSize : availableWidth;
       // A column item that doesn't stretch (align-items: center, `margin: 0 auto`) is as wide as its
-      // content, not the column.
+      // content, not the column. A replaced one knows its size: narrowed here, its `max-width: 50%` was applied twice.
       const itemStyle = item.element.computedStyle ?? new Map<string, string>();
       const align = item.alignSelf === 'auto' ? alignItems : item.alignSelf;
-      if (!isHorizontal && !item.hasDefiniteCrossSize && (align !== 'stretch' || item.autoMargins?.left || item.autoMargins?.right)) {
+      if (!isHorizontal && !item.hasDefiniteCrossSize && !MEASURED_AS_REPLACED.has(item.element.tagName.toLowerCase()) && (align !== 'stretch' || item.autoMargins?.left || item.autoMargins?.right)) {
         const frame = item.paddingLeft + item.paddingRight + item.borderLeft + item.borderRight;
         itemAvailWidth = Math.min(availableWidth, this.measureContentWidth(item.element, Math.max(0, availableWidth - frame - item.marginLeft - item.marginRight),
           this.resolveFontSize(itemStyle, fontSize), domTree) + frame + item.marginLeft + item.marginRight);
@@ -2136,6 +2137,9 @@ class LayoutEngine implements ILayoutEngine {
       const rawW = childStyle.get('width');
       const rawH = childStyle.get('height');
 
+      // `normal` is `start` for a replaced item: it keeps its own size instead of filling its area (CSS Grid §6.2).
+      // ponytail: align-items computes to `stretch` when unset, so an image stretched on purpose by it isn't.
+      const keeps = MEASURED_AS_REPLACED.has(childEl.tagName.toLowerCase()), alignSelf = childStyle.get('align-self') ?? 'auto';
       const item: GridItem = {
         element: childEl,
         placement: {
@@ -2165,8 +2169,8 @@ class LayoutEngine implements ILayoutEngine {
         borderBottom: this.parseBorderWidth(childStyle.get('border-bottom-width') ?? '0'),
         borderLeft:   this.parseBorderWidth(childStyle.get('border-left-width') ?? '0'),
         // Auto margins in a grid area take its free space (CSS Grid §11.2): `margin: auto` centres.
-        alignSelf: (autoMarginAlign(childStyle, 'margin-top', 'margin-bottom') ?? childStyle.get('align-self') ?? 'auto') as GridSelfAlign,
-        justifySelf: (autoMarginAlign(childStyle, 'margin-left', 'margin-right') ?? childStyle.get('justify-self') ?? 'auto') as GridSelfAlign,
+        alignSelf: (autoMarginAlign(childStyle, 'margin-top', 'margin-bottom') ?? (keeps && alignSelf === 'auto' && alignItems === 'stretch' ? 'start' : alignSelf)) as GridSelfAlign,
+        justifySelf: (autoMarginAlign(childStyle, 'margin-left', 'margin-right') ?? childStyle.get('justify-self') ?? (keeps && !style.get('justify-items') ? 'start' : 'auto')) as GridSelfAlign,
         hasExplicitWidth: !!rawW && rawW !== 'auto',
         hasExplicitHeight: !!rawH && rawH !== 'auto',
       };
@@ -2224,7 +2228,8 @@ class LayoutEngine implements ILayoutEngine {
       const rawItemW = item.element.computedStyle?.get('width')?.trim();
       // fit-content / max-content / min-content are sized by layoutNode against the area; resolved here as lengths they
       // were 0, so the Guardian's `width: fit-content` edition switcher had no width.
-      if (item.hasExplicitWidth && !(rawItemW && INTRINSIC_WIDTH.test(rawItemW))) {
+      // A percentage is of the area (CSS Grid §6.1), so layoutNode resolves it: `width: 100%` photos in a gallery were as wide as the whole grid.
+      if (item.hasExplicitWidth && !(rawItemW && (INTRINSIC_WIDTH.test(rawItemW) || rawItemW.includes('%')))) {
         const rawW = item.element.computedStyle?.get('width');
         itemAvailWidth = rawW && rawW !== 'auto'
           ? this.resolveLength(rawW, fontSize, availableWidth)
@@ -2539,7 +2544,10 @@ class LayoutEngine implements ILayoutEngine {
     // `<span typeof="mw:Nowiki">` spans broke sentences in two ("As of 2026 | , the most used …").
     const replaced = REPLACED_TAGS.has(el.tagName.toLowerCase());
     if ((boxChildren(el).length === 0 && replaced) || this.resolveIntrinsicSize(el).width != null) {
-      this.layoutInlineElement(el, ifc, contentX, contentY, availableWidth, parentFontSize, domTree);
+      // An inline image is laid out exactly as an inline-block one (CSS 2.2 §10.3.9). It had a copy of that code, without its vertical
+      // padding and border, and with its side margins counted into its width.
+      if (MEASURED_AS_REPLACED.has(el.tagName.toLowerCase())) this.layoutInlineBlockElement(el, ifc, contentX, contentY, availableWidth, parentFontSize, domTree);
+      else this.layoutInlineElement(el, ifc, contentX, contentY, availableWidth, parentFontSize, domTree);
       return;
     }
     const style = el.computedStyle ?? new Map();
@@ -2620,22 +2628,8 @@ class LayoutEngine implements ILayoutEngine {
     const borderL = this.parseBorderWidth(elStyle.get('border-left-width') ?? '0');
     const borderR = this.parseBorderWidth(elStyle.get('border-right-width') ?? '0');
 
-    // Replaced elements (img, iframe, ...) size to their intrinsic
-    // width/height attributes when CSS does not override them.
-    let intrinsic = this.resolveIntrinsicSize(el);
-    // A percentage width on an inline replaced element is a share of the line's width, and an auto height follows
-    // the element's ratio (CSS 2.2 §10.3.2, §10.6.2). It was ignored: a `width: 100%` <video> or unloaded <img>
-    // kept its 300×150 default size.
-    const rawW = (elStyle.get('width') ?? '').trim();
-    if (MEASURED_AS_REPLACED.has(el.tagName.toLowerCase()) && /^[\d.]+%$/.test(rawW) && !this.cyclicPercentage(rawW)) {
-      let w = parseFloat(rawW) / 100 * availableWidth;
-      if ((elStyle.get('box-sizing') ?? 'content-box') === 'border-box') w -= padL + padR + borderL + borderR;
-      w = Math.max(0, w);
-      const rawH = (elStyle.get('height') ?? 'auto').trim();
-      const ratio = this.aspectRatioOf(el) ?? (intrinsic.width && intrinsic.height ? intrinsic.width / intrinsic.height : null);
-      const h = rawH === 'auto' || rawH.includes('%') ? (ratio ? w / ratio : intrinsic.height) : intrinsic.height;
-      intrinsic = { width: w, height: h };
-    }
+    // A control's own size.
+    const intrinsic = this.resolveIntrinsicSize(el);
 
     const contentW = intrinsic.width != null
       ? intrinsic.width
@@ -2644,7 +2638,7 @@ class LayoutEngine implements ILayoutEngine {
     // Register the element with a preliminary box for hit testing
     const box: LayoutBox = {
       x: 0, y: 0, width: marginL + padL + borderL + contentW + borderR + padR + marginR,
-      height: intrinsic.height ?? (REPLACED_TAGS.has(el.tagName.toLowerCase()) && this.aspectRatioOf(el) ? contentW / this.aspectRatioOf(el)! : lineHeight),
+      height: intrinsic.height ?? lineHeight,
       marginTop: 0, marginRight: marginR, marginBottom: 0, marginLeft: marginL,
       paddingTop: 0, paddingRight: padR, paddingBottom: 0, paddingLeft: padL,
       borderTop: 0, borderRight: borderR, borderBottom: 0, borderLeft: borderL,
@@ -2719,9 +2713,12 @@ class LayoutEngine implements ILayoutEngine {
 
     const specWidth = elStyle.get('width');
     const intrinsic = this.resolveIntrinsicSize(el);
-    const autoWidth = (!(specWidth && specWidth !== 'auto') || this.cyclicPercentage(specWidth)) && intrinsic.width == null;
+    const own = MEASURED_AS_REPLACED.has(el.tagName.toLowerCase()) ? this.replacedSize(el, availableWidth, elFontSize) : null;
+    const autoWidth = !own && (!(specWidth && specWidth !== 'auto') || this.cyclicPercentage(specWidth)) && intrinsic.width == null;
     let innerWidth: number;
-    if (!autoWidth && specWidth && specWidth !== 'auto') {
+    if (own) {
+      innerWidth = own.width - own.frame;
+    } else if (!autoWidth && specWidth && specWidth !== 'auto') {
       const specified = resolve('width', '0');
       innerWidth = boxSizing === 'border-box' ? specified - padL - padR - borderL - borderR : specified;
     } else if (intrinsic.width != null) {
@@ -2770,7 +2767,7 @@ class LayoutEngine implements ILayoutEngine {
     }
     // min-width / max-width (CSS 2.2 §10.4). Never applied to inline-blocks: Wikipedia's and MDN's
     // `min-width: 44px` icon buttons were as narrow as their 20px icon.
-    {
+    if (!own) {
       const frameW = padL + padR + borderL + borderR;
       const toContent = (v: number): number => (boxSizing === 'border-box' ? v - frameW : v);
       const maxW = elStyle.get('max-width');
@@ -2785,7 +2782,9 @@ class LayoutEngine implements ILayoutEngine {
     // MDN's sidebar toggle (`height: 100%` inside a 32px flex header) was 1016px tall.
     const outerHeight = this.specifiedHeight(el, elFontSize);
     let contentHeight: number;
-    if (outerHeight !== null) {
+    if (own) {
+      contentHeight = own.height;
+    } else if (outerHeight !== null) {
       contentHeight = boxSizing === 'border-box'
         ? outerHeight - padT - padB - borderT - borderB
         : outerHeight;
@@ -2794,7 +2793,7 @@ class LayoutEngine implements ILayoutEngine {
     } else {
       contentHeight = Math.max(0, childBottom - childY);
     }
-    contentHeight = this.clampContentHeight(elStyle, contentHeight, resolve, boxSizing, padT + padB + borderT + borderB);
+    if (!own) contentHeight = this.clampContentHeight(elStyle, contentHeight, resolve, boxSizing, padT + padB + borderT + borderB);
     if (innerDisplay !== 'inline-flex' && innerDisplay !== 'inline-grid') this.centreButtonContent(el, contentHeight, childBottom - childY);
 
     box.width = borderL + padL + innerWidth + padR + borderR;
@@ -2850,21 +2849,23 @@ class LayoutEngine implements ILayoutEngine {
 
   /** The height an item gets when laid out this wide: its border box, or its margin box. */
   private measureHeight(el: DomElement, width: number, fontSize: number, domTree?: IDomTree, margins = false): number {
-    return this.measureOnce(el, `${margins ? 'H' : 'h'}${width}|${fontSize}`, () => {
-      this.measureLayout(el, () => this.layoutNode(el, 0, 0, width, fontSize, domTree));
+    const measure = (): number => {
+      this.measureLayout(el, () => this.layoutNode(el, 0, 0, width, fontSize, domTree), false);
       const b = this.layoutBoxes.get(el.domId);
       return b ? b.height + (margins ? b.marginTop + b.marginBottom : 0) : 0;
-    });
+    };
+    // An image's size also depends on its parent's style (replacedSize), and nothing here forgets it when that changes.
+    if (MEASURED_AS_REPLACED.has(el.tagName.toLowerCase())) return measure();
+    // While a width around it is worked out, percentage widths inside count as auto: another height.
+    return this.measureOnce(el, `${margins ? 'H' : 'h'}${this.measuringShrinkToFit ? 'm' : ''}${width}|${fontSize}`, measure);
   }
 
   private measureContentWidth(el: DomElement, availableWidth: number, fontSize: number, domTree?: IDomTree, flex = false, uncapped = false): number {
     // A replaced element (img, svg, video…) is as wide as its intrinsic width. It has no laid-out content, so it
     // measured 0, and every shrink-to-fit box around one collapsed: DuckDuckGo's logo (an svg with
     // `width: auto; height: 124px` and a viewBox, centred in a flex column) was laid out 0 px wide and never drawn.
-    if (MEASURED_AS_REPLACED.has(el.tagName.toLowerCase())) {
-      const w = this.resolveIntrinsicSize(el).width ?? 0;
-      return uncapped ? w : Math.min(availableWidth, w);
-    }
+    const own = MEASURED_AS_REPLACED.has(el.tagName.toLowerCase()) ? this.replacedSize(el, availableWidth, fontSize, true) : null;
+    if (own) return uncapped ? own.width - own.frame : Math.min(availableWidth, own.width - own.frame);
     if (skipsChildLayout(el)) return 0;
     return this.measureOnce(el, `${availableWidth}|${fontSize}|${flex ? 1 : 0}${uncapped ? 1 : 0}`,
       () => this.measureContentWidthUncached(el, availableWidth, fontSize, domTree, flex, uncapped));
@@ -2907,7 +2908,6 @@ class LayoutEngine implements ILayoutEngine {
     return { min: Math.ceil(min) + frame, max: Math.ceil(Math.max(min, max)) + frame };
   }
 
-  /** Runs a layout only to measure it: returns the content extent and undoes its side effects. */
   /**
    * A percentage width met while measuring a shrink-to-fit or intrinsic width: it would depend on
    * the size being worked out, so it counts as auto there (CSS Sizing 3 §5.2.1, cyclic
@@ -2919,12 +2919,17 @@ class LayoutEngine implements ILayoutEngine {
     return this.measuringShrinkToFit && !!width && width.includes('%');
   }
 
-  private measureLayout(el: DomElement, layout: () => unknown): number {
+  /**
+   * Runs a layout only to measure it: returns the content extent and undoes its side effects. Pass `widths` false when only the height is
+   * read, at a width that is known: percentages are real there, and an image with `width: 100%` in a flex column or a grid row was
+   * measured at its own size.
+   */
+  private measureLayout(el: DomElement, layout: () => unknown, widths = true): number {
     const positionsMark = this.elementPositions.length;
     const pendingMark = this.pendingInlineBlocks.length;
     const positionedMark = this.positionedQueue.length;
     const wasMeasuring = this.measuringShrinkToFit;
-    this.measuringShrinkToFit = true;
+    this.measuringShrinkToFit = widths || wasMeasuring;
     try {
       layout();
       return this.contentExtent(el);
@@ -3144,9 +3149,7 @@ class LayoutEngine implements ILayoutEngine {
       if (r > 0 && isFinite(r)) return r;
     }
     const tag = node.tagName.toLowerCase();
-    // A <video> before its metadata, and a <canvas>, have the 300×150 default object size and its ratio (HTML §15.4.1;
-    // a canvas's own width/height attributes give its bitmap size). Without it a `width: 100%` video was a line tall.
-    if (tag === 'video') return 2;
+    // A canvas's ratio is its bitmap's (HTML §4.12.5). A video's is resolveIntrinsicSize's: its attributes', else 2:1.
     if (tag === 'canvas') { const s = canvasSize(node); return s.width / s.height; }
     if (tag !== 'img') return null;
     if (node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0) return node.naturalWidth! / node.naturalHeight!;
@@ -3165,10 +3168,73 @@ class LayoutEngine implements ILayoutEngine {
     const r = this.aspectRatioOf(node);
     if (r) return r;
     const i = this.resolveIntrinsicSize(node);
-    return i.width && i.height ? i.width / i.height : null;
+    return i.width && i.height ? i.width / i.height : i.ratio ?? null;
   }
 
-  private resolveIntrinsicSize(node: DomElement): { width: number | null; height: number | null } {
+  /**
+   * The used size of a replaced element or a control: its border-box width and content height (`frame`: its horizontal padding and
+   * border). What CSS gives, else the attributes, else a loaded image's own size, else 300×150; a missing side follows the ratio (CSS
+   * 2.2 §10.3.2, §10.6.2), and min/max-width and -height keep it (§10.4). Floats, blocks, lines, flex and grid items all ask here. Each
+   * had its own guess: a loaded image with no size filled the line in text, and was 0 px wide as a flex item or an inline-block.
+   * `measuring`: its container's width is being worked out, so a percentage counts as auto. Null for a box its children size.
+   */
+  private replacedSize(el: DomElement, availableWidth: number, fontSize: number, measuring = this.measuringShrinkToFit): { width: number; height: number; frame: number } | null {
+    const tag = el.tagName.toLowerCase(), own = this.resolveIntrinsicSize(el);
+    if (own.width === null && (!MEASURED_AS_REPLACED.has(tag) || (boxChildren(el).length > 0 && !skipsChildLayout(el)))) return null;
+    const style = el.computedStyle ?? new Map<string, string>(), borderBox = style.get('box-sizing') === 'border-box';
+    const resolve = (prop: string, side: string): number => this.resolveLength(style.get(`${prop}-${side}`) ?? style.get(prop) ?? '0', fontSize, availableWidth);
+    const edge = (side: 'top' | 'right' | 'bottom' | 'left'): number => resolve('padding', side) + this.resolveBorder(style, side);
+    const frame = edge('left') + edge('right'), frameV = edge('top') + edge('bottom');
+    const room = Math.max(0, availableWidth - resolve('margin', 'left') - resolve('margin', 'right') - frame);
+    const content = (v: number, f: number): number => Math.max(0, borderBox ? v - f : v);
+    // `of`: what a percentage is a share of; null when that isn't known, which makes it auto (or no limit).
+    const size = (prop: string, of: number | null, f: number): number | null => {
+      const v = (style.get(prop) ?? 'auto').trim(), n = of === null && v.includes('%') ? null : this.lengthOrNull(v, fontSize, of ?? 0);
+      return n === null ? null : content(n, f);
+    };
+    const pctW = measuring ? null : availableWidth, pctH = this.percentHeightBase(el);
+
+    let cssW = size('width', pctW, frame);
+    // `width="100%" height="1"` (a spacer line) gives both sizes: the height attribute isn't half of a ratio.
+    let cssH = size('height', pctH, frameV) ?? (el.attributes.get('width')?.includes('%') ? own.height : null);
+    // A stretched flex or grid item's size is definite (CSS Flexbox §9.8): the width of its column or area, the height of a row that has one.
+    const parent = (el.parent as DomElement | null)?.computedStyle, kind = parent?.get('display')?.replace('inline-', '');
+    const inFlow = !/absolute|fixed/.test(style.get('position') ?? '');
+    if (inFlow && (kind === 'flex' || kind === 'grid')) {
+      const free = (attr: string, a: string, b: string): boolean => !el.attributes.has(attr) && style.get(`margin-${a}`) !== 'auto' && style.get(`margin-${b}`) !== 'auto';
+      const self = style.get('align-self') ?? 'auto', row = isRowDirection((parent!.get('flex-direction') ?? 'row') as FlexDirection);
+      const stretch = (kind === 'grid' ? style.get('justify-self') ?? parent!.get('justify-items') : self === 'auto' ? parent!.get('align-items') ?? 'stretch' : self) === 'stretch';
+      if (stretch && (kind === 'grid' || !row)) {
+        if (!measuring && free('width', 'left', 'right')) cssW ??= room;
+      } else if (stretch && pctH !== null && (parent!.get('flex-wrap') ?? 'nowrap') === 'nowrap' && free('height', 'top', 'bottom')) {
+        cssH ??= Math.max(0, pctH - resolve('margin', 'top') - resolve('margin', 'bottom') - frameV);
+      }
+    }
+
+    // A frame, a plugin or a control has no ratio: its height stays at any width. A shape without a size (an svg's viewBox) fills the room.
+    const ratio = /^(img|video|canvas|svg)$/.test(tag) ? this.replacedRatio(el) : this.aspectRatioOf(el);
+    // The width and height attributes are CSS sizes, so box-sizing applies to them (a canvas's are its bitmap's).
+    const attr = (name: string, v: number, f: number): number => (el.attributes.has(name) && tag !== 'canvas' ? content(v, f) : v);
+    const h = cssH ?? (own.height === null ? null : attr('height', own.height, frameV));
+    const ownW = own.width !== null ? attr('width', own.width, frame) : h !== null && ratio ? h * ratio
+      : tag === 'img' && !el.ratioOnly ? (el.loadingState === 'loaded' ? el.naturalWidth : 0) : ratio ? (measuring ? 0 : room) : 300;
+    const ownH = h ?? (ratio ? ownW / ratio : tag === 'img' ? 0 : 150);
+
+    // A min/max-height changes the width by the ratio.
+    const minH = size('min-height', pctH, frameV) ?? 0, maxH = size('max-height', pctH, frameV) ?? Infinity;
+    const clampH = (v: number): number => Math.max(minH, Math.min(maxH, v)), limitedH = clampH(ownH);
+    let w = Math.min(cssW ?? (ratio && limitedH !== ownH ? limitedH * ratio : ownW), size('max-width', availableWidth, frame) ?? Infinity);
+    // While measured, a percentage can shrink to nothing (CSS Sizing 3 §5.2.2).
+    // ponytail: Nova can't scroll a page sideways, so a picture with no size that is wider than the screen shrinks to its column too, where a
+    // browser lets it overflow: a big photo would be cut off. Drop that half once pages scroll sideways.
+    if ((measuring && style.get('width')?.includes('%')) || (inFlow && cssW === null && cssH === null && own.width === null && w > this.config.viewportWidth)) {
+      w = Math.min(w, Math.max(room, ratio ? minH * ratio : 0));
+    }
+    w = Math.max(w, size('min-width', pctW, frame) ?? 0);
+    return { width: w + frame, height: clampH(cssH ?? (ratio && Math.abs(w - ownW) > 0.01 ? w / ratio : ownH)), frame };
+  }
+
+  private resolveIntrinsicSize(node: DomElement): { width: number | null; height: number | null; ratio?: number | null } {
     const tag = node.tagName.toLowerCase();
     // Form controls have default sizes (a text input is ~20 characters wide); they used to be 0 wide.
     // font-size can still be `1rem` here; parseFloat read that as 1px (a 1px-tall <select>).
@@ -3211,14 +3277,14 @@ class LayoutEngine implements ILayoutEngine {
     if (tag === 'video' || tag === 'canvas') {
       // The default object size (300×150, a canvas's attributes) and its ratio; width/height attributes are only box sizes.
       const natural = tag === 'canvas' ? canvasSize(node) : { width: 300, height: 150 };
-      const r = natural.width / natural.height;
+      const r = this.aspectRatioOf(node) ?? ratio ?? natural.width / natural.height;
       const w = cssW ?? (cssH != null ? cssH * r : (tag === 'video' ? attrW : null) ?? (attrH != null && tag === 'video' ? attrH * r : natural.width));
       const h = cssH ?? (cssW != null ? cssW / r : (tag === 'video' ? attrH : null) ?? w / r);
       return { width: w, height: h };
     }
     const width = cssW ?? (cssH != null && ratio ? cssH * ratio : attrW);
     const height = cssH ?? (cssW != null && ratio ? cssW / ratio : attrH);
-    return { width, height };
+    return { width, height, ratio };
   }
 
   /** `rem` is relative to <html>'s font size (the `html { font-size: 62.5% }` pattern); it was always 16px. */
@@ -3377,8 +3443,13 @@ class LayoutEngine implements ILayoutEngine {
     // resolved as lengths, to 0: Bing's `position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content`
     // search box had no width, so it started at the middle of the page and ran off its right edge.
     const intrinsicWidth = specWidth !== undefined && INTRINSIC_WIDTH.test(specWidth.trim());
+    // An image keeps its own size: insets place it, they don't stretch it (CSS 2.2 §10.3.8). Its height was that of its children, so
+    // every positioned image or icon without a CSS height was 0 px tall, width and height attributes or not.
+    const own = MEASURED_AS_REPLACED.has(node.tagName.toLowerCase()) ? this.replacedSize(node, availableWidth, fontSize) : null;
 
-    if (intrinsicWidth) {
+    if (own) {
+      borderWidthBox = own.width;
+    } else if (intrinsicWidth) {
       const frame = paddingLeft + paddingRight + borderLeft + borderRight;
       const flex = display === 'flex' || display === 'inline-flex';
       borderWidthBox = frame + (specWidth!.trim() === 'min-content'
@@ -3405,7 +3476,7 @@ class LayoutEngine implements ILayoutEngine {
 
     // min-width / max-width cap the width found above (CSS 2.2 §10.4), as in the flow; they were not applied here, so
     // Bing's `width: fit-content; max-width: 975px` search box measured 1023 px and sat 24 px left of centre.
-    if (intrinsicWidth || (specWidth && specWidth !== 'auto') || !(isInsetSet(style, 'left') && isInsetSet(style, 'right'))) {
+    if (!own && (intrinsicWidth || (specWidth && specWidth !== 'auto') || !(isInsetSet(style, 'left') && isInsetSet(style, 'right')))) {
       const extras = boxSizing === 'border-box' ? 0 : paddingLeft + paddingRight + borderLeft + borderRight;
       const maxW = style.get('max-width');
       if (maxW && maxW !== 'none' && !maxW.includes('content')) borderWidthBox = Math.min(borderWidthBox, resolve('max-width', '0') + extras);
@@ -3438,6 +3509,7 @@ class LayoutEngine implements ILayoutEngine {
       this.config.viewportWidth,
       this.config.viewportHeight,
       fontSize,
+      own !== null,
     );
     // No inset on an axis: the box stays where it would have been in flow. It used to be centred
     // in its containing block, so a dropdown with only `top: 100%` landed mid-page.
@@ -3469,7 +3541,7 @@ class LayoutEngine implements ILayoutEngine {
 
     // If both top and bottom are set and no explicit height, resolveOutOfFlow
     // already stretched the height — don't overwrite it.
-    if (hasTop && hasBottom && (!specHeight || specHeight === 'auto')) {
+    if (!own && hasTop && hasBottom && (!specHeight || specHeight === 'auto')) {
       // Height was already resolved by resolveOutOfFlow (top+bottom stretch)
     } else {
       let specifiedContentHeight: number;
@@ -3493,9 +3565,8 @@ class LayoutEngine implements ILayoutEngine {
       // overflow: hidden` visually-hidden labels (W3C's skip link, icon labels) were 300px columns.
       // An <svg> is drawn as an image of its own size: its shapes never stretch it. They were laid out as text, so Bing's
       // `height: 24px` logo grew to its 39 px line-height and sat lower than the menu beside it.
-      const clips = /hidden|clip|scroll|auto/.test(style.get('overflow') ?? style.get('overflow-y') ?? 'visible')
-        || node.tagName.toLowerCase() === 'svg';
-      const contentHeight = specHeight && specHeight !== 'auto' && clips
+      const clips = /hidden|clip|scroll|auto/.test(style.get('overflow') ?? style.get('overflow-y') ?? 'visible');
+      const contentHeight = own ? own.height : specHeight && specHeight !== 'auto' && clips
         ? specifiedContentHeight : Math.max(specifiedContentHeight, childY - contentY);
       box.height = contentHeight + paddingTop + paddingBottom + borderTop + borderBottom;
       if (hasBottom && !hasTop) {

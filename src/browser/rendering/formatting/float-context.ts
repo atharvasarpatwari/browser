@@ -101,7 +101,9 @@ export class FloatContext {
       }
     }
 
-    // Cannot find a valid position — place at the bottom edge
+    // Cannot find a valid position — place at the bottom edge, never above where it started: with no float before it, one
+    // wider than its container went to the top of the page.
+    this.currentBottom = Math.max(this.currentBottom, startY);
     const x = side === 'left'
       ? this.containingBlockX
       : this.containingBlockX + this.containingBlockWidth - marginBoxWidth;

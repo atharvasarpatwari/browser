@@ -268,6 +268,7 @@ describe('sizes measured during layout are kept until something changes', () => 
     ['a picture that has loaded', (tree) => { const img = tree.getElementById('img')!; img.naturalWidth = 300; img.naturalHeight = 170; img.loadingState = 'loaded'; tree.markDirty(img, 'layout'); }],
     ['the direction of the container', (tree) => setStyle(tree, 'column', { 'flex-direction': 'row' })],
     ['the height a percentage counts from', (tree) => setStyle(tree, 'box', { height: '300px' })],
+    ['how a column aligns its videos', (tree) => setStyle(tree, 'films', { 'align-items': 'flex-start' })],
     ['a removed element', (tree) => { const el = tree.getElementById('text')!; tree.removeChild(el.parent as DomElement, el); }],
     ['the height of the screen', (tree) => { tree.markDirty(tree.getDocument()!.bodyElement!, 'layout'); return { viewportWidth: 800, viewportHeight: 300 }; }],
   ])('changed: %s, and every box is where a fresh layout puts it', (_name, change) => {
@@ -276,6 +277,7 @@ describe('sizes measured during layout are kept until something changes', () => 
       <div style="display:grid;grid-template-columns:auto 1fr"><div style="display:block"><p id="text" style="display:block">text</p></div><b style="display:block">x</b></div>
       <div style="display:grid;grid-template-columns:auto 1fr"><div style="display:block"><img id="img"></div><b style="display:block">x</b></div>
       <div style="display:grid"><div id="column" style="display:flex;flex-direction:column"><p>one</p><p>two</p></div><p>below</p></div>
+      <div id="films" style="display:flex;flex-direction:column"><video></video><p>below</p></div>
       <div id="box" style="height:100px"><div style="height:100%"><div style="display:grid;height:100%;align-content:start"><p style="height:50%">half</p><p>below</p></div></div></div>
       <div style="display:grid"><div style="display:block"><p style="height:10vh">screen</p></div><p>below</p></div>${nested(3, '<p>deep</p>')}</body></html>`);
     engine.layout(doc, tree);
