@@ -2,12 +2,12 @@
 
 **Date:** 2026-12-26
 **Session:** Merge PR #33, build the signed 2.19 APK from `main`, check it on the tablet, fix what the checks found, install it (2026-12-25 and 26)
-**Status:** In Progress
+**Status:** Completed
 
 ---
 
 ## Summary
-`Nova-2.19.apk` (versionCode 122) was built from `main` at 9fac8ed, the merge of PR #33, plus four fixes. The first build of it, checked on the tablet as the test app, showed two broken pages: a grey block over BBC's lead photo, and the Guardian three times as long as it should be. Both are fixed in this build. It is signed with the same debug key as the versions before it, so it installs over 2.18 (build 121 or 120) as an update and keeps the app's data.
+`Nova-2.19.apk` (versionCode 122) was built from `main` at 9fac8ed, the merge of PR #33, plus four fixes. The first build of it, checked on the tablet as the test app, showed two broken pages: a grey block over BBC's lead photo, and the Guardian three times as long as it should be. Both are fixed in this build. It runs on the OnePlus Pad since 2026-12-26, 00:45. It is signed with the same debug key as the versions before it, so it installs over 2.18 (build 121 or 120) as an update and keeps the app's data.
 
 ## What 2.19 contains
 New since 2.18 build 121:
@@ -75,9 +75,16 @@ gradlew --no-daemon -q --max-workers=2 -Pkotlin.compiler.execution.strategy=in-p
                                       -> exit 0 in 10 min
   unit tests: 69 run, 0 failures, 0 errors
 ```
-The checked-in `assets/` bundle was restored afterwards.
+**Second build** (2026-12-26, with the fixes; this is the release):
+```
+npx vite build                       -> main-DeuX6fCb.js
+node android/scripts/copy-web.mjs     -> bundle + bridge copied into android/app/src/main/assets
+gradlew (as above)                    -> exit 0 in 3 min
+  unit tests: 69 run, 0 failures, 0 errors
+```
+Gradle and `apksigner` need Java, and the Temurin JDK 21 was uninstalled from the computer on 2026-12-25 at 16:41. With the user's yes, the portable Temurin 21.0.13.1+2 was downloaded from Adoptium's GitHub releases into the git-ignored `android/app/build/jdk/` (sha256 checked against Adoptium's). It is used through `JAVA_HOME` for this command only and is not installed in Windows.
 
-**Second build** (with the fixes): the web bundle is built (`main-DeuX6fCb.js`), the APK is not. Gradle needs Java, and the Temurin JDK 21 was uninstalled from the computer on 2026-12-25 at 16:41.
+The checked-in `assets/` bundle was restored after both builds.
 
 ### 3. Signing
 Checked with `zipalign -c -p 4` and signed with `~/.android/debug.keystore`, like the builds before it.
@@ -85,14 +92,14 @@ Checked with `zipalign -c -p 4` and signed with `~/.android/debug.keystore`, lik
 apksigner verify --print-certs Nova-2.19.apk
   Signer #1 SHA-256: 57ef071a9d0d2ab6d7e4e8068464debb0349bfef966e18919d4f64985e53b88a   (same as 2.18)
 aapt dump badging: package name='com.nova.browser' versionCode='122' versionName='2.19'; not debuggable
-1,687,487 bytes; sha256 2b42a2df159d71ff164e76d1173b58bc37e0405c699e42852f0cc9745fa30a13
+1,687,487 bytes; sha256 0feb29d8d31d99b29cef28302c2c23e6fac1be3d8db21cdeb3a509b3be542773
 ```
 
 ### 4. What is inside the APK
-The 9 files in `dist/assets` are packed byte for byte. `index.html` is the built one plus the `nova-bridge.js` tag, and the bridge is the one in the repo. The debug app used for the checks below holds the same 9 files.
+The 9 files in `dist/assets` are packed byte for byte. `index.html` is the built one plus the `nova-bridge.js` tag, and the bridge is the one in the repo. The debug app from the same build holds the same files.
 
 ### 5. On the tablet (OnePlus Pad, Android 14), with the test app
-The first build was checked on 2026-12-25 and showed the two broken pages. The fixes were then checked in the same test app: its packed main web file was kept from loading and the new one (`main-DeuX6fCb.js`) started in its place over the debug connection, because no APK could be built (see 2).
+The first build was checked on 2026-12-25 and showed the two broken pages. The fixes were then checked in the same test app: its packed main web file was kept from loading and the new one (`main-DeuX6fCb.js`) started in its place over the debug connection, because no APK could be built at that time (see 2).
 
 | Page | First build | With the fixes |
 |------|-------------|----------------|
@@ -110,10 +117,26 @@ Also checked with the first build, in parts the fixes don't touch: a tapped link
 ### 6. Loading times against the version before the merge
 The Guardian's "ready" came later than before PR #32 was merged (15 to 17 s instead of 5 to 10). Two profiles of the same stored page show the same work in the same order, done at the same time (19 to 20 s on a busy PC). Only the moment of "ready" moves: a script of the page now often arrives just before the last loading step instead of just after it. BBC takes as long as before on the PC (6.4 and 6.7 s). Nothing was changed.
 
+### 7. The release on the tablet (2026-12-26)
+`adb install -r Nova-2.19.apk` over 2.18 build 121:
+
+| Check | Result |
+|-------|--------|
+| Update | Success; versionCode 121 -> 122, first-install date kept (2026-12-20 00:40:23); the installed file has the hash from step 3 |
+| First start | 990 ms (cold, right after the update); both open tabs are back, NPR in front |
+| NPR | Logo, icons, photos and audio buttons there |
+| BBC, opened as a link from outside | Ready in 8.8 s, no photo covered; real swipes scroll it to its end |
+| The Guardian, the same way | Ready in 15.2 s, layout right, no blank screens. The photos follow about 10 s after that, while the page's scripts run; they load without a touch (watched in the test app) |
+| MDN's video page | A tap plays the clip. In fullscreen it runs on and the screen is kept on, where 2.18 froze; Back returns to the page |
+| Crashes, memory | None; 286 MB for the app |
+
+The four tabs opened for this were closed again. The test app on the tablet has the same build now.
+
 ## Known problems, not new in 2.19
 - **DuckDuckGo's results page is empty.** Its scripts now use template strings with backslashes, and a regular expression right after a `}`. Nova reads both wrong. Both are fixed on the branch `claude/verge-github-scripts`, which is not merged yet.
 - **The Guardian:** the header appears twice, the list of editions is open, and two texts overlap in the footer. The same in 2.18.
 - **CNN:** the photos in its lists cover the start of the headlines.
+- **Videos:** Nova's player ignores `loop` and `muted`: MDN's muted, looping clip plays once and with sound.
 - Page scripts' `requestAnimationFrame` and `IntersectionObserver`, `<canvas>` drawings by scripts, and script-fed video players.
 
 ## Finished on local branches, not in 2.19
@@ -145,7 +168,8 @@ npx vitest run --shard=1/8 … 8/8 --maxWorkers=1                          -> 39
 the four changed test files against the old sources                      -> 4 failed, 20 passed (each new check fails without its fix)
 npx tsc --noEmit                                                         -> exit 0
 npx eslint (7 changed files)                                             -> 0 errors, 23 warnings
-gradlew :app:assembleRelease :app:assembleDebug :app:testDebugUnitTest   -> 69 unit tests, 0 failures, 0 errors
-APK contents against dist/                                               -> 9 of 9 files identical
+gradlew :app:assembleRelease :app:assembleDebug :app:testDebugUnitTest   -> 69 unit tests, 0 failures, 0 errors (both builds)
+APK contents against dist/, index.html and nova-bridge.js                -> 11 of 11 files identical
+adb install -r Nova-2.19.apk                                             -> Success (OnePlus Pad, 121 -> 122)
 CI on the code of main (PR #33, 1e2d989)                                 -> all five checks green: Linux and Windows 395 files, 12,392 tests; macOS; web build; Electron end-to-end 22 passed
 ```
