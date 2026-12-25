@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   HeuristicTextMeasurer,
   CanvasTextMeasurer,
@@ -84,6 +84,18 @@ describe('CanvasTextMeasurer', () => {
     // In Node, no canvas available — falls back to heuristic
     expect(m.width).toBeGreaterThan(0);
     expect(m.height).toBe(16 * 1.2);
+  });
+
+  it('measures a text once per font: every layout of a page asked for all its words again', () => {
+    const measureText = vi.fn((t: string) => ({ width: t.length * 10, actualBoundingBoxAscent: 9 }));
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({ font: '', measureText }) }) });
+    const measurer = new CanvasTextMeasurer();
+    vi.unstubAllGlobals();
+    for (let i = 0; i < 3; i++) expect(measurer.measure('word', 16, 'serif')).toEqual({ width: 40, height: 16 * 1.2, baseline: 9 });
+    measurer.measure('word', 17, 'serif');
+    measurer.measure('word', 16, 'serif', 'italic 700');
+    measurer.measure('words', 16, 'serif');
+    expect(measureText).toHaveBeenCalledTimes(4);
   });
 });
 

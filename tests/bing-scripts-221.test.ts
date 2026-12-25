@@ -16,6 +16,7 @@ import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
+import { ReflowRepaintController } from '../src/browser/rendering/reflow-repaint-controller';
 
 /** A valid 1×1 PNG (so the image decoder succeeds). */
 function png1x1(): Uint8Array {
@@ -111,6 +112,19 @@ describe('images a script points or inserts after load', () => {
       i.onload = function () { setTimeout(function () { note('h:' + i.getBoundingClientRect().height); }, 300); };
       i.src = '/square.png';`);
     expect(log).toBe('before:0;h:30;');
+  });
+
+  it('a picture in a wrapper with a fixed shape has that shape before it loads: its arrival moves nothing', async () => {
+    const layouts = vi.spyOn(ReflowRepaintController.prototype, 'invalidateLayout');
+    const { log } = await run(`
+      var w = document.createElement('div'); w.style.cssText = 'width:60px;aspect-ratio:1/1'; document.body.appendChild(w);
+      w.innerHTML = '<a style="display:block"><picture><img id="photo" style="display:block;width:100%"></picture></a><img id="icon" style="display:block;width:20px">';
+      var i = document.getElementById('photo'), h = function (id) { return document.getElementById(id).getBoundingClientRect().height; };
+      i.onload = function () { setTimeout(function () { note('h:' + h('photo')); }, 300); };
+      setTimeout(function () { note('before:' + h('photo') + ',' + h('icon')); i.src = '/square.png'; }, 300);`);
+    expect(log).toBe('before:60,0;h:60;');
+    expect(layouts.mock.calls.filter(([n]) => n.nodeType === 'element')).toEqual([]);
+    layouts.mockRestore();
   });
 
   it('an inline image laid out one line tall takes its own shape once it loads', async () => {

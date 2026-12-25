@@ -58,7 +58,7 @@ interface PlatformBitmap { readonly width: number; readonly height: number; clos
 interface PlatformGlobals {
   createImageBitmap?: (src: unknown, opts?: { resizeWidth?: number; resizeHeight?: number; resizeQuality?: string }) => Promise<PlatformBitmap>;
   OffscreenCanvas?: new (w: number, h: number) => {
-    getContext(type: '2d'): { drawImage(img: unknown, x: number, y: number, w?: number, h?: number): void; getImageData(x: number, y: number, w: number, h: number): { data: Uint8ClampedArray } } | null;
+    getContext(type: '2d', options: { willReadFrequently: true }): { drawImage(img: unknown, x: number, y: number, w?: number, h?: number): void; getImageData(x: number, y: number, w: number, h: number): { data: Uint8ClampedArray } } | null;
   };
 }
 
@@ -80,7 +80,8 @@ async function decodeWithPlatform(bytes: Uint8Array, mime: string, size?: Decode
       bitmap = resized;
     }
     const { width, height } = bitmap;
-    const ctx = new g.OffscreenCanvas(width, height).getContext('2d');
+    // Drawn in memory: reading a photo back from the graphics chip took 44 ms each on a tablet, 1.5 s in all on NPR.
+    const ctx = new g.OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     ctx.drawImage(bitmap, 0, 0);
     bitmap.close?.();
@@ -107,7 +108,7 @@ async function decodeSvg(blob: Blob, Canvas: NonNullable<PlatformGlobals['Offscr
     const up = size ? Math.max(1, size.width / naturalWidth, size.height / naturalHeight) : 1;
     const k = up * Math.min(1, MAX_DECODED_SIDE / (Math.max(naturalWidth, naturalHeight) * up));
     const width = Math.max(1, Math.round(naturalWidth * k)), height = Math.max(1, Math.round(naturalHeight * k));
-    const ctx = new Canvas(width, height).getContext('2d');
+    const ctx = new Canvas(width, height).getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     ctx.drawImage(img, 0, 0, width, height);
     return { data: ctx.getImageData(0, 0, width, height).data, width, height, naturalWidth, naturalHeight };

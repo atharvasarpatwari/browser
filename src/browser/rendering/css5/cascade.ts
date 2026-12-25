@@ -27,7 +27,7 @@ import type {
 } from './types';
 
 import { cssPropName, splitOnSemicolon } from './parser';
-import { matchesSelectorList, matchesSelectorListForPseudo, selectorPseudoElement } from './selector';
+import { ancestorsExist, matchesSelectorList, matchesSelectorListForPseudo, selectorPseudoElement } from './selector';
 import { getPreferredColorScheme, getPrimaryPointer } from '../color-scheme';
 import { controlUaDefaults } from '../form-controls';
 import { isInheritedProperty, getInitialValue, getInheritedProperties, getAllPropertyDefinitions } from './property-definitions';
@@ -1989,7 +1989,7 @@ function bucketRules(rules: readonly CssStyleRule[], keep: (rule: CssStyleRule, 
     if (id) take(byId.get(id));
     const cls = element.attributes.get('class');
     if (cls) for (const c of cls.split(/\s+/)) if (c) take(byClass.get(c.toLowerCase()));
-    return [...picked].sort((a, b) => a - b).map((i) => rules[i]!);
+    return [...picked].filter((i) => rules[i]!.selectors.some((s) => ancestorsExist(element, s))).sort((a, b) => a - b).map((i) => rules[i]!);
   };
 }
 

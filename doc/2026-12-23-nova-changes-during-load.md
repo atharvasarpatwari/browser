@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-23
 **Session:** NPR's story photos could stay missing or blurry for good on the OnePlus Pad (bug 4 of the 2.18 test)
-**Status:** In Progress. Fixed, tested and checked in a real browser; NPR itself still has to be checked on the tablet.
+**Status:** Completed. NPR was checked on the tablet on 2026-12-25: after each of four cold starts all 45 pictures down the page were there, none softer than NPR's own files.
 
 ---
 

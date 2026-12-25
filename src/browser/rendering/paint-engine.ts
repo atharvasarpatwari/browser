@@ -159,6 +159,10 @@ function nextLayerId(): string {
   return `layer-${(++_layerSeq).toString(36)}`;
 }
 
+/** Differs after every layout: a change anywhere gives the body a new box, unless it hides the body or is on the root itself. */
+const layoutState = (document: DomDocument, root: DomElement): readonly unknown[] =>
+  [document, document.bodyElement?.layoutBox, document.bodyElement?.computedStyle, root.computedStyle];
+
 /**
  * CSS Backgrounds §2.11.2: the canvas (everything below a short page) takes the root
  * element's background, or <body>'s when the root has none. It used to stay white.
@@ -257,6 +261,10 @@ class PaintEngine implements IPaintEngine {
   private readonly layers: PaintLayer[] = [];
   private readonly eventListeners = new Map<PaintEventType, Set<(e: PaintEventUnion) => void>>();
   private stackingTree: StackingContext | null = null;
+  /** The page's elements in document order; the layout they and the painting order were worked out from; whether any was animated. */
+  private elements: DomElement[] = [];
+  private surveyed: readonly unknown[] = [];
+  private animated = false;
   private readonly elementCommands = new Map<DomElement, PaintCommand[]>();
   /** The box and text runs each element's cached commands were recorded from (their coordinates are absolute). */
   private readonly recordedGeometry = new WeakMap<DomElement, { x: number; y: number; w: number; h: number; runs: unknown; pieces: unknown }>();
@@ -306,28 +314,37 @@ class PaintEngine implements IPaintEngine {
     if (!root) return;
 
     this.document = document;
-    this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
-    this.documentHeight = measureDocumentHeight(document);
+    this.survey(document, root);
     this.canvasBackground = propagatedCanvasBackground(document);
 
     // Build compositing layer tree from stacking context
     if (this.layerCompositor) {
       this.layerTree = LayerTree.fromStackingContext(
-        this.stackingTree,
+        this.stackingTree!,
         this.layerPromoter,
         { enableTiling: true, tileThreshold: 512 },
       );
     }
 
-    const elements: DomElement[] = [];
-    this.collectElements(root, elements);
-    this.fixedElements = new Set(elements.filter(isInFixedBox));
-    for (const el of elements) this.getElementPaintCommands(el);
-    this.fillContexts(this.stackingTree);
+    for (const el of this.elements) this.getElementPaintCommands(el);
+    this.fillContexts(this.stackingTree!);
 
     // Clear all paint-dirty flags so incremental paint knows what changed
     this.clearAllPaintDirty(root);
   }
+
+  /** Works out everything that follows from the layout: painting order, height, the elements and which of them are fixed. */
+  private survey(document: DomDocument, root: DomElement): void {
+    this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
+    this.documentHeight = measureDocumentHeight(document);
+    this.elements = [];
+    this.collectElements(root, this.elements);
+    this.fixedElements = new Set(this.elements.filter(isInFixedBox));
+    this.surveyed = layoutState(document, root);
+    this.animated = this.elements.some(this.isAnimated);
+  }
+
+  private isAnimated = (el: DomElement): boolean => (this._opacityResolver?.(el) ?? this._transformResolver?.(el) ?? null) !== null;
 
   private clearAllPaintDirty(node: DomElement): void {
     node._dirtyPaint = false;
@@ -350,19 +367,18 @@ class PaintEngine implements IPaintEngine {
     if (!root) return paintDamage;
 
     this.document = document;
-    this.stackingTree = buildStackingContextTree(root, this.stackingBuildOptions());
-    this.documentHeight = measureDocumentHeight(document);
+    // A picture has arrived, a field was filled in: nothing was laid out and nothing is animated, so what follows from the
+    // layout still holds. Worked out again for each photo, it was half of a redraw on NPR.
+    const same = layoutState(document, root).every((v, i) => v === this.surveyed[i]) && !this.animated && !this.elements.some(this.isAnimated);
+    if (!same) this.survey(document, root);
     this.canvasBackground = propagatedCanvasBackground(document);
     this.outdated();
 
-    const allElements: DomElement[] = [];
-    this.collectElements(root, allElements);
-    const currentElements = new Set(allElements);
-    this.fixedElements = new Set(allElements.filter(isInFixedBox));
-
-    for (const el of allElements) {
+    for (const el of this.elements) {
+      if (same && !el._dirtyPaint) continue;
       const lb = el.layoutBox;
       if (!lb || lb.width === 0 && lb.height === 0) {
+        this.elementCommands.delete(el); // a text that a script emptied stayed on the page
         continue;
       }
       const cached = this.elementCommands.get(el);
@@ -382,11 +398,12 @@ class PaintEngine implements IPaintEngine {
       el._dirtyPaint = false;
     }
 
-    for (const [el] of this.elementCommands) {
-      if (!currentElements.has(el)) this.elementCommands.delete(el);
+    if (!same) {
+      const present = new Set(this.elements);
+      for (const el of this.elementCommands.keys()) if (!present.has(el)) this.elementCommands.delete(el);
     }
 
-    this.fillContexts(this.stackingTree);
+    this.fillContexts(this.stackingTree!);
 
     if (!paintDamage.isEmpty()) paintDamage.compact();
     return paintDamage;

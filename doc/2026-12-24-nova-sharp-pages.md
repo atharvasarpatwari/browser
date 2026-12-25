@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-24
 **Session:** "Big implementation on the app"; chosen: sharp, fast pages
-**Status:** In Progress. Written and checked on the PC; the checks on the tablet are still to come.
+**Status:** Completed. Checked on the tablet on 2026-12-25.
 
 ---
 
@@ -92,10 +92,12 @@ Compared picture by picture with the old painter and with Chrome itself, the new
 | `src/browser/rendering/canvas-painter.ts` | `toDrawList()` and `drawList()` |
 | `doc/2026-12-24-nova-sharp-pages.md` | This change log |
 
-## Still to Do
-- All checks on the tablet: sharpness, time per redraw and per scroll step, NPR from a cold start, BBC, Guardian, CNN, memory, background and back. Until then it isn't known whether drawing directly is fast enough there.
-- If it isn't: keep the drawn page in canvas strips and move those. If NPR is still slower than before its photo fix: a pause between redraws in `frame-scheduler.ts`.
-- A full test run on the final code. The run below was on the code just before the last two small fixes (width of what throws a shadow; pictures made anew after Android took the graphics memory).
+## On the Tablet, 2026-12-25
+Drawing directly is fast enough: 10.5 ms per redraw on NPR (was about 1,100), and scrolling runs at 60 frames a second. A quarter of the edges in page text are hard (Hacker News 23.8 %, BBC 26.7 %, Wikipedia 25.2 %; were 0 %; Chrome on the PC: 22.7 %). Canvas strips and a pause between redraws aren't needed.
+
+Pages still appeared late, and scrolling stopped while photos arrived. The drawing wasn't the reason: [2026-12-25-nova-faster-pages.md](2026-12-25-nova-faster-pages.md), which also has all the numbers.
+
+The test run below was on the code just before the last two small fixes (width of what throws a shadow; pictures made anew after Android took the graphics memory). Later full runs cover them.
 
 ## Test Results
 ```

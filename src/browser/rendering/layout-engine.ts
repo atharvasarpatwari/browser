@@ -345,7 +345,7 @@ class LayoutEngine implements ILayoutEngine {
     this.rootFontSize = this.documentRootFontSize(document);
     setPositioningRootFontSize(this.rootFontSize);
     this.layoutBoxes.clear();
-    this.measureCache.clear();
+    this.measured = new WeakMap();
     this.elementPositions.length = 0;
     this.positionedQueue.length = 0;
     this.multiColumnContexts.clear();
@@ -398,15 +398,20 @@ class LayoutEngine implements ILayoutEngine {
    * Returns the damage tracker containing bounding boxes of all re-laid-out elements.
    */
   layoutIncremental(document: DomDocument, domTree: IDomTree, config?: Partial<LayoutConfig>): DamageTracker {
+    const { viewportWidth, viewportHeight } = this.config;
+    const oldRootFontSize = this.rootFontSize;
     if (config) this.config = { ...this.config, ...config };
-    this.measureCache.clear(); // the DOM or styles changed since the last pass
     this.rootFontSize = this.documentRootFontSize(document);
     setPositioningRootFontSize(this.rootFontSize);
     const damage = new DamageTracker();
 
     domTree.processMutations();
+    if (this.config.viewportWidth !== viewportWidth || this.config.viewportHeight !== viewportHeight || this.rootFontSize !== oldRootFontSize) this.measured = new WeakMap();
 
     if (document.bodyElement) {
+      this.forgetChanged(document.bodyElement);
+      // Everything is laid out again below. The list grew by the whole page at every redraw and kept all the old boxes.
+      if (document.bodyElement._dirtyLayout) this.elementPositions.length = 0;
       this.layoutNodeIncremental(document.bodyElement, 0, 0, this.config.viewportWidth, this.config.defaultFontSize, domTree, damage);
     } else {
       let y = 0;
@@ -1809,8 +1814,7 @@ class LayoutEngine implements ILayoutEngine {
       }
       // In a column it is the item's content height, laid out at the container's width.
       if (autoBasis && !isHorizontal) {
-        this.measureLayout(childEl, () => this.layoutNode(childEl, 0, 0, availableWidth, fontSize, domTree));
-        item.flexBasis = this.layoutBoxes.get(childEl.domId)?.height ?? 0;
+        item.flexBasis = this.measureHeight(childEl, availableWidth, fontSize, domTree);
         // A replaced item with a percentage width is as tall as its ratio at that width: the column's width is
         // definite, but the measuring pass treats percentages as cyclic and sized it at its intrinsic width
         // (a `width: 100%` video in a 442 px column was 150 tall, not 221).
@@ -1831,8 +1835,7 @@ class LayoutEngine implements ILayoutEngine {
       if (!isHorizontal && (childStyle.get('min-height') ?? 'auto').trim() === 'auto'
           && !/hidden|scroll|auto|clip/.test(childStyle.get('overflow-y') ?? childStyle.get('overflow') ?? 'visible')
           && ((childStyle.get('height') ?? 'auto') === 'auto')) {
-        if (!autoBasis) this.measureLayout(childEl, () => this.layoutNode(childEl, 0, 0, availableWidth, fontSize, domTree));
-        item.minMainSize = Math.max(item.minMainSize ?? 0, autoBasis ? item.flexBasis : this.layoutBoxes.get(childEl.domId)?.height ?? 0);
+        item.minMainSize = Math.max(item.minMainSize ?? 0, autoBasis ? item.flexBasis : this.measureHeight(childEl, availableWidth, fontSize, domTree));
       }
 
       // Check if item has explicit cross size
@@ -2206,11 +2209,7 @@ class LayoutEngine implements ILayoutEngine {
         const flex = ['flex', 'inline-flex'].includes(st.get('display') ?? '');
         return this.measureContentWidth(item.element, 1, this.resolveFontSize(st, fontSize), domTree, flex, true) + frame + item.marginLeft + item.marginRight;
       },
-      measureHeight: (item, width) => {
-        this.measureLayout(item.element, () => this.layoutNode(item.element, 0, 0, Math.max(0, width), fontSize, domTree));
-        const b = this.layoutBoxes.get(item.element.domId);
-        return b ? b.height + b.marginTop + b.marginBottom : 0;
-      },
+      measureHeight: (item, width) => this.measureHeight(item.element, Math.max(0, width), fontSize, domTree, true),
     });
 
     for (const item of gridItems) gridCtx.addItem(item);
@@ -2825,11 +2824,38 @@ class LayoutEngine implements ILayoutEngine {
    * capped there), by a throwaway layout at a local origin that is then rolled back.
    */
   /**
-   * Content widths already measured in this layout pass, by element and arguments. A nested flex
-   * item's min-content measured its whole subtree, and each flex container above it measured that
-   * again, so deep menus on CNN were laid out dozens of times over (4 of 19 s of layout).
+   * Sizes already measured, by element and arguments. A nested flex item's min-content measured its
+   * whole subtree, and each flex container above it measured that again, so deep menus on CNN were
+   * laid out dozens of times over (4 of 19 s of layout). They are kept until something in the element
+   * changes (forgetChanged): at every redraw NPR measured its whole page again, 70% of the layout time.
    */
-  private measureCache = new Map<string, number>();
+  private measured = new WeakMap<DomElement, Map<string, number>>();
+
+  private measureOnce(el: DomElement, args: string, measure: () => number): number {
+    let sizes = this.measured.get(el);
+    if (!sizes) this.measured.set(el, sizes = new Map());
+    // Percentage heights inside depend on its own height (flex and grid set it for a moment) and on what is around it.
+    const key = `${args}|${el.computedStyle?.get('height')}|${this.percentHeightBase(el)}`;
+    let size = sizes.get(key);
+    if (size === undefined) sizes.set(key, size = measure());
+    return size;
+  }
+
+  /** Drops the measured sizes of `el` and of everything in it that is marked for a new layout. */
+  private forgetChanged(el: DomElement): void {
+    if (!el._dirtyLayout) return;
+    this.measured.delete(el);
+    for (const c of boxChildren(el)) if (c.nodeType === 'element') this.forgetChanged(c as DomElement);
+  }
+
+  /** The height an item gets when laid out this wide: its border box, or its margin box. */
+  private measureHeight(el: DomElement, width: number, fontSize: number, domTree?: IDomTree, margins = false): number {
+    return this.measureOnce(el, `${margins ? 'H' : 'h'}${width}|${fontSize}`, () => {
+      this.measureLayout(el, () => this.layoutNode(el, 0, 0, width, fontSize, domTree));
+      const b = this.layoutBoxes.get(el.domId);
+      return b ? b.height + (margins ? b.marginTop + b.marginBottom : 0) : 0;
+    });
+  }
 
   private measureContentWidth(el: DomElement, availableWidth: number, fontSize: number, domTree?: IDomTree, flex = false, uncapped = false): number {
     // A replaced element (img, svg, video…) is as wide as its intrinsic width. It has no laid-out content, so it
@@ -2840,12 +2866,8 @@ class LayoutEngine implements ILayoutEngine {
       return uncapped ? w : Math.min(availableWidth, w);
     }
     if (skipsChildLayout(el)) return 0;
-    const cacheKey = `${el.domId}|${availableWidth}|${fontSize}|${flex ? 1 : 0}${uncapped ? 1 : 0}`;
-    const known = this.measureCache.get(cacheKey);
-    if (known !== undefined) return known;
-    const measured = this.measureContentWidthUncached(el, availableWidth, fontSize, domTree, flex, uncapped);
-    this.measureCache.set(cacheKey, measured);
-    return measured;
+    return this.measureOnce(el, `${availableWidth}|${fontSize}|${flex ? 1 : 0}${uncapped ? 1 : 0}`,
+      () => this.measureContentWidthUncached(el, availableWidth, fontSize, domTree, flex, uncapped));
   }
 
   private measureContentWidthUncached(el: DomElement, availableWidth: number, fontSize: number, domTree?: IDomTree, flex = false, uncapped = false): number {
@@ -3126,8 +3148,16 @@ class LayoutEngine implements ILayoutEngine {
     // a canvas's own width/height attributes give its bitmap size). Without it a `width: 100%` video was a line tall.
     if (tag === 'video') return 2;
     if (tag === 'canvas') { const s = canvasSize(node); return s.width / s.height; }
-    return tag === 'img' && node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0
-      ? node.naturalWidth! / node.naturalHeight! : null;
+    if (tag !== 'img') return null;
+    if (node.loadingState === 'loaded' && (node.naturalWidth ?? 0) > 0 && (node.naturalHeight ?? 0) > 0) return node.naturalWidth! / node.naturalHeight!;
+    // Not loaded yet: a picture as wide as a wrapper with a fixed shape will have that shape. It was 0 px tall until then, so
+    // each of NPR's 63 photos had the whole page laid out again as it arrived, and scrolling stopped for 0.3 s every time.
+    if (node.computedStyle?.get('width') !== '100%') return null;
+    for (let p = node.parent, up = 0; p?.nodeType === 'element' && up < 4; p = p.parent, up++) {
+      const wrapper = this.aspectRatioOf(p as DomElement);
+      if (wrapper) return wrapper;
+    }
+    return null;
   }
 
   /** A replaced element's width / height ratio: aspect-ratio, its natural ratio, else its width/height attributes. */

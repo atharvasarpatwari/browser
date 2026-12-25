@@ -60,6 +60,44 @@ export function matchesSelectorList(element: SelectableElement, selectors: reado
   return false;
 }
 
+/** The tags, ids and classes of everything above an element, kept with its parent. */
+const tokensAbove = new WeakMap<SelectableElement, ReadonlySet<string>>();
+
+/** What a selector needs above the element: the tags, ids and classes left of its descendant and child combinators. */
+const neededAbove = new WeakMap<CssSelector, readonly string[]>();
+
+/**
+ * Whether the ancestors `selector` names exist at all. Most selectors fail here and need no walk up the page: matching
+ * `.a .b .c` against every ancestor of every element was a seventh of NPR's load on a tablet.
+ * Only for elements that stay as they are while they are in use: a style pass wraps the page afresh.
+ */
+export function ancestorsExist(element: SelectableElement, selector: CssSelector): boolean {
+  let needed = neededAbove.get(selector);
+  if (!needed) {
+    const list: string[] = [];
+    for (let s = selector; s.type === 'complex'; s = s.left) {
+      if (s.combinator !== ' ' && s.combinator !== '>') continue; // a sibling
+      const c = s.left.type === 'complex' ? s.left.right : s.left;
+      if (c.tagName && c.tagName !== '*') list.push(c.tagName.toLowerCase());
+      if (c.id) list.push(`#${c.id}`);
+      for (const k of c.classes) list.push(`.${k.toLowerCase()}`);
+    }
+    neededAbove.set(selector, needed = list);
+  }
+  if (needed.length === 0) return true;
+
+  const missing: SelectableElement[] = [];
+  let at = element.parent;
+  while (at && !tokensAbove.has(at)) { missing.push(at); at = at.parent; }
+  let above: ReadonlySet<string> = (at && tokensAbove.get(at)) ?? new Set();
+  for (const el of missing.reverse()) {
+    const own = new Set(above).add(el.tagName.toLowerCase()).add(`#${el.attributes.get('id') ?? ''}`);
+    for (const k of parseClassList(el)) own.add(`.${k}`);
+    tokensAbove.set(el, above = own);
+  }
+  return needed.every((t) => above.has(t));
+}
+
 /** The rightmost compound's pseudo-element (`li::before` → 'before'), or null. */
 export function selectorPseudoElement(selector: CssSelector): string | null {
   const right = selector.type === 'compound' ? selector : selector.right;

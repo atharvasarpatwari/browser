@@ -151,8 +151,11 @@ export class CssTransitionEngine {
   private readonly timeline: AnimationTimeline;
   private readonly registerAnim: (anim: Animation) => void;
   private readonly unregisterAnim: (anim: Animation) => void;
-  /** Previous computed style snapshot per element domId. */
-  private readonly prevStyles = new Map<string, Map<string, string>>();
+  /**
+   * Each element's computed style at the last sync. A changed style is a new map (DomTree.setComputedStyle), so the map
+   * itself is kept: copying every style of the page at every redraw took 2.8 s of NPR's load on a tablet.
+   */
+  private readonly prevStyles = new Map<string, ReadonlyMap<string, string>>();
   /** The DOM's mutation counter at the last sync. */
   private syncedAt = -1;
   /** Active transition animations per element domId. */
@@ -185,15 +188,14 @@ export class CssTransitionEngine {
       if (!style || el.nodeType !== 'element') return;
 
       seen.add(el.domId);
-      const specs = parseTransitionSpecs(style);
-      if (specs.length === 0) return;
-
       const prev = this.prevStyles.get(el.domId);
-      const current = style;
+      if (prev === style) return;
+      this.prevStyles.set(el.domId, style);
+      if (!prev) return;
 
-      for (const spec of specs) {
-        const prevVal = prev?.get(spec.property);
-        const curVal = current.get(spec.property);
+      for (const spec of parseTransitionSpecs(style)) {
+        const prevVal = prev.get(spec.property);
+        const curVal = style.get(spec.property);
         if (prevVal === undefined || curVal === undefined || prevVal === curVal) continue;
         if (spec.duration <= 0) continue;
 
@@ -212,15 +214,9 @@ export class CssTransitionEngine {
       }
     }
 
-    // Snapshot current styles for next frame's diff.
-    for (const [domId] of this.prevStyles) {
+    for (const domId of this.prevStyles.keys()) {
       if (!seen.has(domId)) this.prevStyles.delete(domId);
     }
-    this.walk(document, (el) => {
-      const style = el.computedStyle;
-      if (!style || el.nodeType !== 'element') return;
-      this.prevStyles.set(el.domId, new Map(style));
-    });
   }
 
   dispose(): void {

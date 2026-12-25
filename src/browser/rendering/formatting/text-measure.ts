@@ -172,6 +172,8 @@ export class CanvasTextMeasurer implements TextMeasurer {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private fallback = new HeuristicTextMeasurer();
+  /** What was measured, by font and text: every layout of a page measured all its words again (2.5 s of NPR's load on a tablet). */
+  private readonly known = new Map<string, TextMetrics>();
 
   constructor() {
     if (typeof document !== 'undefined') {
@@ -190,15 +192,17 @@ export class CanvasTextMeasurer implements TextMeasurer {
       return this.fallback.measure(text, fontSize, fontFamily, fontWeight);
     }
 
-    const weight = fontWeight ?? 'normal';
-    this.ctx.font = `${weight} ${fontSize}px ${fontFamily}`;
-    const tm = this.ctx.measureText(text);
-
-    return {
-      width: tm.width,
-      height: fontSize * 1.2,
-      baseline: tm.actualBoundingBoxAscent ?? fontSize * 0.8,
-    };
+    const font = `${fontWeight ?? 'normal'} ${fontSize}px ${fontFamily}`;
+    const key = `${font}|${text}`;
+    let metrics = this.known.get(key);
+    if (!metrics) {
+      this.ctx.font = font;
+      const tm = this.ctx.measureText(text);
+      metrics = { width: tm.width, height: fontSize * 1.2, baseline: tm.actualBoundingBoxAscent ?? fontSize * 0.8 };
+      if (this.known.size >= 50_000) this.known.clear();
+      this.known.set(key, metrics);
+    }
+    return metrics;
   }
 }
 

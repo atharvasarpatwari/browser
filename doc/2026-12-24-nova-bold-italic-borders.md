@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-24
 **Session:** "Show bold and italic text and one-sided borders"
-**Status:** Completed (not yet seen on a tablet)
+**Status:** Completed. Seen on the tablet on 2026-12-25: NPR's photo credits, the red line under "News" on BBC, footnotes and table lines on Wikipedia.
 
 ---
 

@@ -40,6 +40,7 @@ const CASES: Array<[string, string, (b: (id: string) => B) => unknown]> = [
   ['border-collapse: a row\'s line takes room', '<table id="t" style="border-collapse:collapse;line-height:20px"><tr style="border-bottom:2px solid"><td>a</td></tr><tr style="border-bottom:2px solid"><td id="d">b</td></tr></table>', (b) => b('t').height === 44 && b('d').y === 20],
   ['separate borders: rows have none', '<table id="t" style="border-spacing:0;line-height:20px"><tr style="border-bottom:2px solid"><td>a</td></tr></table>', (b) => b('t').height === 20],
   ['rows and row groups have a box', '<table style="border-spacing:2px;line-height:20px"><tbody id="g"><tr><td>a</td><td>b</td></tr><tr id="r"><td id="a">c</td><td id="c">d</td></tr></tbody></table>', (b) => b('r').x === 2 && b('r').y === 24 && b('r').height === 20 && b('r').width === b('a').width + 2 + b('c').width && b('g').y === 2 && b('g').height === 42],
+  ['cells Nova adds itself: each table has its own', '<div id="t" style="display:table">ab</div><div id="u" style="display:table">a much longer text than that</div>', (b) => b('u').width > 3 * b('t').width],
   ['col width', '<table style="border-spacing:0;table-layout:fixed;width:300px"><colgroup><col style="width:200px"><col></colgroup><tr><td id="a">a</td><td>b</td></tr></table>', (b) => b('a').width === 200],
 ];
 

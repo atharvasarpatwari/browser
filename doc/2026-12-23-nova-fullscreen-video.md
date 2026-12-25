@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-23
 **Session:** Fix the two fullscreen bugs found while testing Nova 2.18 on the OnePlus Pad
-**Status:** In Progress. Fixed and tested; the final build still has to run on the tablet.
+**Status:** Completed. The final build was checked on the tablet on 2026-12-25: a film goes on after pause and play in fullscreen and after leaving with Back; if the page crashes in fullscreen, it is back after 4 s and complete after 8 s.
 
 ---
 
