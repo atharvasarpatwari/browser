@@ -56,4 +56,14 @@ describe('CNN blank top', () => {
     expect(p.box('v').height).toBe(100);
     p.dispose();
   });
+
+  it("a percentage flex-basis in a column is a share of its height, or the content's height when that is auto (the Guardian's cards)", async () => {
+    const card = '<div style="height:60px"></div>';
+    const p = await render(`<div style="width:442px;display:flex;flex-direction:column"><div id="a" style="flex-basis:100%">${card}</div><div id="b" style="flex:1 1 50%">${card}</div></div>`
+      + `<div style="width:442px;height:300px;display:flex;flex-direction:column"><div id="c" style="flex:0 0 50%">${card}</div></div>`);
+    expect(p.box('a').height).toBe(60);
+    expect(p.box('b')).toMatchObject({ y: 60, height: 60 });
+    expect(p.box('c')).toMatchObject({ y: 120, height: 150 });
+    p.dispose();
+  });
 });

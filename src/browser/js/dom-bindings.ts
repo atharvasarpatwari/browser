@@ -981,6 +981,10 @@ export function wrapAnimation(anim: Animation): JSObject {
   return obj;
 }
 
+// Attribute names are stored in lower case, as the parser writes them, so scripts' names are lower-cased too (DOM §4.9). A script's
+// `viewBox` was never found: the Guardian's logo and menu icon had no shape and were 150px tall.
+const attrName = (v: JSValue): string => toString(v).toLowerCase();
+
 function getAttr(el: DomElement, name: string): string | undefined {
   return el.attributes.get(name);
 }
@@ -1048,7 +1052,7 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
   // getAttribute
   obj.properties.set('getAttribute', {
     value: createNativeFunction('getAttribute', (_this, args) => {
-      const name = toString(args[0]);
+      const name = attrName(args[0]);
       return getAttr(el, name) ?? null;
     }),
     writable: true, enumerable: true, configurable: true,
@@ -1057,7 +1061,7 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
   // setAttribute (sanitized — blocks on* event handlers and dangerous URL schemes)
   obj.properties.set('setAttribute', {
     value: createNativeFunction('setAttribute', (_this, args) => {
-      const name = toString(args[0]);
+      const name = attrName(args[0]);
       const value = toString(args[1]);
 
       // Block event handler attributes (onclick, onerror, etc.)
@@ -1079,7 +1083,7 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
   // removeAttribute
   obj.properties.set('removeAttribute', {
     value: createNativeFunction('removeAttribute', (_this, args) => {
-      const name = toString(args[0]);
+      const name = attrName(args[0]);
       domTree.removeAttribute(el, name);
       return undefined;
     }),
@@ -1089,7 +1093,7 @@ export function wrapElement(el: DomElement, domTree: IDomTree): JSObject {
   // hasAttribute
   obj.properties.set('hasAttribute', {
     value: createNativeFunction('hasAttribute', (_this, args) => {
-      const name = toString(args[0]);
+      const name = attrName(args[0]);
       return el.attributes.has(name);
     }),
     writable: true, enumerable: true, configurable: true,
@@ -2391,7 +2395,7 @@ function defineElementExtras(obj: JSObject, el: DomElement, domTree: IDomTree): 
     return null;
   });
   method('toggleAttribute', (a) => {
-    const n = toString(a[0]); const has = el.attributes.has(n);
+    const n = attrName(a[0]); const has = el.attributes.has(n);
     const want = a.length > 1 && a[1] !== undefined ? toBoolean(a[1]) : !has;
     if (want && !has) domTree.setAttribute(el, n, '');
     if (!want && has) domTree.removeAttribute(el, n);

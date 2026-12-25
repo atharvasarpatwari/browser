@@ -43,6 +43,14 @@ describe('static position', () => {
     expect(boxOf(t, 'a').x).toBe(15);
     expect(boxOf(t, 'a').y).toBeCloseTo(80, 0);
   });
+
+  it('a box in a grid column or a flex item goes where that is placed (BBC: a grey block over the lead photo)', async () => {
+    const pic = (id: string) => `<div style="position:relative"><img id="${id}" style="position:absolute;width:100%;aspect-ratio:2/1"><div style="height:40px"></div></div>`;
+    const t = await render(`<html><body style="margin:0"><div style="display:grid;grid-template-columns:100px 200px;gap:10px;align-items:end"><div style="height:90px"></div><div>${pic('g')}</div></div>
+      <div style="display:flex;justify-content:flex-end"><div style="width:120px">${pic('f')}</div></div></body></html>`);
+    expect(boxOf(t, 'g')).toMatchObject({ x: 110, y: 50, width: 200, height: 100 });
+    expect(boxOf(t, 'f')).toMatchObject({ x: 304, y: 90, width: 120, height: 60 });
+  });
 });
 
 describe('line breaking keeps punctuation with its word (found on the phone, 1.40)', () => {

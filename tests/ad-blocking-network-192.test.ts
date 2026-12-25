@@ -93,6 +93,12 @@ describe('network ad blocking', () => {
     expect(cs('tads')).toBe('block');
     expect(cs('slot')).toBe('block');
     expect(cs('hslot')).toBe('block');
+    // 2.19: BBC's scripts take the grey picture off each photo, but don't get that far in Nova: it goes in any case, blocker or not.
+    const hidden = async (url: string) => { await page(url, '<img id="cover" class="hide-when-no-script">'); return domTree.getElementById('cover')!.computedStyle?.get('visibility') === 'hidden'; };
+    expect(await hidden('https://www.bbc.com/')).toBe(true);
+    blocker.setEnabled(false);
+    expect(await hidden('https://www.bbc.co.uk/news')).toBe(true);
+    expect(await hidden('https://notbbc.com/')).toBe(false);
     expect(SITE_HIDING_SELECTORS.length).toBeGreaterThan(3);
     r.dispose();
   });
