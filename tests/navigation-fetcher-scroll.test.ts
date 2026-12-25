@@ -10,11 +10,13 @@ import type { INavigationController } from '../src/browser/navigation/navigation
 import { UrlParser } from '../src/browser/navigation/url-parser';
 import { DEFAULT_CONFIG } from '../src/app/app-shell';
 import { DomTree } from '../src/browser/rendering/dom-tree';
+import type { LayoutBox } from '../src/browser/rendering/dom-tree';
 import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
+import { runJS } from '../src/browser/js/index';
 import { TabManager } from '../src/browser/tabs/tab-manager';
 import { NavigationBridge } from '../src/ui/components/navigation-bridge';
 import { AddressBar } from '../src/ui/components/address-bar/address-bar';
@@ -35,10 +37,10 @@ function setup() {
     getScroll: () => ({ y, setTo: y, max: 5000, viewportHeight: 1080, documentHeight: 6080 }),
   } as unknown as IPaintEngine;
   const fetcher = new NavigationFetcher(
-    { on, off } as unknown as IBrowserEngine,
+    { on, off, notifyPageRepainted: () => {} } as unknown as IBrowserEngine,
     { renderFromImageData: vi.fn(), renderHtml: vi.fn(), renderError: vi.fn(), renderLoading: vi.fn() } as unknown as IContentRenderer,
     paint,
-    { on, off } as unknown as INavigationController,
+    { on, off, getCurrentEntry: () => null } as unknown as INavigationController,
   );
   fetcher.start();
   const emit = (kind: string, payload: Record<string, unknown>) => { for (const h of handlers[kind] ?? []) h({ kind, ...payload }); };
@@ -99,8 +101,9 @@ describe('NavigationFetcher scroll position', () => {
 /**
  * The real controller and engine, so every navigation sends the events it sends in the app: Back and Forward only commit,
  * a reload is a new entry, and a repaint carries the newest session whichever page is on screen. Painting is faked.
+ * `answersFrom` is the address a download comes from in the end: another one after a redirect.
  */
-async function browse() {
+async function browse(answersFrom: (url: string) => string | Promise<string> = (url) => url) {
   let document: object | null = null;
   let setTo = 0;
   let max = 0;
@@ -110,8 +113,8 @@ async function browse() {
   const setScroll = (to: number): number => (setTo = Math.max(0, Math.min(to, max)));
   const nav = new NavigationController(new UrlParser());
   const engine = new BrowserEngine(nav, new Router(), DEFAULT_CONFIG);
-  engine.setPageLoader({ load: async (url) => ({ url, statusCode: 200, contentType: 'text/html', body: '', headers: new Map(), loadedAt: 0 }) });
-  engine.setPageRenderer({ render: () => new Promise<void>((done) => { endLoad = done; }), getLayoutEngine: () => null });
+  engine.setPageLoader({ load: async (url) => ({ url: await answersFrom(url), statusCode: 200, contentType: 'text/html', body: '', headers: new Map(), loadedAt: 0 }) });
+  engine.setPageRenderer({ render: () => new Promise<void>((done) => { endLoad = done; }), getLayoutEngine: () => null, getDocumentTitle: () => 'The page' });
   await engine.initialize();
   /** The scrollbar: the window listens before the fetcher does. */
   let thumb = -1;
@@ -140,7 +143,7 @@ async function browse() {
     switchTo: async (id: string) => { tabs.activateTab(id); bridge.syncFromActiveTab(); await settle(); },
     tabUrl: () => tabs.activeTab?.url,
     /** The page being loaded is painted for the first time, and can scroll this far. */
-    firstPaint: (scrollable = 5000) => { document = {}; max = scrollable; engine.notifyPageRepainted(); },
+    firstPaint: (scrollable = 5000, page: object = {}) => { document = page; max = scrollable; engine.notifyPageRepainted(); },
     /** The page on screen repaints: an animation, the frame every tap asks for, or a script that changed its height. */
     frame: (scrollable = max) => { max = scrollable; engine.notifyPageRepainted(); },
     /** The reader scrolls the page on screen (scrollPageTo in browser-window.ts). */
@@ -434,5 +437,446 @@ describe('NavigationFetcher scroll position while a page loads', () => {
     expect(shown).toBe(1200);
     renderer.dispose();
     await engine.shutdown();
+  });
+});
+
+/** A page whose elements with these ids are laid out this far down, each 100 px tall. */
+function pageOf(at: Record<string, number>) {
+  const tree = new DomTree();
+  const page = tree.buildFromHtml(new HtmlParser().parse(`<html><body>${Object.keys(at).map((id) => `<p id="${id}">x</p>`).join('')}</body></html>`).document);
+  /** Lays them out anew: an image above them has loaded, or a script has changed the page. */
+  const move = (to: Record<string, number>) => { for (const id in to) tree.getElementById(id)!.layoutBox = { x: 0, y: to[id]!, width: 100, height: 100 } as LayoutBox; };
+  move(at);
+  return { page, move, tree, run: (src: string) => runJS(src, { document: page, domTree: tree } as never) };
+}
+
+describe('NavigationFetcher: a page that scrolls itself', () => {
+  it('opens at the #fragment of its address and stays there while images above it load, until the reader scrolls', async () => {
+    const t = await browse();
+    const { page, move } = pageOf({ s: 800 });
+    await t.read('/a', 1200);
+    await t.open('/b#s');
+    t.firstPaint(5000, page);
+    expect([t.shown(), t.thumb()]).toEqual([800, 800]);
+    move({ s: 1000 });
+    t.frame();
+    expect(t.shown()).toBe(1000);
+    move({ s: 1400 }); // the last layout of the load
+    await t.end();
+    expect(t.shown()).toBe(1400);
+    move({ s: 1500 }); // most images come after it
+    t.frame();
+    expect([t.shown(), t.thumb()]).toEqual([1500, 1500]);
+    t.scrollTo(1450);
+    move({ s: 2000 });
+    t.frame();
+    expect(t.shown()).toBe(1450);
+  });
+
+  it.each([
+    ['its own, to a link without one', '/a/12345', '/new#s', 800],
+    ["its own rather than the link's", '/old#x', '/new#s', 800],
+    ['the one of the link tapped last, during the download', '/guide#s', '/guide/#x', 2000],
+  ])('a redirect opens the page at a #fragment: %s', async (_, from, to, y) => {
+    const t = await browse((url) => {
+      if (url.endsWith('/guide#s')) {
+        void t.nav.navigate('https://example.com/guide#x');
+        return 'https://example.com/guide/#s';
+      }
+      return url.endsWith(from) ? 'https://example.com/new#s' : url;
+    });
+    await t.read('/a', 1200);
+    await t.open(from);
+    t.firstPaint(5000, pageOf({ s: 800, x: 2000 }).page);
+    expect(t.shown()).toBe(y);
+    await t.end();
+    expect(t.shown()).toBe(y);
+    expect(t.nav.getCurrentEntry()).toMatchObject({ url: `https://example.com${to}`, title: 'The page' });
+  });
+
+  it('a page left during its download does not give the next one the address it was redirected to', async () => {
+    const t = await browse(async (url) => {
+      if (!url.endsWith('/a')) return url;
+      await t.nav.navigate('https://example.com/b');
+      return 'https://example.com/new#s';
+    });
+    await t.open('/a');
+    expect(t.nav.getCurrentEntry()?.url).toBe('https://example.com/b');
+  });
+
+  it('a reader who scrolls during the load is not taken back to the #fragment when it ends', async () => {
+    const t = await browse();
+    await t.open('/a#s');
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    t.scrollTo(100);
+    await t.end();
+    expect(t.shown()).toBe(100);
+  });
+
+  it('reaches a target at the end of the load that the page was too short for before, or did not have yet', async () => {
+    const t = await browse();
+    await t.open('/a#s');
+    t.firstPaint(300, pageOf({ s: 800 }).page);
+    expect(t.shown()).toBe(300);
+    await t.end(5000);
+    expect(t.shown()).toBe(800);
+
+    const { page, tree, move } = pageOf({ late: 900 });
+    tree.getElementById('late')!.layoutBox = null;
+    await t.open('/b#late');
+    t.firstPaint(5000, page);
+    expect(t.shown()).toBe(0);
+    move({ late: 900 });
+    await t.end();
+    expect(t.shown()).toBe(900);
+  });
+
+  it('links within the page go to their targets, and Back and Forward to where the reader left each', async () => {
+    const t = await browse();
+    const { page } = pageOf({ one: 800, two: 2000 });
+    await t.open('/a');
+    t.firstPaint(5000, page);
+    await t.end();
+    t.scrollTo(100);
+    await t.open('/a#one');
+    expect([t.shown(), t.thumb()]).toEqual([800, 800]);
+    t.scrollTo(900);
+    await t.open('/a#two');
+    expect(t.shown()).toBe(2000);
+    for (const [step, y] of [['back', 900], ['back', 100], ['forward', 900], ['forward', 2000]] as const) {
+      await t[step]();
+      expect(t.shown()).toBe(y);
+    }
+    // The same after another page.
+    await t.read('/b', 50);
+    await t.back();
+    t.firstPaint(5000, pageOf({ one: 800, two: 2100 }).page);
+    expect(t.shown()).toBe(2100);
+    await t.back(); // while that is still loading
+    expect(t.shown()).toBe(900);
+    await t.end();
+    expect(t.shown()).toBe(900);
+  });
+
+  it('the same link takes the reader there again, "#" and "#top" to the top; to a place the page does not have, or does not show, nowhere', async () => {
+    const t = await browse();
+    const { page, tree } = pageOf({ s: 800, hidden: 1500 });
+    tree.getElementById('hidden')!.computedStyle = new Map([['display', 'none']]);
+    await t.open('/a#s');
+    t.firstPaint(5000, page);
+    for (const [hash, y] of [['#s', 800], ['#', 0], ['#top', 0], ['#TOP', 0], ['#nowhere', 500], ['#hidden', 500], ['#s', 800]] as const) {
+      t.scrollTo(500);
+      await t.open(`/a${hash}`);
+      expect([hash, t.shown()]).toEqual([hash, y]);
+    }
+    t.scrollTo(500);
+    await t.open('/a#nowhere');
+    await t.end(); // of the load, which would put a new page without such a place at the top
+    expect(t.shown()).toBe(500);
+  });
+
+  it('a jump before the page is on screen, or while it loads, holds to the end of the load, and the load completes', async () => {
+    const t = await browse();
+    const { page, move } = pageOf({ one: 800, two: 2000 });
+    await t.read('/a', 1200);
+    await t.open('/b');
+    await t.open('/b#one');
+    t.frame();
+    expect(t.shown()).toBe(1200); // still the previous page
+    t.firstPaint(5000, page);
+    expect(t.shown()).toBe(800);
+    await t.open('/b#two');
+    expect(t.shown()).toBe(2000);
+    move({ two: 2100 });
+    await t.end();
+    expect(t.shown()).toBe(2100);
+    expect(t.nav.getCurrentEntry()).toMatchObject({ url: 'https://example.com/b#two', title: 'The page' });
+  });
+
+  it('a reload, and Back from another page, return to where the reader was rather than to the #fragment', async () => {
+    const t = await browse();
+    await t.open('/a#s');
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    await t.end();
+    await t.reload(); // before the reader has scrolled: the target, wherever it is now
+    t.firstPaint(5000, pageOf({ s: 900 }).page);
+    expect(t.shown()).toBe(900);
+    await t.end();
+    t.scrollTo(1200);
+    await t.reload();
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    expect(t.shown()).toBe(1200);
+    await t.end();
+    expect(t.shown()).toBe(1200);
+    await t.read('/b', 0);
+    await t.back();
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    await t.end();
+    expect(t.shown()).toBe(1200);
+  });
+
+  it('Back returns to the table of contents of a page that jumps with history.pushState and scrollIntoView', async () => {
+    const t = await browse();
+    const { page, run } = pageOf({ s: 800 });
+    await t.open('/a');
+    t.firstPaint(5000, page);
+    await t.end();
+    t.scrollTo(100);
+    t.nav.pushState(null, '', '#s');
+    run('document.getElementById("s").scrollIntoView()');
+    expect(t.shown()).toBe(800);
+    await t.back();
+    expect(t.shown()).toBe(100);
+    await t.forward();
+    expect(t.shown()).toBe(800);
+  });
+
+  it('scripts scroll the page on screen as the reader does, and it stays on an element they scrolled to', async () => {
+    const t = await browse();
+    const { page, move, run } = pageOf({ s: 800 });
+    await t.open('/a');
+    t.firstPaint(5000, page);
+    await t.end();
+    for (const [src, y] of [['scrollTo(0, 700)', 700], ['scrollBy(0, -200)', 500], ['scrollTo({ top: 1e6 })', 5000], ['document.getElementById("s").scrollIntoView()', 800]] as const) {
+      run(src);
+      expect([src, t.shown(), t.thumb()]).toEqual([src, y, y]);
+    }
+    move({ s: 850 }); // the layout catches up with what the script changed
+    t.frame();
+    expect(t.shown()).toBe(850);
+    await t.read('/b', 0);
+    await t.back();
+    t.firstPaint(5000, page);
+    expect(t.shown()).toBe(850);
+  });
+
+  it('what a script has just shown, added or unlocked has its place in the next frame: the page goes there then', async () => {
+    const t = await browse();
+    const { page, move, tree, run } = pageOf({ s: 800, tab: 1500 });
+    const show = (id: string, display: string) => { tree.getElementById(id)!.computedStyle = new Map([['display', display]]); };
+    await t.open('/a');
+    t.firstPaint(5000, page);
+    await t.end();
+    t.scrollTo(100);
+
+    show('tab', 'none'); // a tab whose link also opens it
+    await t.open('/a#tab');
+    expect(t.shown()).toBe(100);
+    show('tab', 'block');
+    t.frame();
+    expect(t.shown()).toBe(1500);
+
+    run('scrollTo(0, 1e6)'); // to the end of what it has just added
+    t.frame(9000);
+    expect(t.shown()).toBe(9000);
+    t.frame(12000); // not of what comes later
+    expect(t.shown()).toBe(9000);
+
+    show('s', 'none');
+    run('document.getElementById("s").scrollIntoView()');
+    t.frame(); // still hidden: the page does not go there when the reader opens it one day
+    show('s', 'block');
+    move({ s: 850 });
+    t.frame();
+    expect(t.shown()).toBe(9000);
+  });
+
+  it('a page locked by an open menu or dialog goes to the target when that closes, and otherwise back to where it was', async () => {
+    for (const lock of ['one screen', 'fixed body']) {
+      const t = await browse();
+      const { page, tree, run } = pageOf({ s: 800 });
+      const body = tree.getDocument()!.bodyElement!;
+      const close = () => { body.computedStyle = null; t.frame(5000); };
+      const open = () => {
+        if (lock === 'fixed body') body.computedStyle = new Map([['position', 'fixed']]);
+        t.frame(lock === 'one screen' ? 0 : 5000);
+      };
+      await t.open('/a');
+      t.firstPaint(5000, page);
+      await t.end();
+      t.scrollTo(1200);
+      open();
+      run('scrollTo(0, 0)'); // back to the offset the script had read, by way of `body.style.top`
+      close();
+      expect([lock, t.shown()]).toEqual([lock, 1200]);
+      open();
+      await t.open('/a#s');
+      close();
+      expect([lock, t.shown()]).toEqual([lock, 800]);
+      for (const [src, y] of [['scrollTo(0, 1500)', 1500], ['document.getElementById("s").scrollIntoView()', 800]] as const) {
+        open();
+        run(src);
+        close();
+        expect([lock, src, t.shown()]).toEqual([lock, src, y]);
+      }
+      open(); // and one that opens after a jump changes nothing
+      close();
+      expect([lock, t.shown()]).toEqual([lock, 800]);
+    }
+  });
+
+  it('a reload and Back return to the offset once the page is long enough for it: images can come after the load', async () => {
+    const t = await browse();
+    await t.read('/a', 3000);
+    const again = async () => {
+      t.firstPaint(500);
+      await t.end();
+      expect(t.shown()).toBe(500);
+    };
+    await t.reload();
+    await again();
+    t.frame(2000);
+    expect(t.shown()).toBe(2000);
+    await t.read('/b', 0); // left before the images were there
+    await t.back();
+    await again();
+    t.frame(5000);
+    expect([t.shown(), t.thumb()]).toEqual([3000, 3000]);
+    t.frame(4000);
+    t.scrollTo(100);
+    t.frame(5000);
+    expect(t.shown()).toBe(100);
+  });
+
+  it('Back within a page whose script swaps the content (#/route) returns to the offset once the content is back', async () => {
+    const t = await browse();
+    const { page } = pageOf({});
+    await t.open('/a#/long');
+    t.firstPaint(5000, page);
+    await t.end();
+    t.scrollTo(3000);
+    await t.open('/a#/short');
+    expect(t.shown()).toBe(3000); // up to the script, which goes to the top if it wants to
+    t.frame(400);
+    t.scrollTo(200);
+    await t.back();
+    t.frame(5000);
+    expect(t.shown()).toBe(3000);
+  });
+
+  it('an iframe\'s scripts do not scroll the page, nor do its own take the reader\'s place away when it comes back', async () => {
+    const t = await browse();
+    const { page, run } = pageOf({ s: 800 });
+    await t.read('/a', 1200);
+    const frame = pageOf({ s: 800 });
+    frame.run('scrollTo(0, 700); document.getElementById("s").scrollIntoView()');
+    expect(t.shown()).toBe(1200);
+    await t.read('/b', 0);
+    await t.back();
+    t.firstPaint(5000, page);
+    run('scrollTo(0, 0); document.getElementById("s").scrollIntoView()'); // many pages do, on load
+    await t.end();
+    expect(t.shown()).toBe(1200);
+    run('scrollTo(0, 0)');
+    expect(t.shown()).toBe(0);
+  });
+
+  it('the same with the real renderer: a script moves the target after the page is shown, and another scrolls', async () => {
+    let scriptArrives = (): void => {};
+    const nav = new NavigationController(new UrlParser());
+    const engine = new BrowserEngine(nav, new Router(), DEFAULT_CONFIG);
+    const paint = new PaintEngine(), domTree = new DomTree();
+    const renderer = new PageRenderer({ htmlParser: new HtmlParser(), domTree, cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: paint, svgDecode: async () => null,
+      resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn(), loadScript: () => new Promise<string>((done) => { scriptArrives = () => done('document.getElementById("ad").style.height = "250px"'); }), loadImage: vi.fn(), getPriority: vi.fn(), setMaxConcurrent: vi.fn(), on: vi.fn(), off: vi.fn(), dispose: vi.fn() },
+      prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() },
+      onFrameRendered: () => engine.notifyPageRepainted() } as never);
+    renderer.setViewport(400, 300, 1);
+    engine.setPageLoader({ load: async (url) => ({ url, statusCode: 200, contentType: 'text/html', headers: new Map(), loadedAt: 0,
+      body: `<html><body style="margin:0"><div id="ad"></div><div style="height:1000px"></div><h2 id="s" style="margin:0">Section</h2><div style="height:2000px"></div><button id="up">Top</button>
+        <script>document.getElementById('up').addEventListener('click', function () { scrollTo(0, 0); });</script><script src="/slow.js"></script></body></html>` }) });
+    engine.setPageRenderer(renderer);
+    await engine.initialize();
+    let shown = -1;
+    let loads = 0;
+    new NavigationFetcher(engine, { renderFromImageData: () => { shown = paint.getScroll().y; }, renderLoading: vi.fn() } as unknown as IContentRenderer, paint, nav).start();
+    engine.on('pageLoadReady', () => { loads++; });
+
+    await nav.navigate('https://example.com/a#s');
+    await vi.waitFor(() => expect(shown).toBe(1000));
+    expect(loads).toBe(0);
+    scriptArrives();
+    await vi.waitFor(() => expect(loads).toBe(1));
+    expect(shown).toBe(1250);
+    engine.dispatchPageEvent(domTree.getElementById('up')!, 'click');
+    expect(shown).toBe(0);
+    await nav.navigate('https://example.com/a#s');
+    expect([shown, loads]).toEqual([1250, 1]);
+    renderer.dispose();
+    await engine.shutdown();
+  });
+
+  it('#fragments, tab switches and replaceState together', async () => {
+    const t = await browse();
+    const one = await t.openTab('/a#s');
+    t.firstPaint(5000, pageOf({ s: 800, two: 2000 }).page);
+    await t.end();
+    expect(t.shown()).toBe(800);
+    const two = await t.openTab('/b');
+    await t.finish(300);
+    await t.switchTo(one);
+    t.firstPaint(5000, pageOf({ s: 900, two: 2000 }).page);
+    expect(t.shown()).toBe(900); // nothing had scrolled it: still at its #fragment
+    await t.end();
+    t.scrollTo(1200);
+    await t.switchTo(two);
+    t.firstPaint();
+    await t.end();
+    expect(t.shown()).toBe(300);
+    await t.switchTo(one);
+    t.firstPaint(5000, pageOf({ s: 900, two: 2000 }).page);
+    expect(t.shown()).toBe(1200); // where the reader was, not the #fragment
+    await t.end();
+    t.nav.replaceState({ n: 1 }, '', '/a?x=1#s');
+    t.frame();
+    expect(t.shown()).toBe(1200);
+    await t.open('/a?x=1#two');
+    expect([t.shown(), t.tabUrl()]).toEqual([2000, 'https://example.com/a?x=1#two']);
+    await t.back();
+    expect([t.shown(), t.tabUrl()]).toEqual([1200, 'https://example.com/a?x=1#s']);
+    await t.open('/c');
+    t.firstPaint();
+    expect(t.shown()).toBe(0);
+    await t.end();
+    await t.back();
+    t.firstPaint(5000, pageOf({ s: 900, two: 2000 }).page);
+    expect(t.shown()).toBe(1200);
+  });
+
+  it.each([['/a#s', '/a#two'], ['/old', '/new#two']])('replaceState during the load does not take the page away from its #fragment: %s', async (from, to) => {
+    const t = await browse((url) => (url.endsWith('/old') ? 'https://example.com/new#s' : url));
+    await t.openTab(from);
+    t.nav.replaceState(null, '', '#two');
+    t.firstPaint(5000, pageOf({ s: 800, two: 2000 }).page);
+    expect(t.shown()).toBe(800);
+    await t.end();
+    expect(t.shown()).toBe(800);
+    expect(t.tabUrl()).toBe(`https://example.com${to}`);
+  });
+
+  it.each([
+    ['takes the #fragment out', 'while it loads', '/a#s', '/a', 800],
+    ['takes the #fragment out', 'once it is on screen', '/a#s', '/a', 800],
+    ['takes the #fragment out', 'after its load', '/a#s', '/a', 800],
+    ['puts one in', 'after its load', '/a', '/a#s', 0],
+  ])('a page whose script changes its address keeps its place: it %s %s', async (_, when, from, to, place) => {
+    const t = await browse();
+    const change = (now: string): void => { if (when === now) t.nav.replaceState(null, '', to); };
+    const one = await t.openTab(from);
+    change('while it loads');
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    change('once it is on screen');
+    await t.end();
+    change('after its load');
+    expect(t.shown()).toBe(place);
+    await t.openTab('/b');
+    await t.finish(300);
+    await t.switchTo(one);
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    expect(t.shown()).toBe(place);
+    await t.end();
+    await t.read('/c', 100);
+    await t.back();
+    t.firstPaint(5000, pageOf({ s: 800 }).page);
+    expect(t.shown()).toBe(place);
   });
 });
