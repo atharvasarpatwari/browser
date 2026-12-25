@@ -34,6 +34,8 @@ interface DomElement extends DomNode {
   /** Natural dimensions of the image (populated after load). */
   naturalWidth: number;
   naturalHeight: number;
+  /** The loaded image has a shape but no size (an SVG with only a viewBox): it fills the line, whatever naturalWidth says. */
+  ratioOnly?: boolean;
   /** Lazy loading state. */
   loadingState: 'none' | 'lazy' | 'loading' | 'loaded' | 'error';
   /** A form control's current value once typed or set by script (null/undefined: its initial value). */

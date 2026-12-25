@@ -24,10 +24,12 @@ export interface DecodedImage {
   /** The image's own size when it was rasterized at another (SVG at its display size). */
   readonly naturalWidth?: number;
   readonly naturalHeight?: number;
+  /** An SVG with a viewBox but no width or height: a shape without a size (naturalWidth is then the 300×150 default's). */
+  readonly ratioOnly?: boolean;
 }
 
-/** The size to rasterize a vector image at, in device pixels. Raster formats ignore it. */
-export interface DecodeSize { readonly width: number; readonly height: number }
+/** The size to rasterize a vector image at, in device pixels. Raster formats ignore it. An image with no size is still 0×0: `room` is the width it can take. */
+export interface DecodeSize { readonly width: number; readonly height: number; readonly room?: number }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SUPPORTED MIME TYPES
@@ -103,14 +105,19 @@ async function decodeSvg(blob: Blob, Canvas: NonNullable<PlatformGlobals['Offscr
     img.src = url;
     await img.decode();
     const naturalWidth = img.naturalWidth || 300, naturalHeight = img.naturalHeight || 150; // CSS default object size
-    // Scaled up to cover `size`, keeping the SVG's own aspect (a box can still be a placeholder).
-    const up = size ? Math.max(1, size.width / naturalWidth, size.height / naturalHeight) : 1;
+    const root = /<svg\b[^>]*>/i.exec(await blob.text())?.[0] ?? '';
+    const ratioOnly = /\sviewBox\s*=/i.test(root) && !/\s(width|height)\s*=\s*["']?\s*[\d.]+(?![\d.]*%)/i.test(root);
+    // Scaled up to cover `size`, keeping the SVG's own aspect (a box can still be a placeholder). Still 0×0: a shape fills its room, else
+    // the image is as big as its own size, or its room if that is smaller.
+    const dpr = (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1, fill = (size?.room ?? 0) / naturalWidth;
+    const up = size?.room && !size.width && !size.height ? (ratioOnly ? fill : Math.max(1, Math.min(dpr, fill)))
+      : size ? Math.max(1, size.width / naturalWidth, size.height / naturalHeight) : 1;
     const k = up * Math.min(1, MAX_DECODED_SIDE / (Math.max(naturalWidth, naturalHeight) * up));
     const width = Math.max(1, Math.round(naturalWidth * k)), height = Math.max(1, Math.round(naturalHeight * k));
     const ctx = new Canvas(width, height).getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(img, 0, 0, width, height);
-    return { data: ctx.getImageData(0, 0, width, height).data, width, height, naturalWidth, naturalHeight };
+    return { data: ctx.getImageData(0, 0, width, height).data, width, height, naturalWidth, naturalHeight, ratioOnly };
   } finally {
     URL.revokeObjectURL(url);
   }
