@@ -50,4 +50,14 @@ describe('replaced elements in shrink-to-fit layout', () => {
     </body></html>`, ['f']);
     expect(box!.w).toBe(48);
   });
+
+  it("an svg a script makes keeps the shape of its viewBox (the Guardian's logo)", async () => {
+    const [logo, ok] = await boxes(`<html><body style="margin:0"><div id="nav" style="display:flex"></div><svg id="old" viewBox="0 0 24 24" width="24"></svg><script>
+      var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), old = document.getElementById('old');
+      s.setAttribute('id', 'logo'); s.setAttribute('viewBox', '0 -3 300 100'); s.style.width = '291px'; document.getElementById('nav').appendChild(s);
+      if (s.getAttribute('viewBox') === '0 -3 300 100' && old.getAttribute('viewBox') === '0 0 24 24' && old.hasAttribute('viewBox')) { var d = document.createElement('div'); d.id = 'ok'; document.body.appendChild(d); }
+    </script></body></html>`, ['logo', 'ok']);
+    expect(logo).toMatchObject({ w: 291, h: 97 });
+    expect(ok).not.toBeNull(); // scripts read it back in either case
+  });
 });

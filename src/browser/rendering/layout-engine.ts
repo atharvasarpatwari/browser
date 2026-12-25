@@ -1777,7 +1777,12 @@ class LayoutEngine implements ILayoutEngine {
       // The basis: the shorthand's, else flex-basis; `auto` is the main size, else the content size.
       const basis = flex ? flex.basis : (childStyle.get('flex-basis') ?? 'auto');
       let autoBasis = false;
-      if (basis !== 'auto' && basis !== 'content') {
+      if (!isHorizontal && basis.includes('%')) {
+        // A share of the column's height, or the content's height when that isn't fixed (CSS Flexbox §7.2.3). It was a share of the width:
+        // the Guardian's cards (`flex-basis: 100%`) were as tall as their column is wide, with a screenful of blank below each.
+        if (columnMainSize === null) autoBasis = true;
+        else item.flexBasis = this.resolveLength(basis, fontSize, columnMainSize);
+      } else if (basis !== 'auto' && basis !== 'content') {
         item.flexBasis = this.resolveLength(basis, fontSize, availableWidth);
       } else {
         const rawMain = childStyle.get(isHorizontal ? 'width' : 'height');
@@ -3013,6 +3018,11 @@ class LayoutEngine implements ILayoutEngine {
         if (node !== el) { b.x += dx; b.y += dy; }
         if (b.textRuns) b.textRuns = b.textRuns.map((r) => ({ ...r, x: r.x + dx, y: r.y + dy }));
         if (b.pieces) b.pieces = b.pieces.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
+      }
+      // A positioned box that is laid out later moves with the content it is in: it stayed behind when a table was centred.
+      if (/^(absolute|fixed)$/.test(node.computedStyle?.get('position') ?? '')) {
+        const later = node !== el && this.positionedQueue.find((q) => q.element === node);
+        if (later) { later.staticX += dx; later.staticY += dy; }
       }
       for (const c of boxChildren(node)) if (c.nodeType === 'element') visit(c as DomElement);
     };

@@ -1307,14 +1307,20 @@ function hostMatches(host: string, site: string): boolean {
   return host === site || host.endsWith(`.${site}`);
 }
 
-/** The CSS that hides ad elements on [pageUrl] while the blocker is on ('' when it is off). */
+// BBC lays a grey picture over each photo, and its scripts take it away once the photo has loaded. They don't get that far in Nova, so the
+// photos stayed covered. This is the rule in BBC's own <noscript>. It is no ad, so it holds with the blocker off too.
+// ponytail: BBC only, by name; drop it once BBC's React starts up in Nova.
+const BBC_PHOTO_COVERS = '.hide-when-no-script{visibility:hidden !important}';
+
+/** The CSS that hides ad elements on [pageUrl] while the blocker is on, and BBC's photo covers in any case. */
 function adHidingCss(blocker: Pick<IAdBlocker, 'enabled'>, pageUrl?: string): string {
-  if (!blocker.enabled) return '';
   let host = '';
   try { host = pageUrl ? new URL(pageUrl).hostname.toLowerCase() : ''; } catch { /* not a URL */ }
+  const covers = hostMatches(host, 'bbc.com') || hostMatches(host, 'bbc.co.uk') ? BBC_PHOTO_COVERS : '';
+  if (!blocker.enabled) return covers;
   const selectors = [...SAFE_HIDING_SELECTORS];
   for (const [site, list] of SITE_HIDING_SELECTORS) if (host && hostMatches(host, site)) selectors.push(...list);
-  return `${selectors.join(',')}{display:none !important}`;
+  return `${selectors.join(',')}{display:none !important}${covers}`;
 }
 
 /** What a blocked request was: an ad, or a tracker (analytics, social widgets, fingerprinting…). */
