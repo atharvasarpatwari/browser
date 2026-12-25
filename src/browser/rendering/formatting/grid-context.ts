@@ -750,20 +750,22 @@ export class GridFormattingContext {
       const trackStartX = colOffsets[p.columnStart - 1] ?? 0;
       const trackStartY = rowOffsets[p.rowStart - 1] ?? 0;
 
-      // Actual margin box size from laid-out box
-      const actualMarginBoxW = box.marginLeft + box.width + box.marginRight;
+      // Actual margin box size from laid-out box. An auto margin is 0 here: `justifySelf` places the item. Laid out, a
+      // `margin: 0 auto` item without a width had half the free space as its margin, and got it twice.
+      const { marginLeft, marginRight } = item;
+      const actualMarginBoxW = marginLeft + box.width + marginRight;
       const actualMarginBoxH = box.marginTop + box.height + box.marginBottom;
 
       const effectiveJustify = item.justifySelf === 'auto' ? justifyItems : item.justifySelf;
       switch (effectiveJustify) {
         case 'end':
-          item.colOffset = trackStartX + areaW - actualMarginBoxW + box.marginLeft;
+          item.colOffset = trackStartX + areaW - actualMarginBoxW + marginLeft;
           break;
         case 'center':
-          item.colOffset = trackStartX + (areaW - actualMarginBoxW) / 2 + box.marginLeft;
+          item.colOffset = trackStartX + (areaW - actualMarginBoxW) / 2 + marginLeft;
           break;
         default:
-          item.colOffset = trackStartX + box.marginLeft;
+          item.colOffset = trackStartX + marginLeft;
           break;
       }
 

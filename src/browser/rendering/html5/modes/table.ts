@@ -297,7 +297,7 @@ export function handleInRow(ctx: TreeBuilderContext, token: Token): void {
           ctx.generateImpliedEndTags();
           ctx.insertHTMLElement(token);
           ctx.setMode(Im.IN_CELL);
-          ctx.activeFormattingClearUpToMarker();
+          ctx.formattingElements.pushMarker(); // a <b> left open before the table is not opened again in its cells
           return;
         // §13.2.6.4.14: these (tr included) end the current row, then reprocess. `tr` was missing
         // (`table` stood in its place) and the scope check used the token's own tag, so a row

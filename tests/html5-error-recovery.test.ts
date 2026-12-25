@@ -700,7 +700,7 @@ describe('Error Recovery â€” Foster Parenting', () => {
   });
 
   it('should foster parent <p> before table', () => {
-    const r = parse('<p>x<table><tr><td>y</td></tr></table>');
+    const r = parse('<!DOCTYPE html><p>x<table><tr><td>y</td></tr></table>'); // without a doctype the table stays in the <p>
     const body = r.document.bodyElement!;
     const p = body.children.find((c): c is HtmlElement => (c as HtmlElement).tagName === 'p');
     expect(p).not.toBeNull();

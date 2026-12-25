@@ -1,3 +1,4 @@
+import { boxChildren } from '../rendering/dom-tree';
 import type { DomDocument, DomElement, DomNode, TextRun } from '../rendering/dom-tree';
 import type { FindBlock, FindRun, FindTextSource } from './find-in-page';
 
@@ -22,11 +23,14 @@ function collectBlocks(root: DomNode): FindBlock[] {
   const stack: DomNode[] = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
+    if (/^::(before|after)$/.test((node as DomElement).tagName ?? '')) continue; // generated text can't be found, as in Chrome
     if (node.nodeType === 'element') {
       const runs = (node as DomElement).layoutBox?.textRuns;
       if (runs && runs.length > 0) blocks.push({ runs: toFindRuns(runs) });
     }
-    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
+    // The boxes of the layout: text directly in a flexbox, a grid or a table is in a made-up one and couldn't be found.
+    const boxes = boxChildren(node);
+    for (let i = boxes.length - 1; i >= 0; i--) stack.push(boxes[i]!);
   }
   return blocks;
 }

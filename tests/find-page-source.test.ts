@@ -48,6 +48,16 @@ describe('createDomFindSource (against the real layout engine)', () => {
     expect(rects[1]!.x + rects[1]!.width).toBeCloseTo(rects[2]!.x, 5);
   });
 
+  it.each(['flex', 'grid', 'table', 'table-row'])('finds text directly in display: %s', (display) => {
+    const tree = new DomTree();
+    const page = tree.buildFromHtml(new HtmlParser().parse('<html><body><div id="t">some text <b id="b">bold</b> and more</div></body></html>').document);
+    tree.setComputedStyle(tree.getElementById('t')!, new Map([['display', display]]));
+    tree.setComputedStyle(tree.getElementById('b')!, new Map([['display', 'block']]));
+    new LayoutEngine().layout(page, tree, { viewportWidth: 800, viewportHeight: 600 });
+    const f = new FindInPage(createDomFindSource(() => page));
+    expect(['some text', 'bold', 'and more'].map((text) => f.find(text).total)).toEqual([1, 1, 1]);
+  });
+
   it('re-reads the live document each time', () => {
     let current: DomDocument | null = laidOut('<html><body><p>alpha page</p></body></html>');
     const f = new FindInPage(createDomFindSource(() => current));
@@ -73,6 +83,11 @@ describe('collectBlocks', () => {
     const blocks = collectBlocks(node);
     expect(blocks).toHaveLength(1);
     expect(blocks[0]!.runs[0]!.text).toBe('deep text');
+  });
+
+  it('leaves generated text out', () => {
+    const generated = el('::before', [], [{ text: 'generated', x: 0, y: 12.8, fontSize: 16 }]);
+    expect(collectBlocks(Object.assign(el('p'), { pseudoBefore: generated }))).toEqual([]);
   });
 
   it('estimates nothing for the last run on a line and measures the rest', () => {

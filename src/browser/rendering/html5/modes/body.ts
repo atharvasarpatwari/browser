@@ -15,6 +15,7 @@ import type { TreeBuilderContext } from './types';
 export function handleInBody(ctx: TreeBuilderContext, token: Token): void {
   switch (token.kind) {
     case 'text':
+      ctx.reconstructActiveFormattingElements();
       ctx.insertText(token);
       return;
     case 'comment':
@@ -291,7 +292,8 @@ function inBodyStartTag(ctx: TreeBuilderContext, token: Token): void {
 
     // Table
     case 'table': {
-      if (ctx.isInButtonScope('p')) {
+      // It ends the paragraph it is in, but not in quirks mode (no doctype).
+      if (ctx.document.doctype && ctx.isInButtonScope('p')) {
         ctx.closePElement();
       }
       ctx.insertHTMLElement(token);
@@ -504,6 +506,16 @@ function inBodyEndTag(ctx: TreeBuilderContext, token: Token): void {
       return;
     }
 
+    // With no paragraph open it makes an empty one: what is left of `<p>text<table>…</table></p>`.
+    case 'p': {
+      if (!ctx.isInButtonScope('p')) {
+        ctx.parseError(token);
+        ctx.insertHTMLElement({ ...token, attrs: new Map() });
+      }
+      ctx.closePElement();
+      return;
+    }
+
     // §13.2.6.4.7 lists button, dl and pre too; without them </button>, </dl> and </pre> closed
     // nothing, and everything after a <button> on a page was nested inside it.
     case 'address': case 'article': case 'aside': case 'blockquote':
@@ -511,7 +523,7 @@ function inBodyEndTag(ctx: TreeBuilderContext, token: Token): void {
     case 'div': case 'fieldset': case 'figcaption': case 'figure':
     case 'footer': case 'header': case 'hgroup':
     case 'hr': case 'listing': case 'main': case 'menu': case 'nav':
-    case 'ol': case 'p': case 'search': case 'section': case 'summary':
+    case 'ol': case 'search': case 'section': case 'summary':
     case 'ul': case 'button': case 'dl': case 'pre': {
       if (!ctx.isInScope(tag)) {
         ctx.parseError(token);

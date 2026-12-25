@@ -139,7 +139,7 @@ const PROPERTIES: Record<string, PropertyDef> = {
   // ── Tables ─────────────────────────────────────────────────────────────
   'caption-side':       { inherited: true,  initialValue: 'top' },
   'empty-cells':        { inherited: true,  initialValue: 'show' },
-  'table-layout':       { inherited: true,  initialValue: 'auto' },
+  'table-layout':       { inherited: false, initialValue: 'auto' }, // not inherited (CSS 2.2 §17.5.2): a table in a cell of a fixed one was fixed too
   'vertical-align':     { inherited: false, initialValue: 'baseline' }, // not inherited (CSS 2.2 §10.8.1): a <sup>'s children were raised again
 
   // ── Flexbox ────────────────────────────────────────────────────────────

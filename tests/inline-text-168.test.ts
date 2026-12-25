@@ -60,6 +60,10 @@ const CASES: Array<[string, string, (c: Ctx) => unknown]> = [
   ['min-height', '<p id="t" style="min-height:100px;margin:0">a</p>', (c) => c.box('t').height === 100],
   ['max-height clips box', '<p id="t" style="max-height:10px;overflow:hidden;margin:0;line-height:20px">a<br>b</p>', (c) => c.box('t').height === 10],
   ['tab in pre', '<pre style="margin:0">a\tb</pre>', (c) => { const b = c.text('b'); return b && b.x > 15; }], // a + 7 spaces to the 8-column stop
+  ['text on both sides of a block', '<div style="line-height:20px">one<div>two</div>three</div>', (c) => c.text('two')?.y === c.text('one')!.y + 20 && c.text('three')?.y === c.text('one')!.y + 40],
+  ['text directly in display: table', '<div style="display:table;line-height:20px">one<div style="display:table-cell">two</div>three</div>', (c) => c.text('one')?.x === 0 && c.text('two')!.x > 0 && c.text('three')!.x > c.text('two')!.x && c.text('three')!.y === c.text('one')!.y],
+  ['text directly in display: table-row', '<div style="display:table;line-height:20px"><div style="display:table-row">one<div style="display:table-cell">two</div>three</div></div>', (c) => c.text('one')?.x === 0 && c.text('two')!.x > 0 && c.text('three')!.x > c.text('two')!.x && c.text('three')!.y === c.text('one')!.y],
+  ['a no-break space is content', '<p id="t" style="margin:0;line-height:20px">&nbsp;</p><table style="border-spacing:0;line-height:20px"><tr><td id="u" style="padding:0">&nbsp;</td></tr></table>', (c) => c.box('t').height === 20 && c.box('u').height === 20 && c.box('u').width > 0],
   // Half-leading (CSS 2.2 §10.8.1): text sits in the middle of its line height. Its baseline was 0.8em from the
   // line's top whatever the line height, so Google's tabs and NPR's Donate label hugged the top of their boxes.
   ['tall line-height centres the text', '<p style="margin:0;font-size:12px;line-height:48px">abc</p>', (c) => { const t = c.text('abc'); return t && t.y >= 26 && t.y <= 30; }], // Chrome: 28
@@ -127,6 +131,19 @@ async function drawn(html: string) {
   }
   return { out, layout, domTree, r };
 }
+
+describe('a space that no longer fits in its line', () => {
+  it('hangs there: the words beside it are not one word', async () => {
+    const p = (width: number) => `<p style="margin:0;width:${width}px">aa <a>one</a> <a>two</a></p>`;
+    const wide = await drawn(p(300));
+    const one = wide.out.find((d) => d.what === 'one')!;
+    wide.r.dispose();
+    const { out, r } = await drawn(p(one.x + one.w + 0.1));
+    const y = (t: string) => Math.round(out.find((d) => d.what === t)!.y);
+    expect([y('one') - y('aa'), y('two') - y('aa')]).toEqual([0, 20]);
+    r.dispose();
+  });
+});
 
 describe('bold and italic text', () => {
   it('is painted in the font it was measured in', async () => {

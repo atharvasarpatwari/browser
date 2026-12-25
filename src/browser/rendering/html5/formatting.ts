@@ -7,7 +7,6 @@
  */
 
 import type { HtmlElement, MutableElement } from './dom';
-import { cloneElement, appendChild } from './dom';
 import { MARKER, FORMATTING_ELEMENTS } from './constants';
 
 type FormattingEntry = HtmlElement | typeof MARKER;
@@ -124,55 +123,16 @@ export class ActiveFormattingElements {
   }
 
   /**
-   * Reconstruct the active formatting elements (§13.2.6.4).
-   *
-   * Walks backwards from the end to find the first entry that is either:
-   *   - a marker, or
-   *   - an element in the stack of open elements
-   *
-   * Then walks forward from that point, cloning each element and pushing
-   * both the clone and a fresh open element onto their respective structures.
+   * Reconstruct the active formatting elements (§13.2.6.4): the last ones, back to a marker or one that is still open, are
+   * opened again. (It began after the first one that was not open, so nothing ever was: `<p><b>one</p>two` lost its bold.)
    */
   reconstruct(
     openElementsContains: (el: HtmlElement) => boolean,
     createAndInsert: (el: HtmlElement) => HtmlElement,
   ): void {
-    if (this.entries.length === 0) return;
-
-    // Find the first entry that doesn't need reconstruction
-    let entry: FormattingEntry | undefined;
-    let needReconstruction = false;
-
-    for (let i = this.entries.length - 1; i >= 0; i--) {
-      entry = this.entries[i];
-      if (entry === MARKER) {
-        needReconstruction = true;
-        break;
-      }
-      if (!openElementsContains(entry as HtmlElement)) {
-        needReconstruction = true;
-        break;
-      }
-      // Entry is in the stack, no reconstruction needed
-      return;
-    }
-
-    if (!needReconstruction) return;
-
-    // Start from the entry after the marker/not-in-stack entry
-    const startIdx = entry === MARKER
-      ? this.entries.length - 1
-      : this.entries.indexOf(entry!) + 1;
-
-    for (let i = startIdx; i < this.entries.length; i++) {
-      const entry2 = this.entries[i];
-      if (entry2 === MARKER) continue;
-      const original = entry2 as HtmlElement;
-      const clone = cloneElement(original) as unknown as HtmlElement;
-      this.entries[i] = clone;
-      const newEl = createAndInsert(clone);
-      this.entries[i] = newEl;
-    }
+    let i = this.entries.length;
+    while (i > 0 && this.entries[i - 1] !== MARKER && !openElementsContains(this.entries[i - 1] as HtmlElement)) i--;
+    for (; i < this.entries.length; i++) this.entries[i] = createAndInsert(this.entries[i] as HtmlElement);
   }
 }
 

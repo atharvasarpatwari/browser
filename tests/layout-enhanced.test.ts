@@ -224,7 +224,6 @@ describe('TableFormattingContext', () => {
       tableLayout: 'auto',
       borderCollapse: 'separate',
       borderSpacing: 0,
-      captionSide: 'top',
       availableWidth: 500,
       fontSize: 16,
     });

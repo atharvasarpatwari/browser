@@ -51,7 +51,7 @@ interface DomElement extends DomNode {
   pseudoAfter?: DomElement | null;
 }
 
-/** A node's children as boxes for layout and paint: its ::before, its DOM children, its ::after. */
+/** A node's children as boxes for layout and paint: its ::before, its DOM children, its ::after; and anonymous boxes, see WRAPPER. */
 function boxChildren(node: DomNode): readonly DomNode[] {
   const el = node as DomElement;
   // A closed <details> shows only its summary: its other elements are display:none (cascade), but
@@ -68,13 +68,8 @@ function boxChildren(node: DomNode): readonly DomNode[] {
   let kids: readonly DomNode[] = shadow ? shadow.children : node.children;
   if (kids.some(isSlot)) kids = kids.flatMap((c) => (isSlot(c) ? slotted(c as DomElement) : [c]));
   if (kids.some(isContents)) kids = kids.flatMap((c) => (isContents(c) ? boxChildren(c) : [c]));
-  if (isFlexOrGrid(el) && kids.some(isVisibleText)) kids = wrapTextRuns(el, kids);
-  if (!el.pseudoBefore && !el.pseudoAfter) return kids;
-  const out: DomNode[] = [];
-  if (el.pseudoBefore) out.push(el.pseudoBefore);
-  for (const c of kids) out.push(c);
-  if (el.pseudoAfter) out.push(el.pseudoAfter);
-  return out;
+  if (el.pseudoBefore || el.pseudoAfter) kids = [...(el.pseudoBefore ? [el.pseudoBefore] : []), ...kids, ...(el.pseudoAfter ? [el.pseudoAfter] : [])];
+  return wrapLoose(el, kids);
 }
 
 const isContents = (n: DomNode): boolean => n.nodeType === 'element' && (n as DomElement).computedStyle?.get('display') === 'contents';
@@ -110,54 +105,79 @@ function slotted(slot: DomElement): readonly DomNode[] {
   return assigned.length > 0 ? assigned : slot.children;
 }
 
-const isFlexOrGrid = (el: DomElement): boolean => /^(inline-)?(flex|grid)$/.test(el.computedStyle?.get('display') ?? '');
-const isVisibleText = (n: DomNode): boolean => n.nodeType === 'text' && /\S/.test((n as DomTextNode).text ?? '');
-
-const anonItems = new WeakMap<DomNode, DomElement>();
-const anonStyles = new WeakMap<ReadonlyMap<string, string>, Map<string, string>>();
+/** Text that takes room: not only spaces and line breaks (a no-break space does count). */
+const isVisibleText = (n: DomNode): boolean => n.nodeType === 'text' && /[^ \t\r\n\f]/.test((n as DomTextNode).text ?? '');
 
 /**
- * Each run of text directly inside a flex or grid container is wrapped in an anonymous block item
- * that inherits the container's style (CSS Flexbox §4, Grid §6); whitespace-only runs are dropped.
- * Flex and grid layout took element children only, so `<a style="display:flex">Label</a>` (pill
- * buttons, nav links, IANA's breadcrumb) painted no text at all.
+ * The anonymous box that a box of each display puts around a run of children that can't stand in it alone:
+ * text in a flex or grid container (CSS Flexbox §4, Grid §6), anything but its own parts in a table, a row group or a row,
+ * and parts of a table anywhere else (CSS 2.2 §17.2.1). Layout took element children only, so `<a style="display:flex">Label</a>`
+ * painted no text at all, and later the same went for `display: table` and for a row whose cells are blocks.
+ * ponytail: parts of a table inside an inline box still flow as inlines.
  */
-function wrapTextRuns(container: DomElement, kids: readonly DomNode[]): DomNode[] {
+const WRAPPER: ReadonlyMap<string, string> = new Map([
+  ...['flex', 'inline-flex', 'grid', 'inline-grid'].map((d) => [d, 'block'] as const),
+  ...['table', 'inline-table', 'table-row-group', 'table-header-group', 'table-footer-group', 'table-row'].map((d) => [d, 'table-cell'] as const),
+  ...['block', 'list-item', 'flow-root', 'inline-block', 'table-cell', 'table-caption'].map((d) => [d, 'table'] as const),
+]);
+
+/** Whether `child` needs the `wrapper` in a box of display `parent`. */
+function isLoose(child: DomNode, parent: string, wrapper: string): boolean {
+  if (child.nodeType !== 'element') return wrapper !== 'table' && isVisibleText(child);
+  const d = (child as DomElement).computedStyle?.get('display') ?? '';
+  if (d === 'none' || wrapper === 'block') return false;
+  if (wrapper === 'table') return d.startsWith('table-');
+  if (parent === 'table-row') return d !== 'table-cell';
+  return parent.endsWith('table') ? !d.startsWith('table-') : d !== 'table-row' && d !== 'table-cell'; // layout adds the row around a bare cell
+}
+
+/** The anonymous boxes of each display by the first node in them, and their styles by the container's: every walk gets the same box. */
+const ANONYMOUS = new Map(['block', 'table', 'table-cell'].map((display) => [display, {
+  boxes: new WeakMap<DomNode, DomElement>(), styles: new WeakMap<ReadonlyMap<string, string>, Map<string, string>>(),
+}]));
+
+/** The anonymous box of this display around `run`, children of `container`: it inherits the container's style. */
+function anonymousBox(display: string, container: DomElement, run: DomNode[]): DomElement {
+  const { boxes, styles } = ANONYMOUS.get(display)!;
+  let box = boxes.get(run[0]!);
+  if (!box) {
+    box = {
+      domId: `${run[0]!.domId}::${display}`, nodeType: 'element', parent: container, children: [], tagName: '::anonymous', attributes: new Map(),
+      computedStyle: null, usedStyle: null, layoutBox: null, imageData: null, naturalWidth: 0, naturalHeight: 0,
+      loadingState: 'none', willChange: null, _dirtyStyle: false, _dirtyLayout: true, _dirtyPaint: true,
+    } as unknown as DomElement;
+    boxes.set(run[0]!, box);
+  }
+  Object.assign(box, { parent: container, children: run });
+  const cs = container.computedStyle;
+  if (cs) {
+    let style = styles.get(cs);
+    if (!style) {
+      style = new Map();
+      for (const p of getInheritedProperties()) { const v = cs.get(p); if (v !== undefined) style.set(p, v); }
+      for (const [k, v] of cs) if (k.startsWith('--')) style.set(k, v);
+      style.set('display', display);
+      styles.set(cs, style);
+    }
+    box.computedStyle = style;
+  }
+  return box;
+}
+
+/** `kids` with each run of children that can't stand in `container` alone in an anonymous box. */
+function wrapLoose(container: DomElement, kids: readonly DomNode[]): readonly DomNode[] {
+  const parent = container.computedStyle?.get('display') ?? '';
+  const wrapper = WRAPPER.get(parent);
+  if (!wrapper || !kids.some((c) => isLoose(c, parent, wrapper))) return kids;
   const out: DomNode[] = [];
   let run: DomNode[] = [];
-  const flush = (): void => {
-    if (run.some(isVisibleText)) {
-      const first = run[0]!;
-      let item = anonItems.get(first);
-      if (!item) {
-        item = {
-          domId: `${first.domId}::anon`, nodeType: 'element', parent: container, children: [], tagName: '::anonymous', attributes: new Map(),
-          computedStyle: null, usedStyle: null, layoutBox: null, imageData: null, naturalWidth: 0, naturalHeight: 0,
-          loadingState: 'none', willChange: null, _dirtyStyle: false, _dirtyLayout: true, _dirtyPaint: true,
-        } as unknown as DomElement;
-        anonItems.set(first, item);
-      }
-      (item as { children: DomNode[] }).children = run;
-      const cs = container.computedStyle;
-      if (cs) {
-        let style = anonStyles.get(cs);
-        if (!style) {
-          style = new Map();
-          for (const p of getInheritedProperties()) { const v = cs.get(p); if (v !== undefined) style.set(p, v); }
-          for (const [k, v] of cs) if (k.startsWith('--')) style.set(k, v);
-          style.set('display', 'block');
-          anonStyles.set(cs, style);
-        }
-        item.computedStyle = style;
-      }
-      out.push(item);
-    }
-    run = [];
-  };
+  const flush = (): void => { if (run.length > 0) out.push(anonymousBox(wrapper, container, run)); run = []; };
   for (const c of kids) {
-    if (c.nodeType === 'text') { run.push(c); continue; }
-    flush();
-    out.push(c);
+    const boxless = c.nodeType === 'element' ? (c as DomElement).computedStyle?.get('display') === 'none' : !isVisibleText(c);
+    if (isLoose(c, parent, wrapper)) run.push(c);
+    // What has no box doesn't end a run. A space counts after text only, as in Chrome: not beside an element.
+    else if (boxless && run.length > 0) { if (wrapper !== 'table' && run[run.length - 1]!.nodeType === 'text') run.push(c); }
+    else { flush(); out.push(c); }
   }
   flush();
   return out;
@@ -196,7 +216,7 @@ interface LayoutBox {
   readonly marginTop: number;
   readonly marginRight: number;
   readonly marginBottom: number;
-  readonly marginLeft: number;
+  marginLeft: number;
   readonly paddingTop: number;
   readonly paddingRight: number;
   readonly paddingBottom: number;
@@ -657,6 +677,7 @@ class DomTree implements IDomTree {
 
   setLayoutBox(element: DomElement, box: LayoutBox): void {
     element.layoutBox = box;
+    element._dirtyPaint = true; // markSubtreeDirty() doesn't reach anonymous boxes: the frame that such a cell draws kept its old colour
   }
 
   getMutations(): readonly DomMutation[] {
@@ -922,5 +943,5 @@ class DomTree implements IDomTree {
   }
 }
 
-export { DomTree, boxChildren };
+export { DomTree, boxChildren, isVisibleText };
 export type { IDomTree, StyleScope, DomDocument, DomNode, DomElement, DomTextNode, DomMutation, DomMutationType, DomChange, LayoutBox, UsedStyle, TextRun };

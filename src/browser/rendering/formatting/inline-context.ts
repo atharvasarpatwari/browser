@@ -7,6 +7,9 @@ import { getTextMeasurer } from './text-measure';
 // INLINE FORMATTING CONTEXT
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Only what collapses (CSS Text §4.1). `trim()` and `\s` took no-break spaces too: `<p>&nbsp;</p>` had no line. */
+const BLANK = /^[ \t\n\r\f]*$/;
+
 /**
  * Represents the state of an inline formatting context being built.
  *
@@ -102,9 +105,10 @@ export class InlineFormattingContext {
     return { left, right: Math.max(left, right) };
   }
 
+  /** The room a line has. As in Chrome its content may be 1/64 px longer: what just fits must not wrap for the way fractions add up. */
   private getAvailableWidthAt(_y: number): number {
     const b = this.zoneBounds(this.currentLine.y);
-    return b.right - b.left;
+    return b.right - b.left + 1 / 64;
   }
 
   /**
@@ -188,8 +192,7 @@ export class InlineFormattingContext {
     // Whitespace-only text: under white-space:normal it collapses to one space, which is dropped
     // at the start of a line. It used to be dropped unless it was exactly " ", so a newline or
     // two spaces between inline elements lost the word space entirely.
-    const trimmed = text.trim();
-    if (trimmed.length === 0 && text !== '\u00A0' && !preserveWhitespace) {
+    if (!preserveWhitespace && BLANK.test(text)) {
       if (this.currentLine.usedWidth === 0) return;
       text = ' ';
     }
@@ -229,7 +232,7 @@ export class InlineFormattingContext {
       }
 
       // Is this a whitespace segment?
-      const isWhitespace = /^\s+$/.test(seg.text);
+      const isWhitespace = BLANK.test(seg.text);
 
       // Measure the text
       const ls = this.letterSpacing;
@@ -252,7 +255,9 @@ export class InlineFormattingContext {
       if (!noWrap && this.currentLine.usedWidth + segWidth > availWidth && this.currentLine.boxes.length > 0) {
         // We need to wrap. Try to find a good break point within this segment.
         if (isWhitespace) {
-          // Just drop the whitespace at the end of the line (CSS 2.2 §16.6.1)
+          // It hangs at the end of the line (CSS Text §4.1.3). Dropped, the word before it counted as joined to
+          // the next one: `<a>one</a> <a>two</a>` went to the next line as "onetwo".
+          this.pushTextSegment(seg.text, segWidth, fontSize, lineHeight, ff);
           continue;
         }
 
@@ -318,7 +323,7 @@ export class InlineFormattingContext {
     if (!last || !prevText) return false;
     if (findBreakOpportunities(prevText.slice(-1) + text[0]).some((o) => o.index === 1)) return false;
     let i = boxes.length;
-    while (i > 0 && boxes[i - 1]!.isAnonymous && boxes[i - 1]!.textContent && !/\s$/.test(boxes[i - 1]!.textContent!)) i--;
+    while (i > 0 && boxes[i - 1]!.isAnonymous && boxes[i - 1]!.textContent && !/[^\S\u00a0]$/.test(boxes[i - 1]!.textContent!)) i--;
     if (i === 0 || !boxes[i - 1]!.isAnonymous) return true; // no space to break at: overflow
     const moved = boxes.splice(i);
     this.startNewLine();
@@ -456,7 +461,7 @@ export class InlineFormattingContext {
     let used = line.usedWidth;
     for (let i = line.boxes.length - 1; i >= 0; i--) {
       const b = line.boxes[i]!;
-      if (b.textContent === undefined || b.textContent.trim() !== '') break;
+      if (b.textContent === undefined || !BLANK.test(b.textContent)) break;
       used -= b.box.width;
     }
     const free = lineWidth - used;

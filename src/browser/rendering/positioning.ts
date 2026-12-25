@@ -243,7 +243,7 @@ function resolveInset(
  * `absolute` / `fixed`: box is out of flow. Position against the padding
  * box of its containing block, using whichever of top/right/bottom/left
  * are set. If both start+end on an axis are set and width/height are auto,
- * the box is stretched, unless it is `sized` already (an image).
+ * the box is stretched, unless it is `sized` already (an image, a table).
  *
  * Mutates box.x, box.y, box.width, box.height in place.
  */

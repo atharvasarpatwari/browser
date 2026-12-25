@@ -1548,6 +1548,7 @@ function presentationalHints(element: StyleableElement): Map<string, string> {
  */
 let quirksMode = false;
 export function setQuirksMode(quirks: boolean): void { quirksMode = quirks; }
+export function inQuirksMode(): boolean { return quirksMode; }
 
 /** Returns user-agent default declarations for a given element tag. */
 export function getUserAgentDefaults(
@@ -1696,9 +1697,11 @@ export function getUserAgentDefaults(
       break;
 
     case 'table':
-      // border-collapse defaults to separate (HTML §15.3.8): `collapse` here meant border-spacing
-      // never applied to any table.
+      // HTML §15.3.8. `separate` is set, not only the initial value: a table in a cell of a collapsed table inherited
+      // `collapse`, and lost the room between its cells.
+      styles.set('border-collapse', 'separate');
       styles.set('border-spacing', '2px');
+      styles.set('text-indent', '0px');
       break;
     case 'thead': case 'tbody': case 'tfoot': case 'tr':
       // HTML §15.3.8: cells inherit middle alignment through their rows (they were top-aligned).
@@ -2317,6 +2320,16 @@ export function computeComputedStyles(
     const d = computed.get('display') ?? 'inline';
     const blockified = BLOCKIFY[d];
     if (blockified) computed.set('display', blockified);
+  }
+  // HTML §15.3.8, `!important` there: a <form> straight in a table has no box. The parser put its fields in the cells.
+  if (/^form$/i.test(element.tagName) && /^(table|thead|tbody|tfoot|tr)$/i.test(element.parent?.tagName ?? '')) computed.set('display', 'none');
+  // <center> centres a table, not the text in it: the cells inherited its alignment.
+  if (/^table$/i.test(element.tagName) && /^-(webkit|moz)-/.test(computed.get('text-align') ?? '')) computed.set('text-align', 'start');
+  // Fixed layout is for a table with a width of its own (CSS 2.2 §17.5.2.1), not one that a flex or grid container gives it.
+  if (computed.get('table-layout') === 'fixed' && (computed.get('width') ?? 'auto') === 'auto') computed.set('table-layout', 'auto');
+  // A table with collapsed borders has no padding (CSS 2.2 §17.6.2).
+  if (computed.get('border-collapse') === 'collapse' && /^(inline-)?table$/.test(computed.get('display') ?? '')) {
+    for (const side of ['top', 'right', 'bottom', 'left']) computed.set(`padding-${side}`, '0px');
   }
 
   // CSS Sizing 3 §3.2: in the block axis, min-content / max-content / fit-content heights behave as their
