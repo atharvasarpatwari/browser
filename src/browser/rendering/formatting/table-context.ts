@@ -12,6 +12,9 @@ export interface TableCell {
   /** Measured min-content / max-content border-box widths (auto layout, CSS 2.2 §17.5.2.2). */
   minContent?: number;
   maxContent?: number;
+  /** Its padding and borders, across and down: a content-box `width` or `height` leaves them out. */
+  frameX?: number;
+  frameY?: number;
 }
 
 export interface TableRow {
@@ -21,6 +24,10 @@ export interface TableRow {
   height: number;
   element?: DomElement;
   group?: DomElement;
+  /** It or a cell of it has a height in px: other rows grow first. */
+  fixed?: boolean;
+  /** The share of the table's height that it or a cell of it asks for. */
+  percent?: number;
 }
 
 export interface ResolvedColumn {
@@ -29,6 +36,12 @@ export interface ResolvedColumn {
   finalWidth: number;
   /** Has a specified width (a cell's or a <col>'s): spare width goes to the others first. */
   fixed?: boolean;
+  /** The share of the table's width that a cell or a <col> asks for. */
+  percent?: number;
+  /** In a fixed layout: the padding and borders on top of `percent`. */
+  frame?: number;
+  /** Only cells over several columns cross it (`colspan="100"`): it has no width and no spacing. */
+  merged?: boolean;
 }
 
 export type TableLayoutType = 'auto' | 'fixed';
@@ -37,11 +50,16 @@ export interface TableFormattingContextOptions {
   tableLayout: TableLayoutType;
   borderCollapse: 'separate' | 'collapse';
   borderSpacing: number;
-  captionSide: 'top' | 'bottom';
   availableWidth: number;
   fontSize: number;
   /** `width: auto`: the table shrinks to its columns' max-content when that fits. */
   autoWidth?: boolean;
+  /** The table is never narrower: its `min-width`, or the widest word of a caption. */
+  minWidth?: number;
+  /** Its rows grow to this height: the table's `height`. */
+  minHeight?: number;
+  /** Whether a `width: 10%` cell makes an auto-width table ten times as wide as itself. Not where a cell or flex item is measured. */
+  scalePercents?: boolean;
 }
 
 export function classifyTableChild(display: string): 'caption' | 'col-group' | 'col' | 'row-group' | 'row' | 'cell' | null {
@@ -58,73 +76,43 @@ export function classifyTableChild(display: string): 'caption' | 'col-group' | '
   }
 }
 
-export function generateAnonymousTableBoxes(children: DomNode[]): DomNode[] {
+const roleOf = (node: DomNode) => (node.nodeType === 'element' ? classifyTableChild((node as DomElement).computedStyle?.get('display') ?? 'inline') : null);
+
+/** The rows among `children`, and an anonymous one around each run of cells that has none (CSS 2.2 §17.2.1). */
+export function tableRows(children: readonly DomNode[]): DomElement[] {
+  const rows: DomElement[] = [];
+  let bare: DomElement | null = null;
+  for (const node of children) {
+    const role = roleOf(node);
+    if (role === 'row') { rows.push(node as DomElement); bare = null; }
+    else if (role === 'cell') {
+      if (!bare) rows.push(bare = createAnonymousElement('table-row', `anon-row-${rows.length}`));
+      bare.children.push(node);
+    }
+  }
+  return rows;
+}
+
+/**
+ * A table's captions, columns and row groups, with a group around each run of rows and cells that has none.
+ * `boxChildren` has put everything else into anonymous cells.
+ */
+export function generateAnonymousTableBoxes(children: readonly DomNode[]): DomNode[] {
   const result: DomNode[] = [];
-  let lastRowGroup: DomElement | null = null;
-  let lastRow: DomElement | null = null;
-  let lastAnonCell: DomElement | null = null;
-  let i = 0;
-
-  function anonCell(): DomElement {
-    if (lastAnonCell) return lastAnonCell;
-    const cell = createAnonymousElement('table-cell', 'anon-cell-' + i);
-    ensureRow().children.push(cell);
-    lastAnonCell = cell;
-    return cell;
+  let loose: DomNode[] = [];
+  const flush = (): void => {
+    if (loose.length === 0) return;
+    const group = createAnonymousElement('table-row-group', `anon-group-${result.length}`);
+    group.children.push(...tableRows(loose));
+    result.push(group);
+    loose = [];
+  };
+  for (const node of children) {
+    const role = roleOf(node);
+    if (role === 'row' || role === 'cell') loose.push(node);
+    else if (role !== null) { flush(); result.push(node); }
   }
-
-  function ensureRow(): DomElement {
-    if (lastRow) return lastRow;
-    lastAnonCell = null;
-    const row = createAnonymousElement('table-row', 'anon-row-' + i);
-    if (!lastRowGroup) {
-      lastRowGroup = createAnonymousElement('table-row-group', 'anon-group-' + i);
-      result.push(lastRowGroup);
-    }
-    lastRowGroup.children.push(row);
-    lastRow = row;
-    return row;
-  }
-
-  while (i < children.length) {
-    const node = children[i];
-    if (node.nodeType === 'text') {
-      // Text directly in a table goes into an anonymous cell; whitespace between boxes doesn't.
-      if (((node as { text?: string }).text ?? '').trim()) anonCell().children.push(node);
-      i++;
-      continue;
-    }
-    if (node.nodeType !== 'element') { i++; continue; }
-    const el = node as DomElement;
-    const display = el.computedStyle?.get('display') ?? 'inline';
-    const role = classifyTableChild(display);
-
-    if (role !== null) lastAnonCell = null;
-    if (role === 'caption' || role === 'col-group' || role === 'col') {
-      lastRowGroup = null;
-      lastRow = null;
-      result.push(node);
-    } else if (role === 'row-group') {
-      lastRowGroup = el;
-      lastRow = null;
-      result.push(node);
-    } else if (role === 'row') {
-      lastRow = el;
-      if (!lastRowGroup) {
-        lastRowGroup = createAnonymousElement('table-row-group', 'anon-group-' + i);
-        result.push(lastRowGroup);
-      }
-      lastRowGroup.children.push(node);
-    } else if (role === 'cell') {
-      const row = ensureRow();
-      row.children.push(node);
-    } else {
-      // Anything else (a <figure>'s <a><img>) is wrapped in an anonymous cell (CSS 2.2 §17.2.1).
-      // It went straight into the row, where only cells are laid out, so it vanished.
-      anonCell().children.push(node);
-    }
-    i++;
-  }
+  flush();
   return result;
 }
 
@@ -155,37 +143,63 @@ function createAnonymousElement(tagName: string, domId: string): DomElement {
   };
 }
 
+const sum = (values: readonly number[]): number => values.reduce((s, v) => s + v, 0);
+
+/**
+ * `target` shared out over columns, as Chrome does it (CSS Tables 3 §4.4): each gets its least width, then its percentage,
+ * then its specified width, then the width of its longest line, and the step that goes past `target` is taken in part.
+ * What is left after them goes to the auto columns, else to the specified ones (`growFixed`), else to the percentages.
+ */
+function shareWidth(columns: readonly ResolvedColumn[], target: number, growFixed: boolean): number[] {
+  const step = (width: (c: ResolvedColumn) => number, percents = true): number[] =>
+    columns.map((c) => (percents && c.percent !== undefined ? Math.max(c.minWidth, c.percent / 100 * target) : width(c)));
+  const least = (c: ResolvedColumn): number => c.minWidth;
+  const steps = [step(least, false), step(least), step((c) => (c.fixed ? c.maxWidth : c.minWidth)), step((c) => c.maxWidth)];
+  for (const [i, widths] of steps.entries()) {
+    if (sum(widths) < target) continue;
+    const before = steps[i - 1];
+    if (!before) return widths;
+    const part = (target - sum(before)) / (sum(widths) - sum(before));
+    return widths.map((w, k) => before[k]! + (w - before[k]!) * part);
+  }
+  const auto = columns.filter((c) => c.percent === undefined && !c.fixed);
+  const fixed = growFixed ? columns.filter((c) => c.percent === undefined && c.fixed) : [];
+  const takers = auto.length > 0 ? auto : fixed.length > 0 ? fixed : columns.filter((c) => c.percent !== undefined);
+  const weight = (c: ResolvedColumn): number => c.percent ?? c.maxWidth;
+  const free = target - sum(steps[3]!), total = sum(takers.map(weight));
+  return steps[3]!.map((w, k) => w + (takers.includes(columns[k]!) ? free * (total > 0 ? weight(columns[k]!) / total : 1 / takers.length) : 0));
+}
+
 export class TableFormattingContext {
   private options: TableFormattingContextOptions;
   private rows: TableRow[] = [];
   private columns: ResolvedColumn[] = [];
-  private captions: DomElement[] = [];
   private totalWidth = 0;
   private totalHeight = 0;
+  /** The room between its cells, and around them: none without columns. */
+  spacing = 0;
+  private resolveLength: (value: string, fontSize: string) => number = () => 0;
 
   constructor(options: TableFormattingContextOptions) {
     this.options = options;
   }
 
-  addCaptions(elements: DomElement[]): void {
-    this.captions.push(...elements);
+  /** Widths from <col>/<colgroup> elements, by column index. */
+  private specifiedColumnWidths = new Map<number, string>();
+
+  setColumnWidth(index: number, width: string): void {
+    this.makeColumns(index + 1); // it is a column even if no cell is in it
+    this.specifiedColumnWidths.set(index, width);
   }
 
-  /** Widths from <col>/<colgroup> elements, by column index. */
-  private specifiedColumnWidths = new Map<number, number>();
-
-  setColumnWidth(index: number, px: number): void {
-    this.specifiedColumnWidths.set(index, px);
+  private makeColumns(count: number): void {
+    while (this.columns.length < count) this.columns.push({ minWidth: 0, maxWidth: 0, finalWidth: 0, merged: true });
   }
 
   addRow(cells: TableCell[], element?: DomElement, group?: DomElement): void {
     for (const cell of cells) cell.row = this.rows.length;
     this.rows.push({ cells, y: 0, height: 0, element, group });
-    for (const cell of cells) {
-      while (this.columns.length < cell.col + cell.colspan) {
-        this.columns.push({ minWidth: 0, maxWidth: Infinity, finalWidth: 0 });
-      }
-    }
+    for (const cell of cells) this.makeColumns(cell.col + cell.colspan);
   }
 
   getRows(): readonly TableRow[] {
@@ -196,236 +210,189 @@ export class TableFormattingContext {
     return this.columns;
   }
 
-  getCaptions(): readonly DomElement[] {
-    return this.captions;
-  }
-
-  resolve(
-    resolveLength: (value: string, fallback: string) => number,
-  ): void {
-    if (this.rows.length === 0) return;
-
-    const colCount = this.columns.length;
-    if (colCount === 0) return;
-
-    for (let c = 0; c < colCount; c++) {
-      const w = this.specifiedColumnWidths.get(c);
-      this.columns[c] = w !== undefined ? { minWidth: w, maxWidth: w, finalWidth: 0, fixed: true } : { minWidth: 0, maxWidth: 0, finalWidth: 0 };
-    }
-
-    for (const row of this.rows) {
-      for (const cell of row.cells) {
-        const cellStyle = cell.element.computedStyle ?? new Map();
-        const rawW = cellStyle.get('width');
-        let cellMin = 0;
-        let cellMax = 0;
-        if (rawW && rawW !== 'auto') {
-          cellMin = resolveLength(rawW, '0');
-          cellMax = cellMin;
-        } else {
-          // Measured content widths; every auto cell used to be 40 px min / the full width max,
-          // so columns were shared out regardless of what they held.
-          cellMin = cell.minContent ?? 40;
-          cellMax = Math.max(cellMin, cell.maxContent ?? this.options.availableWidth);
-        }
-        const col = cell.col;
-        const span = cell.colspan;
-        if (span <= 1) {
-          const column = this.columns[col]!;
-          if (rawW && rawW !== 'auto') {
-            // A specified width fixes the column (the widest specification wins).
-            column.minWidth = column.fixed ? Math.max(column.minWidth, cellMin) : Math.max(cellMin, cell.minContent ?? 0);
-            column.maxWidth = Math.max(column.minWidth, column.fixed ? column.maxWidth : 0);
-            column.fixed = true;
-          } else if (!column.fixed) {
-            column.minWidth = Math.max(column.minWidth, cellMin);
-            column.maxWidth = Math.max(column.maxWidth, cellMax);
-          } else {
-            column.minWidth = Math.max(column.minWidth, cellMin);
-            column.maxWidth = Math.max(column.maxWidth, column.minWidth);
-          }
-        } else {
-          const perCol = cellMin / span;
-          for (let s = 0; s < span && col + s < colCount; s++) {
-            this.columns[col + s].minWidth = Math.max(this.columns[col + s].minWidth, perCol);
-          }
-        }
-      }
-    }
-
-    const spacing = this.options.borderCollapse === 'separate' ? this.options.borderSpacing : 0;
-    const totalSpacing = spacing * (colCount + 1);
-    const availForCols = Math.max(0, this.options.availableWidth - totalSpacing);
-    const totalMin = this.columns.reduce((s, c) => s + c.minWidth, 0);
-    const totalMax = this.columns.reduce((s, c) => s + c.maxWidth, 0);
-
-    if (this.options.tableLayout === 'fixed') {
-      // Fixed layout (CSS 2.2 §17.5.2.1): specified columns keep their width, the rest share what
-      // is left equally. Content doesn't count (it widened empty-looking columns before).
-      const fixedAvail = Math.max(0, this.options.availableWidth);
-      for (const col of this.columns) col.finalWidth = col.fixed ? col.minWidth : 0;
-      const used = this.columns.reduce((s, c) => s + c.finalWidth, 0);
-      const remaining = Math.max(0, fixedAvail - used - totalSpacing);
-      const open = this.columns.filter((c) => !c.fixed);
-      const takers = open.length > 0 ? open : this.columns;
-      if (remaining > 0) for (const col of takers) col.finalWidth += remaining / takers.length;
-    } else {
-      if (totalMin >= availForCols) {
-        for (const col of this.columns) {
-          col.finalWidth = col.minWidth;
-        }
-      } else if (this.options.autoWidth && totalMax <= availForCols) {
-        // An auto-width table whose content fits is as wide as its content (a small table no
-        // longer stretches across the page).
-        for (const col of this.columns) {
-          col.finalWidth = col.maxWidth;
-        }
-      } else {
-        const excess = availForCols - totalMin;
-        // Spare width goes to auto columns, not to ones with a specified width (CSS 2.2
-        // §17.5.2.2): a `width:100px` cell's column grew to 246px beside a one-word column.
-        const auto = this.columns.filter((c) => !c.fixed);
-        if (auto.length > 0 && auto.length < this.columns.length) {
-          const room = availForCols - this.columns.reduce((s, c) => s + (c.fixed ? c.minWidth : 0), 0);
-          const autoMin = auto.reduce((s, c) => s + c.minWidth, 0);
-          const autoMax = auto.reduce((s, c) => s + Math.max(c.maxWidth, c.minWidth), 0);
-          for (const col of this.columns) {
-            if (col.fixed) { col.finalWidth = col.minWidth; continue; }
-            const share = autoMax > autoMin ? (Math.max(col.maxWidth, col.minWidth) - col.minWidth) / (autoMax - autoMin) : 1 / auto.length;
-            col.finalWidth = col.minWidth + Math.max(0, room - autoMin) * share;
-          }
-          this.totalWidth = this.columns.reduce((s, c) => s + c.finalWidth, 0) + totalSpacing;
-          this.finishRows(resolveLength, spacing, colCount);
-          return;
-        }
-        const distributable = this.columns.filter(c => c.maxWidth > c.minWidth);
-        if (distributable.length === 0) {
-          const equalShare = excess / colCount;
-          for (const col of this.columns) {
-            col.finalWidth = col.minWidth + equalShare;
-          }
-        } else {
-          const distributableMax = distributable.reduce((s, c) => s + (c.maxWidth - c.minWidth), 0);
-          for (const col of this.columns) {
-            if (col.maxWidth > col.minWidth) {
-              const ratio = (col.maxWidth - col.minWidth) / distributableMax;
-              col.finalWidth = col.minWidth + excess * ratio;
-            } else {
-              col.finalWidth = col.minWidth;
-            }
-          }
-        }
-      }
-    }
-
-    this.totalWidth = this.columns.reduce((s, c) => s + c.finalWidth, 0) + totalSpacing;
-    this.finishRows(resolveLength, spacing, colCount);
-  }
-
-  private finishRows(resolveLength: (value: string, fallback: string) => number, spacing: number, colCount: number): void {
-    for (const row of this.rows) {
-      let rowHeight = 0;
-      for (const cell of row.cells) {
-        const cellStyle = cell.element.computedStyle ?? new Map();
-        let cellW = 0;
-        for (let s = 0; s < cell.colspan && cell.col + s < colCount; s++) {
-          cellW += this.columns[cell.col + s].finalWidth;
-        }
-        cellW += spacing * (cell.colspan - 1);
-        cell.contentWidth = Math.max(0, cellW);
-        const rawH = cellStyle.get('height');
-        if (rawH && rawH !== 'auto') {
-          cell.contentHeight = resolveLength(rawH, '0');
-        } else {
-          cell.contentHeight = 20;
-        }
-        rowHeight = Math.max(rowHeight, cell.contentHeight);
-      }
-      row.height = rowHeight;
-      this.totalHeight += rowHeight + spacing;
-    }
+  /** A size in a style: px with the `frame` of a content box, or a percentage. Neither for `auto` and what counts as it. */
+  private size(style: ReadonlyMap<string, string> | null | undefined, prop: string, frame: number): { px?: number; percent?: number } {
+    const v = style?.get(prop)?.trim();
+    if (!v || v === 'auto' || v === 'none') return {};
+    const percent = /^([\d.]+)%$/.exec(v);
+    if (percent) return Number(percent[1]) > 0 ? { percent: Number(percent[1]) } : {};
+    if (/%|content/.test(v)) return {};
+    return { px: this.resolveLength(v, style?.get('font-size') ?? '') + (style?.get('box-sizing') === 'border-box' ? 0 : frame) };
   }
 
   /**
-   * Lays out captions and cells. `layoutCell` may return the height the content took: rows grow
-   * to their tallest cell and `stretchCell` gives every cell that height. Rows were fixed at 20px
-   * (or the CSS height), so taller content overflowed onto what followed, and captions were laid
-   * out at the columns' width: 0 for a table with none (Wikipedia's <figure>), one word a line.
+   * What a cell asks of its columns (CSS Tables 3 §4.1). Its width was a must, and it was taken as the border box: beside
+   * Chrome every `td { width: 100px; padding: 10px }` was 20px too narrow, and two wide ones ran off the page.
+   */
+  private asks(cell: TableCell): { min: number; max: number; percent?: number; fixed: boolean; frame: number } {
+    const style = cell.element.computedStyle, frame = cell.frameX ?? 0;
+    const { px, percent } = this.size(style, 'width', frame);
+    const most = this.size(style, 'max-width', frame).px ?? Infinity;
+    const min = Math.min(most, Math.max(cell.minContent ?? 0, this.size(style, 'min-width', frame).px ?? 0));
+    return { min, max: Math.max(min, Math.min(most, px ?? cell.maxContent ?? 0)), percent, fixed: px !== undefined, frame: style?.get('box-sizing') === 'border-box' ? 0 : frame };
+  }
+
+  /** The widths of the columns and the table. `resolveLength` gets a length and the font size that its `em` stands for. */
+  resolve(resolveLength: (value: string, fontSize: string) => number): void {
+    this.resolveLength = resolveLength;
+    const { autoWidth, availableWidth, borderCollapse, borderSpacing, minWidth = 0 } = this.options;
+    const fixedLayout = this.options.tableLayout === 'fixed' && !autoWidth;
+    for (const [i, width] of this.specifiedColumnWidths) {
+      const { px, percent } = this.size(new Map([['width', width]]), 'width', 0);
+      if (px === undefined && percent === undefined) continue;
+      Object.assign(this.columns[i]!, { maxWidth: px ?? 0, fixed: px !== undefined, percent, merged: false });
+    }
+    const gap = borderCollapse === 'separate' ? borderSpacing : 0;
+    if (fixedLayout) this.askFixed(gap); else this.askAuto(gap);
+
+    const live = this.columns.filter((c) => !c.merged);
+    this.spacing = live.length > 0 ? gap : 0;
+    const gaps = live.length > 0 ? gap * (live.length + 1) : 0;
+    const room = availableWidth - gaps;
+    const percents = sum(live.map((c) => c.percent ?? 0));
+    let most = sum(live.map((c) => c.maxWidth));
+    if (percents > 0 && this.options.scalePercents !== false) {
+      // Wide enough for each percentage to hold its column, and for the rest to hold the others.
+      const others = sum(live.map((c) => (c.percent === undefined ? c.maxWidth : 0)));
+      if (others > 0) most = Math.max(most, percents < 100 ? others * 100 / (100 - percents) : Infinity);
+      for (const c of live) if (c.percent) most = Math.max(most, c.maxWidth * 100 / c.percent);
+    }
+    const target = Math.max(sum(live.map((c) => c.minWidth)), minWidth - gaps, autoWidth ? Math.min(room, most) : room, 0);
+    const widths = fixedLayout ? this.shareFixed(live, target) : shareWidth(live, target, true);
+    live.forEach((c, i) => { c.finalWidth = widths[i]!; });
+    this.totalWidth = live.length > 0 ? sum(widths) + gaps : target;
+  }
+
+  private askAuto(gap: number): void {
+    const cols = this.columns, cells = this.rows.flatMap((row) => row.cells);
+    const under = (cell: TableCell): ResolvedColumn[] => cols.slice(cell.col, cell.col + cell.colspan);
+    const over = cells.filter((cell) => cell.colspan > 1);
+    for (const cell of over) if (under(cell).every((c) => c.merged)) cols[cell.col]!.merged = false;
+    over.sort((a, b) => a.colspan - b.colspan || a.col - b.col);
+    for (const cell of cells) {
+      if (cell.colspan > 1) continue;
+      const col = cols[cell.col]!, ask = this.asks(cell);
+      if (ask.fixed && !col.fixed) col.maxWidth = 0; // a specified width beats what the other cells of the column hold
+      if (ask.fixed || !col.fixed) col.maxWidth = Math.max(col.maxWidth, ask.max);
+      col.fixed = col.fixed || ask.fixed;
+      col.minWidth = Math.max(col.minWidth, ask.min);
+      col.maxWidth = Math.max(col.maxWidth, col.minWidth);
+      if (ask.percent !== undefined) col.percent = Math.max(col.percent ?? 0, ask.percent);
+      col.merged = false;
+    }
+    for (const cell of over) {
+      const own = under(cell).filter((c) => !c.merged), ask = this.asks(cell), gaps = gap * (own.length - 1);
+      const open = own.filter((c) => c.percent === undefined);
+      const percent = (ask.percent ?? 0) - sum(own.map((c) => c.percent ?? 0));
+      if (percent > 0) {
+        const total = sum(open.map((c) => c.maxWidth));
+        for (const c of open) c.percent = percent * (total > 0 ? c.maxWidth / total : 1 / open.length);
+      }
+      shareWidth(own, ask.min - gaps, true).forEach((w, i) => { own[i]!.minWidth = Math.max(own[i]!.minWidth, w); });
+      shareWidth(own, ask.max - gaps, ask.fixed).forEach((w, i) => { own[i]!.maxWidth = Math.max(own[i]!.minWidth, own[i]!.maxWidth, w); });
+    }
+    let left = 100;
+    for (const c of cols) if (c.percent !== undefined) left -= c.percent = Math.min(c.percent, left);
+  }
+
+  /** Fixed layout (CSS 2.2 §17.5.2.1): <col>s and the cells of the first row say how wide, never what is in them. */
+  private askFixed(gap: number): void {
+    for (const c of this.columns) c.merged = false;
+    for (const cell of this.rows[0]?.cells ?? []) {
+      const ask = this.asks(cell);
+      for (const col of this.columns.slice(cell.col, cell.col + cell.colspan)) {
+        if (col.fixed || col.percent !== undefined) continue;
+        if (ask.percent !== undefined) Object.assign(col, { percent: ask.percent / cell.colspan, frame: ask.frame / cell.colspan });
+        else if (ask.fixed) Object.assign(col, { fixed: true, maxWidth: Math.max(0, ask.max - gap * (cell.colspan - 1)) / cell.colspan });
+      }
+    }
+    for (const c of this.columns) if (c.fixed) c.minWidth = c.maxWidth;
+    const percents = sum(this.columns.map((c) => c.percent ?? 0));
+    if (percents > 100) for (const c of this.columns) if (c.percent !== undefined) c.percent *= 100 / percents;
+  }
+
+  /** The columns without a width share the rest equally; without any, the others grow in proportion. */
+  private shareFixed(columns: readonly ResolvedColumn[], target: number): number[] {
+    const sized = (c: ResolvedColumn): boolean => c.percent === undefined && !!c.fixed && c.maxWidth > 0;
+    const fixed = sum(columns.map((c) => (sized(c) ? c.maxWidth : 0)));
+    const percent = (c: ResolvedColumn): number => (c.percent === undefined ? 0 : c.percent / 100 * target + (c.frame ?? 0));
+    const percents = sum(columns.map(percent));
+    const open = columns.filter((c) => c.percent === undefined && !sized(c)).length;
+    const shrink = percents > target - fixed || (open === 0 && fixed === 0) ? (target - fixed) / (percents || 1) : 1;
+    const rest = target - percents * shrink;
+    return columns.map((c) => (c.percent !== undefined ? percent(c) * shrink
+      : sized(c) ? c.maxWidth * (open === 0 ? rest / fixed : 1) : (rest - fixed) / open));
+  }
+
+  /**
+   * Lays out the cells, each once; then rows get their heights (CSS 2.2 §17.5.3), and the cells stretch over them and move
+   * where the rows above have grown. `layoutCell` returns the height that the cell's content took.
    */
   layoutCells(
     contentX: number,
     contentY: number,
-    layoutCell: (cell: DomElement, x: number, y: number, w: number, h: number) => number | void,
+    layoutCell: (cell: DomElement, x: number, y: number, w: number) => number | void,
     stretchCell?: (cell: DomElement, h: number) => void,
     moveCell?: (cell: DomElement, dy: number) => void,
   ): void {
-    const spacing = this.options.borderCollapse === 'separate' ? this.options.borderSpacing : 0;
-    const captionWidth = this.totalWidth > 0 ? this.totalWidth : this.options.availableWidth;
-    let y = contentY;
-    // caption-side is the caption's own (inherited) property: Wikipedia sets `bottom` on <figcaption>.
-    const sideOf = (cap: DomElement): string => cap.computedStyle?.get('caption-side') ?? this.options.captionSide;
-    const captions = (side: string): void => {
-      for (const cap of this.captions) {
-        if (sideOf(cap) !== side) continue;
-        const h = layoutCell(cap, contentX, y, captionWidth, 20);
-        y += (typeof h === 'number' ? h : 20) + spacing;
-      }
+    const { spacing, rows } = this;
+    const top = contentY + spacing;
+    const xs = [contentX + spacing];
+    for (const c of this.columns) xs.push(xs[xs.length - 1]! + (c.merged ? 0 : c.finalWidth + spacing));
+    // A box's own height counts for its rows, like its content.
+    const ask = (row: TableRow, style: ReadonlyMap<string, string> | null | undefined, frame: number): number => {
+      const { px, percent } = this.size(style, 'height', frame);
+      if (px !== undefined) row.fixed = true;
+      if (percent !== undefined) row.percent = Math.max(row.percent ?? 0, percent);
+      return px ?? 0;
     };
-    captions('top');
-    y += spacing;
-
-    // Cells sit at their column's x (a running offset put a cell after a rowspan in the spanned
-    // column), are laid out once at the first row's y, then moved to their row once every row's
-    // height is known: a rowspan cell stretches over its rows and grows the last if it needs to.
-    const cols = this.columns;
-    const colX = (c: number): number => {
-      let x = contentX + spacing;
-      for (let i = 0; i < c && i < cols.length; i++) x += cols[i]!.finalWidth + spacing;
-      return x;
-    };
-    const spanWidth = (cell: TableCell): number => {
-      let w = spacing * (cell.colspan - 1);
-      for (let s2 = 0; s2 < cell.colspan && cell.col + s2 < cols.length; s2++) w += cols[cell.col + s2]!.finalWidth;
-      return Math.max(0, w);
-    };
-    const top = y;
-    const heights = new Map<TableCell, number>();
-    for (const row of this.rows) {
+    const over: { cell: TableCell; height: number }[] = [];
+    let y = top;
+    for (const row of rows) {
+      row.y = y;
+      row.height = ask(row, row.element?.computedStyle, 0);
       for (const cell of row.cells) {
-        const h = layoutCell(cell.element, colX(cell.col), top, spanWidth(cell), Math.max(0, cell.contentHeight));
-        heights.set(cell, typeof h === 'number' ? h : cell.contentHeight);
+        const laid = layoutCell(cell.element, xs[cell.col]!, y, Math.max(0, xs[cell.col + cell.colspan]! - spacing - xs[cell.col]!));
+        const spans = cell.rowspan > 1;
+        const height = Math.max(laid || 0, ask(spans ? { ...row } : row, cell.element.computedStyle, cell.frameY ?? 0));
+        if (spans) over.push({ cell, height }); else row.height = Math.max(row.height, height);
       }
+      y += row.height + spacing;
     }
-    for (const row of this.rows) {
-      for (const cell of row.cells) if (cell.rowspan <= 1) row.height = Math.max(row.height, heights.get(cell)!);
-    }
-    const lastRow = this.rows.length - 1;
-    const spanned = (cell: TableCell): number => {
-      let h = 0;
-      const end = Math.min(lastRow, cell.row + cell.rowspan - 1);
-      for (let r = cell.row; r <= end; r++) h += this.rows[r]!.height + (r > cell.row ? spacing : 0);
-      return h;
+    // `extra` px more over some rows, as Chrome shares it: those that ask for no height, by the height they have.
+    const grow = (some: readonly TableRow[], extra: number): void => {
+      if (!(extra > 0) || some.length === 0) return;
+      const filled = some.filter((r) => r.height > 0), open = filled.filter((r) => !r.fixed && r.percent === undefined);
+      const takers = open.length > 0 ? open : filled.length > 0 ? filled : some;
+      const total = sum(takers.map((r) => r.height));
+      for (const r of takers) r.height += extra * (total > 0 ? r.height / total : 1 / takers.length);
     };
-    for (const row of this.rows) {
+    const height = (some: readonly TableRow[]): number => sum(some.map((r) => r.height)) + spacing * (some.length - 1);
+    over.sort((a, b) => a.cell.rowspan - b.cell.rowspan);
+    for (const { cell, height: h } of over) {
+      const own = rows.slice(cell.row, cell.row + cell.rowspan);
+      grow(own, h - height(own));
+    }
+    // The table's height: first what the percentages ask for, then the rows of the body.
+    const target = (this.options.minHeight ?? 0) - 2 * spacing;
+    if (target > height(rows)) {
+      const lacks = rows.map((r) => Math.max(0, (r.percent ?? 0) / 100 * target - r.height));
+      const part = Math.min(1, (target - height(rows)) / (sum(lacks) || 1));
+      rows.forEach((r, i) => { r.height += lacks[i]! * part; });
+      const body = rows.filter((r) => !/^table-(header|footer)/.test(r.group?.computedStyle?.get('display') ?? ''));
+      grow(body.length > 0 ? body : rows, target - height(rows));
+    }
+    y = top;
+    for (const row of rows) {
+      const grown = y - row.y;
+      row.y = y;
       for (const cell of row.cells) {
-        if (cell.rowspan <= 1) continue;
-        const need = heights.get(cell)! - spanned(cell);
-        if (need > 0) this.rows[Math.min(lastRow, cell.row + cell.rowspan - 1)]!.height += need;
+        if (grown !== 0) moveCell?.(cell.element, grown);
+        stretchCell?.(cell.element, height(rows.slice(cell.row, cell.row + cell.rowspan)));
       }
+      y += row.height + spacing;
     }
-    for (const row of this.rows) { row.y = y; y += row.height + spacing; }
-    for (const row of this.rows) {
-      for (const cell of row.cells) {
-        const dy = row.y - top;
-        if (dy) moveCell?.(cell.element, dy);
-        stretchCell?.(cell.element, cell.rowspan > 1 ? spanned(cell) : row.height);
-      }
-    }
-    if (this.captions.some((cap) => sideOf(cap) === 'bottom')) {
-      y += spacing;
-      captions('bottom');
-    }
-    this.totalHeight = y - contentY;
+    this.totalHeight = rows.length > 0 ? y - contentY : 0;
   }
 
   getTotalWidth(): number {
@@ -435,6 +402,4 @@ export class TableFormattingContext {
   getTotalHeight(): number {
     return this.totalHeight;
   }
-
-
 }

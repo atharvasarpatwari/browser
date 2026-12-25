@@ -30,7 +30,7 @@ describe('Property Definitions — Inheritance', () => {
     expect(isInheritedProperty('border-spacing')).toBe(true);
     expect(isInheritedProperty('caption-side')).toBe(true);
     expect(isInheritedProperty('empty-cells')).toBe(true);
-    expect(isInheritedProperty('table-layout')).toBe(true);
+    expect(isInheritedProperty('table-layout')).toBe(false); // not inherited (CSS 2.2 §17.5.2)
     expect(isInheritedProperty('vertical-align')).toBe(false); // not inherited (CSS 2.2 §10.8.1)
     expect(isInheritedProperty('orphans')).toBe(true);
     expect(isInheritedProperty('widows')).toBe(true);
