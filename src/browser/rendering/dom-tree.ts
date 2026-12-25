@@ -42,6 +42,8 @@ interface DomElement extends DomNode {
   formValue?: string | null;
   /** A checkbox/radio's checked state once toggled (undefined: the `checked` attribute). */
   formChecked?: boolean;
+  /** It had an inline `onclick`: Nova runs none, and leaves them out. */
+  onclickRemoved?: boolean;
   /** Cached will-change computed value (populated by CSS cascade). */
   willChange: string | null;
   /** Generated ::before / ::after boxes. Not DOM children: scripts, textContent and queries never see them. */
@@ -849,6 +851,7 @@ class DomTree implements IDomTree {
         naturalWidth: 0,
         naturalHeight: 0,
         loadingState,
+        onclickRemoved: el.onclickRemoved,
         willChange: null,
         _dirtyStyle: true,
         _dirtyLayout: true,

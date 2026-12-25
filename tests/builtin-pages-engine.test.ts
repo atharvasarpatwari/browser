@@ -75,13 +75,13 @@ describe('NavigationFetcher: the page bitmap never replaces a built-in page', ()
     const paint = {
       rasterize: () => ({ width: 4, height: 4, data: new Uint8ClampedArray(64) }),
       setScroll: () => 0,
-      getScroll: () => ({ y: 0, max: 0, viewportHeight: 4, documentHeight: 4 }),
+      getScroll: () => ({ y: 0, setTo: 0, max: 0, viewportHeight: 4, documentHeight: 4 }),
     } as unknown as IPaintEngine;
     const fetcher = new NavigationFetcher(
       { on, off } as unknown as IBrowserEngine,
       renderer as unknown as IContentRenderer,
       paint,
-      { on, off } as unknown as INavigationController,
+      { on, off, getCurrentEntry: () => null } as unknown as INavigationController,
     );
     fetcher.start();
     const emit = (kind: string, type: RouteType | null, url = 'https://example.com/') => {

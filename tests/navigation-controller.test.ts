@@ -358,6 +358,101 @@ describe('NavigationController', () => {
     );
   });
 
+  // ── #fragment jumps ────────────────────────────────────────────────────────
+
+  /** A controller at these addresses, one after the other, and what it tells its listeners from then on. */
+  async function at(...urls: string[]) {
+    const ctrl = new NavigationController(parser);
+    for (const url of urls) await ctrl.navigate(url);
+    const log: string[] = [];
+    const short = (url: string) => url.replace('https://example.com', '');
+    ctrl.on('navigationCommitted', (e) => { if (e.kind === 'navigationCommitted') log.push(`load ${short(e.entry.url)}`); });
+    ctrl.on('hashChanged', (e) => { if (e.kind === 'hashChanged') log.push(`${short(e.fromUrl)} > ${short(e.entry.url)}, now ${short(ctrl.getCurrentEntry()!.url)}`); });
+    return { ctrl, log };
+  }
+
+  it('a #fragment jump adds an entry, and Back, Forward and go() move between them without loading the page again', async () => {
+    const { ctrl, log } = await at('https://example.com/page');
+    await ctrl.navigate('https://example.com/page#a');
+    await ctrl.navigate('https://example.com/page#b');
+    expect(ctrl.historyLength).toBe(3);
+    ctrl.back();
+    ctrl.go(-1);
+    ctrl.forward();
+    expect(log).toEqual([
+      '/page > /page#a, now /page#a',
+      '/page#a > /page#b, now /page#b',
+      '/page#b > /page#a, now /page#a',
+      '/page#a > /page, now /page',
+      '/page > /page#a, now /page#a',
+    ]);
+    expect([ctrl.canGoBack(), ctrl.canGoForward()]).toEqual([true, true]);
+  });
+
+  it('the first jump lets the reader go back', async () => {
+    const { ctrl } = await at('https://example.com/page');
+    const changes: boolean[] = [];
+    ctrl.on('canGoBackChanged', (e) => { if (e.kind === 'canGoBackChanged') changes.push(e.value); });
+    await ctrl.navigate('https://example.com/page#a');
+    ctrl.back();
+    expect(changes).toEqual([true, false]);
+  });
+
+  it('a link to the #fragment the page is at takes the place of the entry, and is announced: the page scrolls there again', async () => {
+    const { ctrl, log } = await at('https://example.com/page#a');
+    const first = ctrl.getCurrentEntry()!.id;
+    await ctrl.navigate('https://example.com/page#a');
+    expect(log).toEqual(['/page#a > /page#a, now /page#a']);
+    expect(ctrl.historyLength).toBe(1);
+    expect(ctrl.getCurrentEntry()!.id).not.toBe(first); // the place saved for that one is not this one's
+  });
+
+  it('replace() to a #fragment takes the place of the entry too', async () => {
+    const { ctrl, log } = await at('https://example.com/page');
+    await ctrl.replace('https://example.com/page#a');
+    expect([ctrl.historyLength, log]).toEqual([1, ['/page > /page#a, now /page#a']]);
+  });
+
+  it('loads the page for a form sent to "#", a reload, and an address without a #fragment', async () => {
+    const postData = { body: 'a=1', contentType: 'text/plain' };
+    const { ctrl, log } = await at('https://example.com/page');
+    await ctrl.navigateTo({ url: 'https://example.com/page#', type: NavigationType.Push, userInitiated: true, postData });
+    ctrl.back(); // from the form's result to the form
+    await ctrl.navigate('https://example.com/page#a');
+    ctrl.reload();
+    await Promise.resolve();
+    await ctrl.navigate('https://example.com/page');
+    expect(log.filter((l) => l.startsWith('load'))).toEqual(['load /page#', 'load /page', 'load /page#a', 'load /page']);
+  });
+
+  it('loads the page of a tab that comes back: another tab\'s page is on screen', async () => {
+    const { ctrl, log } = await at('https://example.com/page', 'https://example.com/page#a');
+    ctrl.importHistory(ctrl.exportHistory());
+    await ctrl.replace('https://example.com/page#a');
+    ctrl.importHistory(ctrl.exportHistory());
+    ctrl.back(); // before that load began
+    expect(log).toEqual(['load /page#a', 'load /page']);
+  });
+
+  it('loads the page for its #fragment when its own load was stopped', async () => {
+    const { ctrl, log } = await at('https://example.com/page#a');
+    ctrl.stop();
+    await ctrl.navigate('https://example.com/page#a');
+    ctrl.stop();
+    await ctrl.navigate('https://example.com/page#b');
+    expect(log).toEqual(['load /page#a', 'load /page#b']);
+  });
+
+  it('jumps and Back within the result of a form stay on that result', async () => {
+    const postData = { body: 'a=1', contentType: 'text/plain' };
+    const { ctrl, log } = await at();
+    await ctrl.navigateTo({ url: 'https://example.com/page', type: NavigationType.Push, userInitiated: true, postData });
+    await ctrl.navigate('https://example.com/page#a');
+    expect(ctrl.getCurrentEntry()!.postData).toBe(postData);
+    ctrl.back();
+    expect(log.filter((l) => l.startsWith('load'))).toEqual(['load /page']);
+  });
+
   it('should run guard chain and block when guard rejects', async () => {
     const ctrl = new NavigationController(parser);
     ctrl.addGuard({

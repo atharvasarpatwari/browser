@@ -159,6 +159,8 @@ interface NavigationRequest {
   readonly state?: unknown;
   /** A form POST: the request body and its content type. Absent for ordinary GET navigations. */
   readonly postData?: PostData;
+  /** A script of the page that is open asks: a #fragment of its address is a place in it, even if its load was stopped. */
+  readonly fromPage?: boolean;
   /** With Replace: the current entry is shown again (its tab is back on screen) and keeps this id. Absent for another page. */
   readonly entryId?: string;
 }
@@ -167,6 +169,11 @@ interface NavigationRequest {
 interface PostData {
   readonly body: string;
   readonly contentType: string;
+}
+
+/** True when two addresses differ in the #fragment at most. */
+function samePage(a: string, b: string): boolean {
+  return a.split('#', 1)[0] === b.split('#', 1)[0];
 }
 
 /** The outcome of a navigation call. */
@@ -179,6 +186,8 @@ interface NavigationResult {
   readonly error?: Error;
   /** Controller state at the time the result was produced. */
   readonly state: NavigationState;
+  /** True for a move within the page that is open, to one of its #fragments: nothing was loaded. */
+  readonly inPage?: boolean;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -194,6 +203,7 @@ type NavigationEventType =
   | 'navigationStopped'
   | 'urlRedirected'
   | 'hashChanged'
+  | 'entryPushed'
   | 'canGoBackChanged'
   | 'canGoForwardChanged';
 
@@ -235,12 +245,21 @@ interface NavigationStoppedEvent {
   readonly entry: NavigationEntry | null;
 }
 
-/** Fired for an in-page anchor jump — no network request is made. */
+/** Fired when the page that is open is to go to one of its #fragments: a jump, or Back / Forward — no network request is made. */
 interface HashChangedEvent {
   readonly kind: 'hashChanged';
   readonly fromUrl: string;
+  /** The same as `fromUrl` when the page is asked to go there once more. */
   readonly toUrl: string;
   readonly hash: string;
+  /** The current history entry from now on. */
+  readonly entry: NavigationEntry;
+}
+
+/** Fired when a page has added a history entry for itself (history.pushState): it stays as it is, nothing is loaded. */
+interface EntryPushedEvent {
+  readonly kind: 'entryPushed';
+  readonly entry: NavigationEntry;
 }
 
 /**
@@ -278,6 +297,7 @@ type NavigationEvent =
   | NavigationStoppedEvent
   | UrlRedirectedEvent
   | HashChangedEvent
+  | EntryPushedEvent
   | CanGoBackChangedEvent
   | CanGoForwardChangedEvent;
 
@@ -592,6 +612,11 @@ class NavigationController implements INavigationController {
   private _abortController: AbortController | null = null;
   private _deferredCompletion = false;
   private _pendingEntryId: string | null = null;
+  /**
+   * The current entry's page is loading or loaded, so a #fragment of its address is a place in it. Not once its load was
+   * stopped or has failed (asking for the address again loads it), nor after importHistory(): that is another tab's page.
+   */
+  private _pageOpen = false;
 
   constructor(parser: IUrlParser, maxHistorySize = 100) {
     this.parser = parser;
@@ -639,10 +664,11 @@ class NavigationController implements INavigationController {
       return this.fail(request, error);
     }
 
-    // ── Step 2: Hash-only change (synchronous — same-page, no network) ───────
+    // ── Step 2: Jump to a #fragment (synchronous — same-page, no network) ────
     const current = this.stack.current();
-    if (current !== null && this.isHashChange(current.parsedUrl, parsedUrl)) {
-      return this.handleHashChange(current, parsedUrl);
+    if (current !== null && (this._pageOpen || request.fromPage) && parsedUrl.href.includes('#') &&
+        samePage(current.url, parsedUrl.href) && !request.postData && request.type !== NavigationType.Reload) {
+      return this.jumpInPage(current, parsedUrl, request);
     }
 
     // ── Step 3: Guard chain ──────────────────────────────────────────────────
@@ -700,6 +726,7 @@ class NavigationController implements INavigationController {
     }
 
     this._state = NavigationState.Committed;
+    this._pageOpen = true;
     this.bus.emit({ kind: 'navigationCommitted', entry });
 
     // Notify about back/forward availability changes.
@@ -729,6 +756,7 @@ class NavigationController implements INavigationController {
   // ── back / forward ─────────────────────────────────────────────────────────
 
   back(): NavigationResult {
+    const from = this.stack.current();
     const prevCanForward = this.stack.canForward();
     const entry = this.stack.stepBack();
 
@@ -746,13 +774,11 @@ class NavigationController implements INavigationController {
       this.bus.emit({ kind: 'canGoBackChanged', value: false });
     }
 
-    this._pendingEntryId = null;
-    this._state = NavigationState.Complete;
-    this.bus.emit({ kind: 'navigationCommitted', entry });
-    return { success: true, entry, state: NavigationState.Complete };
+    return this.arrive(from, entry, this.isInPage(from, entry));
   }
 
   forward(): NavigationResult {
+    const from = this.stack.current();
     const prevCanBack = this.stack.canBack();
     const entry = this.stack.stepForward();
 
@@ -770,10 +796,7 @@ class NavigationController implements INavigationController {
       this.bus.emit({ kind: 'canGoForwardChanged', value: false });
     }
 
-    this._pendingEntryId = null;
-    this._state = NavigationState.Complete;
-    this.bus.emit({ kind: 'navigationCommitted', entry });
-    return { success: true, entry, state: NavigationState.Complete };
+    return this.arrive(from, entry, this.isInPage(from, entry));
   }
 
   // ── go(delta) ─────────────────────────────────────────────────────────────
@@ -789,12 +812,10 @@ class NavigationController implements INavigationController {
           new NoEntryError('go'),
         );
       }
-      this._pendingEntryId = null;
-      this._state = NavigationState.Complete;
-      this.bus.emit({ kind: 'navigationCommitted', entry: current });
-      return { success: true, entry: current, state: NavigationState.Complete };
+      return this.arrive(current, current, false);
     }
 
+    const from = this.stack.current();
     const entry = this.stack.step(n);
     if (entry === null) {
       return this.fail(
@@ -803,10 +824,7 @@ class NavigationController implements INavigationController {
       );
     }
 
-    this._pendingEntryId = null;
-    this._state = NavigationState.Complete;
-    this.bus.emit({ kind: 'navigationCommitted', entry });
-    return { success: true, entry, state: NavigationState.Complete };
+    return this.arrive(from, entry, this.isInPage(from, entry));
   }
 
   // ── reload ─────────────────────────────────────────────────────────────────
@@ -837,6 +855,7 @@ class NavigationController implements INavigationController {
       this._abortController = null;
     }
     this._pendingEntryId = null;
+    this._pageOpen = false;
     const current = this.stack.current();
     this._state = NavigationState.Stopped;
     this.bus.emit({ kind: 'navigationStopped', entry: current });
@@ -923,6 +942,8 @@ class NavigationController implements INavigationController {
       state,
     };
     this.stack.push(updated);
+    if (this._pendingEntryId !== null) this._pendingEntryId = updated.id; // still the same page's load
+    this.bus.emit({ kind: 'entryPushed', entry: updated });
   }
 
   /**
@@ -1014,6 +1035,7 @@ class NavigationController implements INavigationController {
 
   importHistory(state: NavigationHistoryState): void {
     this.stack.load(state.entries, state.cursor);
+    this._pageOpen = false;
   }
 
   getCurrentEntry(): NavigationEntry | null {
@@ -1083,52 +1105,56 @@ class NavigationController implements INavigationController {
     return { allowed: true };
   }
 
-  /**
-   * True when only the fragment (#…) differs between two parsed URLs.
-   * No new network request is needed in this case.
-   */
-  private isHashChange(from: ParsedUrl, to: ParsedUrl): boolean {
-    return (
-      from.origin   === to.origin   &&
-      from.pathname === to.pathname &&
-      from.search   === to.search   &&
-      from.hash     !== to.hash
-    );
+  /** True when going back or forward between two entries only moves within the page that is open. */
+  private isInPage(from: NavigationEntry | null, to: NavigationEntry): boolean {
+    return from !== null && this._pageOpen && samePage(from.url, to.url) && (from.url + to.url).includes('#') &&
+      from.postData === to.postData;
   }
 
   /**
-   * Handle a same-page hash jump without a network request.
-   * Updates the current entry in-place and fires HashChangedEvent.
+   * Jump to a #fragment of the page that is open. This adds an entry, so Back returns to the link. A replace, and a jump
+   * to where the page is already, take the place of the current entry instead.
    */
-  private handleHashChange(
-    current: NavigationEntry,
-    parsedUrl: ParsedUrl,
-  ): NavigationResult {
-    const fromUrl = current.url;
-    const toUrl   = parsedUrl.href;
+  private jumpInPage(current: NavigationEntry, parsedUrl: ParsedUrl, request: NavigationRequest): NavigationResult {
+    const prevCanBack    = this.stack.canBack();
+    const prevCanForward = this.stack.canForward();
 
-    this.bus.emit({
-      kind:    'hashChanged',
-      fromUrl,
-      toUrl,
-      hash:    parsedUrl.hash,
-    });
-
-    // Update the cursor entry to reflect the new hash.
-    const updated: NavigationEntry = {
+    const entry: NavigationEntry = {
       ...current,
       id:        nextId(),
-      url:       toUrl,
+      url:       parsedUrl.href,
       parsedUrl,
       timestamp: Date.now(),
       type:      NavigationType.HashChange,
-      state:     current.state,
+      state:     request.state ?? null,
     };
-    this.stack.replace(updated);
+    if (request.type === NavigationType.Replace || entry.url === current.url) {
+      this.stack.replace(entry);
+    } else {
+      this.stack.push(entry);
+    }
+    const result = this.arrive(current, entry, true);
 
+    if (this.stack.canBack() !== prevCanBack) {
+      this.bus.emit({ kind: 'canGoBackChanged', value: this.stack.canBack() });
+    }
+    if (this.stack.canForward() !== prevCanForward) {
+      this.bus.emit({ kind: 'canGoForwardChanged', value: this.stack.canForward() });
+    }
+    return result;
+  }
+
+  /** The stack has moved to `entry`: go to its #fragment in the page that is open, or load its page. */
+  private arrive(from: NavigationEntry | null, entry: NavigationEntry, inPage: boolean): NavigationResult {
     this._pendingEntryId = null;
     this._state = NavigationState.Complete;
-    return { success: true, entry: updated, state: NavigationState.Complete };
+    if (inPage) {
+      this.bus.emit({ kind: 'hashChanged', fromUrl: from!.url, toUrl: entry.url, hash: entry.parsedUrl.hash, entry });
+    } else {
+      this._pageOpen = true;
+      this.bus.emit({ kind: 'navigationCommitted', entry });
+    }
+    return { success: true, entry, state: NavigationState.Complete, inPage };
   }
 
   /**
@@ -1245,6 +1271,7 @@ export {
   NavigationBlockedError,
   NoEntryError,
   SopNavigationGuard,
+  samePage,
 };
 
 export type {
