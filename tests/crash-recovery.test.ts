@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
+import { compileFunction } from 'node:vm';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   TabContext,
   TabContextManager,
@@ -842,5 +845,91 @@ describe('CrashReportBuilder', () => {
       .build();
     expect(report.phase).toBe('unknown');
     expect(report.severity).toBe('error');
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// The desktop app's window (electron/main.cjs)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('desktop window that stops answering', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Runs electron/main.cjs on a fake Electron. The window answers the 5 s check after `lag` ms, or not while `busy`. */
+  async function startApp() {
+    vi.useFakeTimers();
+    const events = new Map<string, (...args: unknown[]) => void>();
+    const window = { busy: false, lag: 0, log: [] as string[], emit: (name: string, ...args: unknown[]) => events.get(name)!({}, ...args) };
+    const anything: any = new Proxy(() => anything, { get: () => anything });
+    const fake = (known: Record<string, unknown>) => new Proxy(known, { get: (o, key) => o[key as string] ?? anything });
+    const webContents = fake({
+      on: (name: string, handler: () => void) => events.set(name, handler),
+      isCrashed: () => false,
+      executeJavaScript: () => new Promise((answer) => { if (!window.busy) setTimeout(answer, window.lag); }),
+      forcefullyCrashRenderer: () => {
+        window.log.push('process ended');
+        window.emit('render-process-gone', { reason: 'crashed' });
+        window.log.push('event over');
+        window.busy = false;
+      },
+    });
+    const reload = () => {
+      window.log.push('reload');
+      window.emit('did-start-navigation', '', false, true);
+    };
+    const modules: Record<string, unknown> = {
+      path,
+      electron: fake({
+        app: fake({ isPackaged: false, getPath: () => 'profile', whenReady: () => Promise.resolve() }),
+        BrowserWindow: function () { return fake({ webContents, reload, isDestroyed: () => false }); },
+      }),
+    };
+    const main = compileFunction(readFileSync('electron/main.cjs', 'utf8'), ['require', 'process', '__dirname']);
+    main((name: string) => modules[name] ?? anything, { env: { NOVA_HEALTH_LOG: '0' }, argv: [], on: () => undefined }, 'electron');
+    await vi.advanceTimersByTimeAsync(0);
+    return window;
+  }
+
+  it('is left alone while it is only busy, for 10 s at a time', async () => {
+    const window = await startApp();
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (let i = 0; i < 4; i++) {
+      window.busy = true;
+      await vi.advanceTimersByTimeAsync(12_000);
+      window.busy = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(window.log).toEqual([]);
+  });
+
+  it('is left alone while its answers come late, however long that goes on', async () => {
+    const window = await startApp();
+    await vi.advanceTimersByTimeAsync(5_000);
+    window.lag = 4_000;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(window.log).toEqual([]);
+  });
+
+  it('is left alone for the first minute, while it is still starting', async () => {
+    const window = await startApp();
+    window.busy = true;
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(window.log).toEqual([]);
+  });
+
+  // A hung thread never gets to a plain reload, and a reload inside the event ends the whole app.
+  it('gets a new process, then its page, when it never answers again', async () => {
+    const window = await startApp();
+    await vi.advanceTimersByTimeAsync(5_000);
+    window.busy = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(window.log).toEqual(['process ended', 'event over', 'reload']);
+  });
+
+  it('gets the same 15 s after Chromium reports it unresponsive', async () => {
+    const window = await startApp();
+    window.emit('unresponsive');
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(window.log).toEqual(['process ended', 'event over', 'reload']);
   });
 });
