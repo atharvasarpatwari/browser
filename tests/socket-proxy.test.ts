@@ -210,6 +210,36 @@ describe('RawSocketHttpClient over the explicit proxy wire', () => {
     expect(response.body).toContain('socket-proxy');
   });
 
+  // Electron does not keep the reply and the pushes in order: now and then the push comes first.
+  // The request was then never written, and the page showed "Loading …" until the load timed out.
+  it.each([
+    ['connect', 'http'],
+    ['secureConnect', 'https'],
+  ])('sends the request when %s arrives before the open-tcp reply (%s)', async (evt, scheme) => {
+    let pushed = (): void => undefined;
+    const arrived = new Promise<void>((resolve) => { pushed = resolve; });
+    setSocketProxy(new SocketProxy({
+      subscribe: <T>(topic: string, handler: (payload: T) => void) => rendererChannel.subscribe<T>(topic, (frame) => {
+        handler(frame);
+        if ((frame as { evt?: string }).evt === evt) pushed();
+      }),
+      request: async <P, R>(payload: P): Promise<R> => {
+        const reply = await rendererChannel.request<P, R>(payload);
+        if ((payload as { kind?: string }).kind === 'open-tcp') await arrived;
+        return reply;
+      },
+    }));
+
+    const response = await new RawSocketHttpClient().send({
+      url: `${scheme}://127.0.0.1:${scheme === 'http' ? httpPort : tlsPort}/`,
+      method: 'GET',
+      headers: new Map(),
+      timeoutMs: 2000,
+    }, new AbortController().signal);
+
+    expect(response.statusCode).toBe(200);
+  });
+
   it('rejects aborted transfers with AbortError', async () => {
     const stuck = net.createServer((socket) => {
       socket.resume();
