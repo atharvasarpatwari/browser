@@ -1,8 +1,8 @@
-// Auto-generated 2026-12-25 10:10 by doc/gen-analytics-churn.mjs — do not edit by hand.
+// Auto-generated 2026-12-28 13:13 by doc/gen-analytics-churn.mjs — do not edit by hand.
 // Lines added/removed per day from `git log --numstat` (merges, build output,
 // vendored code and lockfiles excluded). Re-run: node doc/gen-analytics-churn.mjs
 window.CODE_CHURN = {
-  generated: "2026-12-25 10:10",
+  generated: "2026-12-28 13:13",
   days: [
     {"date":"2026-07-08","commits":2,"files":100,"added":21039,"removed":0,"net":21039,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-07-10","commits":1,"files":9,"added":1340,"removed":2,"net":1338,"authors":["Atharva Sarpatwari"]},
@@ -18,16 +18,16 @@ window.CODE_CHURN = {
     {"date":"2026-07-23","commits":4,"files":65,"added":7853,"removed":137,"net":7716,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-07-24","commits":1,"files":84,"added":17507,"removed":556,"net":16951,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-07-26","commits":1,"files":123,"added":30798,"removed":814,"net":29984,"authors":["Atharva Sarpatwari"]},
-    {"date":"2026-07-28","commits":1,"files":964,"added":17083,"removed":115,"net":16968,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-07-28","commits":1,"files":50,"added":11886,"removed":115,"net":11771,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-07-30","commits":3,"files":225,"added":43828,"removed":1347,"net":42481,"authors":["Atharva Sarpatwari","git stash"]},
     {"date":"2026-07-31","commits":5,"files":111,"added":4971,"removed":798,"net":4173,"authors":["Atharva Sarpatwari"]},
-    {"date":"2026-08-01","commits":1,"files":171,"added":1680,"removed":1215,"net":465,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-08-01","commits":1,"files":170,"added":1679,"removed":1214,"net":465,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-08-02","commits":3,"files":86,"added":5035,"removed":369,"net":4666,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-08-03","commits":2,"files":18,"added":1917,"removed":80,"net":1837,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-08-04","commits":1,"files":10,"added":1170,"removed":106,"net":1064,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-08-06","commits":1,"files":30,"added":3587,"removed":13,"net":3574,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-08-07","commits":1,"files":16,"added":7692,"removed":1167,"net":6525,"authors":["Atharva Sarpatwari"]},
-    {"date":"2026-08-09","commits":5,"files":950,"added":7180,"removed":10817,"net":-3637,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-08-09","commits":5,"files":36,"added":7180,"removed":5620,"net":1560,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-08-12","commits":1,"files":43,"added":2073,"removed":99,"net":1974,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-08-14","commits":1,"files":40,"added":7095,"removed":360,"net":6735,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-08-15","commits":2,"files":35,"added":4459,"removed":150,"net":4309,"authors":["Atharva Sarpatwari"]},
@@ -125,6 +125,9 @@ window.CODE_CHURN = {
     {"date":"2026-12-22","commits":12,"files":40,"added":2335,"removed":165,"net":2170,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-12-23","commits":25,"files":70,"added":3851,"removed":634,"net":3217,"authors":["Atharva Sarpatwari"]},
     {"date":"2026-12-24","commits":13,"files":75,"added":3339,"removed":548,"net":2791,"authors":["Atharva Sarpatwari"]},
-    {"date":"2026-12-25","commits":5,"files":36,"added":1331,"removed":802,"net":529,"authors":["Atharva Sarpatwari"]}
+    {"date":"2026-12-25","commits":8,"files":59,"added":3867,"removed":1061,"net":2806,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-26","commits":8,"files":87,"added":3922,"removed":1123,"net":2799,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-27","commits":2,"files":40,"added":2000,"removed":642,"net":1358,"authors":["Atharva Sarpatwari"]},
+    {"date":"2026-12-28","commits":2,"files":26,"added":1117,"removed":1013,"net":104,"authors":["Atharva Sarpatwari"]}
   ]
 };
