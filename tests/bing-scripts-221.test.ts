@@ -16,6 +16,7 @@ import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PaintEngine } from '../src/browser/rendering/paint-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
+import { ReflowRepaintController } from '../src/browser/rendering/reflow-repaint-controller';
 
 /** A valid 1×1 PNG (so the image decoder succeeds). */
 function png1x1(): Uint8Array {
@@ -25,14 +26,14 @@ function png1x1(): Uint8Array {
     chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])), chunk('IDAT', zlib.deflateSync(Buffer.from([0, 200, 30, 30]))), chunk('IEND', Buffer.alloc(0))]));
 }
 
-async function run(script: string, opts: { image?: (url: string) => Uint8Array | null; wait?: number } = {}) {
+async function run(script: string, opts: { image?: (url: string) => Uint8Array | null | Promise<Uint8Array | null>; wait?: number } = {}) {
   const domTree = new DomTree();
   const fetched: string[] = [];
   const r = new PageRenderer({ htmlParser: new HtmlParser(), domTree, cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: new PaintEngine(), svgDecode: async () => null,
     resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''),
       loadImage: vi.fn(async (u: string) => {
         fetched.push(u);
-        const bytes = opts.image ? opts.image(u) : png1x1();
+        const bytes = opts.image ? await opts.image(u) : png1x1();
         return bytes ? { bodyBinary: bytes, statusCode: 200, contentType: 'image/png' } : { bodyBinary: null, error: 'not found' };
       }) },
     prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() } } as never);
@@ -88,6 +89,22 @@ describe('images a script points or inserts after load', () => {
     expect(log).toContain('q-load');
   });
 
+  // The page was only followed once its frames, icons and CSS pictures had answered: 10 s on NPR.
+  it('what loads or changes while the page still waits for a CSS picture counts too', async () => {
+    const { log, fetched, cs } = await run(`
+      var s = document.createElement('style'); s.textContent = '#cover { background-image: url("/slow.png"); }'; document.head.appendChild(s);
+      var i = document.createElement('img'); i.style.display = 'block'; i.style.width = '30px'; i.src = '/small.png'; document.body.appendChild(i);
+      setTimeout(function () {
+        note('h:' + i.getBoundingClientRect().height);
+        i.src = '/sharp.png';
+        s.textContent += ' #cover { color: rgb(0, 0, 255); }';
+      }, 300);`,
+    { image: async (u) => { if (u.endsWith('/slow.png')) await new Promise((res) => setTimeout(res, 700)); return png1x1(); } });
+    expect(log).toBe('h:30;');
+    expect(fetched).toContain('https://www.bing.com/sharp.png');
+    expect(cs('cover', 'color')).toBe('rgb(0, 0, 255)');
+  });
+
   it('a block image laid out with no size (0 px tall) takes its size once it loads', async () => {
     const { log } = await run(`
       var i = document.createElement('img'); i.style.display = 'block'; i.style.width = '30px'; document.body.appendChild(i);
@@ -95,6 +112,19 @@ describe('images a script points or inserts after load', () => {
       i.onload = function () { setTimeout(function () { note('h:' + i.getBoundingClientRect().height); }, 300); };
       i.src = '/square.png';`);
     expect(log).toBe('before:0;h:30;');
+  });
+
+  it('a picture in a wrapper with a fixed shape has that shape before it loads: its arrival moves nothing', async () => {
+    const layouts = vi.spyOn(ReflowRepaintController.prototype, 'invalidateLayout');
+    const { log } = await run(`
+      var w = document.createElement('div'); w.style.cssText = 'width:60px;aspect-ratio:1/1'; document.body.appendChild(w);
+      w.innerHTML = '<a style="display:block"><picture><img id="photo" style="display:block;width:100%"></picture></a><img id="icon" style="display:block;width:20px">';
+      var i = document.getElementById('photo'), h = function (id) { return document.getElementById(id).getBoundingClientRect().height; };
+      i.onload = function () { setTimeout(function () { note('h:' + h('photo')); }, 300); };
+      setTimeout(function () { note('before:' + h('photo') + ',' + h('icon')); i.src = '/square.png'; }, 300);`);
+    expect(log).toBe('before:60,0;h:60;');
+    expect(layouts.mock.calls.filter(([n]) => n.nodeType === 'element')).toEqual([]);
+    layouts.mockRestore();
   });
 
   it('an inline image laid out one line tall takes its own shape once it loads', async () => {

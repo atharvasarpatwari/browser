@@ -30,6 +30,12 @@ function scrollToReveal(rect: FindRect, view: ScrollView): number | null {
   return Math.max(0, rect.y + rect.height / 2 - viewport / 2);
 }
 
+/** The page's size as the canvas shows it, in CSS px. The canvas has several pixels for each one of those on a dense screen. */
+function pageFrame(canvas: HTMLCanvasElement): { width: number; height: number } {
+  const density = Number(canvas.dataset?.density) || 1;
+  return { width: canvas.width / density, height: canvas.height / density };
+}
+
 /** Where a `frame`-sized image lands inside a `box` with CSS `object-fit: contain`, showing the page scrolled to `scrollY`. */
 function computeViewTransform(
   box: { readonly width: number; readonly height: number },
@@ -78,7 +84,7 @@ class FindHighlightOverlay implements IDisposable {
   private active = -1;
   private observer: ResizeObserver | null = null;
 
-  /** `frameSize` is the page bitmap's pixel size; match coordinates are page coordinates, shifted by `scroll` when drawn. */
+  /** `frameSize` is the page's size on the canvas (pageFrame); match coordinates are page coordinates, shifted by `scroll` when drawn. */
   constructor(
     private readonly host: HTMLElement,
     private readonly frameSize: () => { readonly width: number; readonly height: number } | null,
@@ -174,5 +180,5 @@ class FindHighlightOverlay implements IDisposable {
   }
 }
 
-export { FindHighlightOverlay, computeViewTransform, mapRect, pointToFrame, scrollToReveal };
+export { FindHighlightOverlay, computeViewTransform, mapRect, pageFrame, pointToFrame, scrollToReveal };
 export type { ViewTransform, ScrollView };

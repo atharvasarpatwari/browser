@@ -23,7 +23,10 @@ function intersectClip(a: ClipBox | null, b: ClipBox | null): ClipBox | null {
   return { x, y, w: x1 - x, h: y1 - y };
 }
 
-/** The padding box when `overflow` is not visible (html/body overflow belongs to the viewport). */
+/**
+ * The padding box when `overflow` is not visible (html/body overflow belongs to the viewport). A picture is always kept in
+ * its box and gets its round corners (HTML §15.4.1): The Guardian's round portraits were square.
+ */
 export function overflowClipRect(el: DomElement): ClipBox | null {
   const tag = el.tagName.toLowerCase();
   if (tag === 'html' || tag === 'body') return null;
@@ -32,7 +35,8 @@ export function overflowClipRect(el: DomElement): ClipBox | null {
   if (!style || !b) return null;
   const ox = style.get('overflow-x') ?? style.get('overflow') ?? 'visible';
   const oy = style.get('overflow-y') ?? ox;
-  if (ox === 'visible' && oy === 'visible') return null;
+  if (ox === 'visible' && oy === 'visible' && !el.imageData) return null;
+  if (/^table-(row|header|footer)/.test(style.get('display') ?? '')) return null; // rows and row groups never clip (CSS Overflow 3 §3)
   const x = b.x + b.borderLeft, y = b.y + b.borderTop;
   const w = b.width - b.borderLeft - b.borderRight, h = b.height - b.borderTop - b.borderBottom;
   if (!(w > 0 && h > 0)) return EMPTY_CLIP;

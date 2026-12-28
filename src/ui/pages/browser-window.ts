@@ -13,7 +13,7 @@ import type { IUrlParser, ParsedUrl } from '../../browser/navigation/url-parser'
 import type { IContentRenderer } from '../components/content-renderer/content-renderer';
 import type { INavigationBridge } from '../components/navigation-bridge';
 import type { IBrowserEngine, EngineEvent, IPageLoader } from '../../browser/engine/browser-engine';
-import { computeViewTransform, mapRect, pointToFrame } from '../components/find-bar/find-overlay';
+import { computeViewTransform, mapRect, pageFrame, pointToFrame } from '../components/find-bar/find-overlay';
 import {
   controlKind, controlValue, setControlValue, isTextEditable, isSubmitButton, isDisabled, toggleControl,
   formOf, formDataEntries, firstMissingRequired, isShown, videoAt, videoSources,
@@ -1993,7 +1993,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     const canvas = this.contentArea?.querySelector('canvas:not(.nova-find-overlay)') as HTMLCanvasElement | null;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const frame = { width: canvas.width, height: canvas.height };
+    const frame = pageFrame(canvas);
     const view = computeViewTransform({ width: rect.width, height: rect.height }, frame, this.paintEngine?.getScroll().y ?? 0);
     return pointToFrame({ x: x - rect.left, y: y - rect.top }, view, frame);
   }
@@ -2113,7 +2113,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
       // Another page: the video was started on the old one after the navigation, while the next one was downloading.
       if (!host.isConnected || !canvas || !box || this.paintEngine?.getScroll().document !== page) { close(); return; }
       const rect = canvas.getBoundingClientRect(), area = host.getBoundingClientRect();
-      const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.scrollOf(el));
+      const view = computeViewTransform({ width: rect.width, height: rect.height }, pageFrame(canvas), this.scrollOf(el));
       const r = mapRect({ x: box.x + box.borderLeft, y: box.y + box.borderTop, width: box.width - box.borderLeft - box.borderRight, height: box.height - box.borderTop - box.borderBottom }, view);
       if (r.y + r.height <= 0 || r.y >= rect.height) {
         if (this.scrolling || inFixedBox(el)) close(); else this.scrollPageTo(box.y);
@@ -2127,7 +2127,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
       ].join(';');
     };
     this.videoPlayer = { place, close };
-    player.addEventListener('fullscreenchange', place);
+    player.addEventListener('fullscreenchange', () => {
+      // Android's WebView keeps the screen on through the view a video was started in. One paused and played again in
+      // fullscreen let the screen go dark after leaving it, so start it anew in the page (22 ms: nobody notices).
+      if (document.fullscreenElement !== player && !player.paused) { player.pause(); player.play().catch(() => {}); }
+      place();
+    });
     this.contentArea?.appendChild(host);
     place();
   }
@@ -2143,7 +2148,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     const box = el.layoutBox;
     if (!canvas || !box) return;
     const rect = canvas.getBoundingClientRect();
-    const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.scrollOf(el));
+    const view = computeViewTransform({ width: rect.width, height: rect.height }, pageFrame(canvas), this.scrollOf(el));
     const inner = mapRect({ x: box.x + box.borderLeft, y: box.y + box.borderTop, width: box.width - box.borderLeft - box.borderRight, height: box.height - box.borderTop - box.borderBottom }, view);
     const style = el.computedStyle ?? new Map<string, string>();
     const kind = controlKind(el);

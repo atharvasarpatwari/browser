@@ -92,7 +92,7 @@ function offsetRect(r: ViewportRect, dx: number, dy: number): ViewportRect {
  * the visible viewport (or a custom root element).
  *
  * Uses the LayoutEngine's layout boxes to determine element positions and
- * sizes. Checks intersections on each animation frame via FrameScheduler.
+ * sizes. Checks when a target is added, one frame after that, and at every setScroll().
  *
  * Implements the core subset of the W3C Intersection Observer spec:
  * - root (null = viewport, or a container element)
@@ -143,10 +143,7 @@ export class IntersectionObserver {
     // Don't set previousRatios yet — let computeEntries detect "first observation"
 
     // Fire initial entry synchronously
-    const entries = this.computeEntries();
-    if (entries.length > 0) {
-      this.callback(entries, this);
-    }
+    this.check();
 
     this.ensureRunning();
   }
@@ -176,10 +173,11 @@ export class IntersectionObserver {
     this.viewportHeight = height;
   }
 
-  /** Update scroll position. */
+  /** Update scroll position, and look again at what is in view. */
   setScroll(x: number, y: number): void {
     this.scrollX = x;
     this.scrollY = y;
+    this.check();
   }
 
   /** Whether this observer is currently tracking elements. */
@@ -215,12 +213,13 @@ export class IntersectionObserver {
       return;
     }
 
-    const entries = this.computeEntries();
-    if (entries.length > 0) {
-      this.callback(entries, this);
-    }
-
+    this.check();
     this.ensureRunning();
+  }
+
+  private check(): void {
+    const entries = this.computeEntries();
+    if (entries.length > 0) this.callback(entries, this);
   }
 
   // ── Intersection computation ────────────────────────────────────────

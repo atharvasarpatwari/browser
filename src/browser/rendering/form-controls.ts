@@ -9,6 +9,7 @@
  */
 import type { DomElement, DomNode, LayoutBox } from './dom-tree';
 import type { PaintCommand } from './paint-engine';
+import { fontStyleAndWeight } from './formatting/text-measure';
 
 export type ControlKind = 'text' | 'password' | 'textarea' | 'checkbox' | 'radio' | 'select' | 'button' | 'hidden';
 
@@ -292,7 +293,7 @@ export function paintControlContent(el: DomElement, box: LayoutBox, style: Reado
   const h = box.height - box.borderTop - box.borderBottom - box.paddingTop - box.paddingBottom;
   if (w <= 0 || h <= 0) return [];
   const fontSize = parseFloat(style.get('font-size') ?? '13.333') || 13.333;
-  const font = `${style.get('font-weight') ?? 'normal'} ${fontSize}px ${style.get('font-family') ?? 'sans-serif'}`;
+  const font = `${fontStyleAndWeight(style)} ${fontSize}px ${style.get('font-family') ?? 'sans-serif'}`;
   const color = style.get('color') ?? '#000000';
   const cmds: PaintCommand[] = [];
 

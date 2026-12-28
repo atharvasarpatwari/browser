@@ -192,6 +192,10 @@ let quitting = false
 const WATCHDOG_INTERVAL_MS = 5000
 const PROBE_TIMEOUT_MS = 2000
 const UNRESPONSIVE_ESCALATION_MS = 15000
+// Pages are laid out and scripted on the window's own thread, so a heavy one misses answers and then carries on.
+// Only this many missed in a row (about 30 s, like the 'unresponsive' path) mean the window is hung.
+const HUNG_AFTER_MISSES = 6
+let missedProbes = 0
 // A page that has not answered its first probe is still booting, not hung. On a
 // slow machine the cold boot outlasts WATCHDOG_INTERVAL_MS, so reloading on
 // every missed probe restarts the boot each time and it never finishes.
@@ -268,24 +272,27 @@ function createWindow() {
     console.error(`[Nova] Renderer process gone: ${reason}`)
     writeHealthLog(`RENDERER_GONE reason=${reason}`)
     rendererCrashed = true
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    // Not inside this event: before Electron 41.8 a load started in here ends the whole app (electron/electron#51900).
+    setImmediate(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
       try {
         mainWindow.reload()
         writeHealthLog(`RENDERER_RELOADED after=${reason}`)
       } catch (err) {
         writeHealthLog(`RENDERER_RELOAD_FAILED error=${err.message}`)
       }
-    }
+    })
   })
 
   win.webContents.on('unresponsive', () => {
     console.warn('[Nova] Renderer unresponsive')
     writeHealthLog('RENDERER_UNRESPONSIVE')
-    // Escalate after a grace period: reload to reclaim the UI.
+    // Escalate after a grace period: reload to reclaim the UI. A hung thread never gets to a plain reload(), so end
+    // its process; 'render-process-gone' above then loads the window again.
     unresponsiveTimer = setTimeout(() => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         writeHealthLog('RENDERER_UNRESPONSIVE_ESCALATE reload')
-        mainWindow.reload()
+        mainWindow.webContents.forcefullyCrashRenderer()
       }
     }, UNRESPONSIVE_ESCALATION_MS)
   })
@@ -342,6 +349,7 @@ function probeRenderer(win) {
       )
       .then((result) => {
         clearTimeout(timer)
+        missedProbes = 0 // a late answer counts too: the thread is slow, not hung
         done({ alive: true, result })
       })
       .catch((err) => {
@@ -377,11 +385,13 @@ async function runWatchdog() {
     writeHealthLog(`ALIVE probe=${JSON.stringify(probe.result)}`)
   } else if (!aliveSincePageLoad && Date.now() - pageLoadAt < STARTUP_GRACE_MS) {
     writeHealthLog(`STARTING reason=${probe.reason} sinceLoadMs=${Date.now() - pageLoadAt} (no reload)`)
+  } else if (aliveSincePageLoad && ++missedProbes < HUNG_AFTER_MISSES) {
+    writeHealthLog(`BUSY reason=${probe.reason} missed=${missedProbes} (no reload)`)
   } else {
     writeHealthLog(`UNRESPONSIVE reason=${probe.reason}`)
     if (!rendererCrashed) {
       rendererCrashed = true
-      mainWindow.reload()
+      mainWindow.webContents.forcefullyCrashRenderer() // as for 'unresponsive'
     }
   }
   rendererCrashed = false

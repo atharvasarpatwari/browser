@@ -11,9 +11,10 @@ import { CssParser } from '../src/browser/rendering/css-parser';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
 import { PageRenderer } from '../src/browser/engine/page-renderer';
 
-async function render(body: string) {
+/** `picture`: what every inline <svg> decodes to. */
+async function render(body: string, picture: { data: Uint8ClampedArray; width: number; height: number } | null = null) {
   const paint = new PaintEngine();
-  const renderer = new PageRenderer({ htmlParser: new HtmlParser(), domTree: new DomTree(), cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: paint,
+  const renderer = new PageRenderer({ htmlParser: new HtmlParser(), domTree: new DomTree(), cssParser: new CssParser(), layoutEngine: new LayoutEngine(), paintEngine: paint, svgDecode: async () => picture,
     resourceLoader: { loadResource: vi.fn(), loadBatch: vi.fn(), loadStylesheet: vi.fn().mockResolvedValue(''), loadScript: vi.fn().mockResolvedValue(''), loadImage: vi.fn(), getPriority: vi.fn(), setMaxConcurrent: vi.fn(), on: vi.fn(), off: vi.fn(), dispose: vi.fn() },
     prioritizer: { submit: vi.fn(), submitBatch: vi.fn(), submitPreload: vi.fn(), submitPrefetch: vi.fn(), submitPreconnect: vi.fn(), clear: vi.fn(), dispose: vi.fn() } } as never);
   renderer.setViewport(100, 100, 1);
@@ -34,4 +35,12 @@ it('a square child of a round overflow:hidden box is cut to the circle', async (
 it('without overflow:hidden the child is not clipped', async () => {
   const red = await render('<div style="width:40px;height:40px;border-radius:50%"><div style="width:40px;height:40px;background:#ff0000"></div></div>');
   expect(red(1, 1)).toBe(true);
+});
+
+it('a picture is cut to its own round corners, and object-fit: cover stays in its box', async () => {
+  const picture = { data: Uint8ClampedArray.from({ length: 8 * 4 * 4 }, (_, i) => (i % 4 === 0 || i % 4 === 3 ? 255 : 0)), width: 8, height: 4 };
+  const red = await render('<svg style="display:block;margin-left:30px;width:40px;height:40px;object-fit:cover;border-radius:50%"></svg>', picture);
+  expect(red(50, 20)).toBe(true);
+  expect(red(31, 1)).toBe(false); // the corner
+  expect(red(25, 20)).toBe(false); // beside the box: the picture is twice as wide
 });

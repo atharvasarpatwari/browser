@@ -56,6 +56,11 @@ function scratchCanvas(): ScratchCanvas | null {
   return canvas;
 }
 
+/** Is there a real 2D canvas to draw on? Not in tests. */
+export function hasCanvas(): boolean {
+  return scratchCanvas() !== null;
+}
+
 /** Forget the scratch canvas and cached masks (tests swap the canvas implementation). */
 export function resetTextRaster(): void {
   canvas = undefined;

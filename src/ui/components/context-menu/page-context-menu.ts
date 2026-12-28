@@ -1,6 +1,6 @@
 import type { IDisposable } from '../../../app/dependency-container';
 import { reverseImageSearchLinks } from '../../../browser/search/image-search';
-import { computeViewTransform, pointToFrame } from '../find-bar/find-overlay';
+import { computeViewTransform, pageFrame, pointToFrame } from '../find-bar/find-overlay';
 import type { ContextMenuItem, IContextMenu } from './context-menu';
 
 /** What is under the pointer on a page, as the page's layout resolves it (a link and/or an image). */
@@ -139,7 +139,7 @@ class PageContextMenuController implements IDisposable {
     if (e.defaultPrevented || !canvas || canvas.classList.contains('nova-find-overlay') || !this.deps.area.contains(canvas)) return;
 
     const rect = canvas.getBoundingClientRect();
-    const frame = { width: canvas.width, height: canvas.height };
+    const frame = pageFrame(canvas);
     const view = computeViewTransform({ width: rect.width, height: rect.height }, frame, this.deps.scrollY?.() ?? 0);
     const point = pointToFrame({ x: e.clientX - rect.left, y: e.clientY - rect.top }, view, frame);
 

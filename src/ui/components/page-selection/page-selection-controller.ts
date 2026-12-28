@@ -1,7 +1,7 @@
 import type { IDisposable } from '../../../app/dependency-container';
 import type { FindTextSource } from '../../../browser/navigation-controls/find-in-page';
 import { PageSelection } from '../../../browser/navigation-controls/page-selection';
-import { computeViewTransform, mapRect } from '../find-bar/find-overlay';
+import { computeViewTransform, mapRect, pageFrame } from '../find-bar/find-overlay';
 
 const OVERLAY_CLASS = 'nova-selection-overlay';
 const PAGE_CANVAS = 'canvas:not(.nova-find-overlay):not(.nova-selection-overlay)';
@@ -164,7 +164,7 @@ class PageSelectionController implements IDisposable {
 
   private screenPerPagePixel(canvas: HTMLCanvasElement): number {
     const rect = canvas.getBoundingClientRect();
-    return computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }).scale || 1;
+    return computeViewTransform({ width: rect.width, height: rect.height }, pageFrame(canvas)).scale || 1;
   }
 
   private stopAutoScroll(): void {
@@ -208,7 +208,7 @@ class PageSelectionController implements IDisposable {
     const canvas = this.pageCanvas();
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const frame = { width: canvas.width, height: canvas.height };
+    const frame = pageFrame(canvas);
     const t = computeViewTransform({ width: rect.width, height: rect.height }, frame, this.deps.scrollY?.() ?? 0);
     let x = (clientX - rect.left - t.offsetX) / t.scale;
     let y = (clientY - rect.top - t.offsetY) / t.scale;
@@ -242,7 +242,7 @@ class PageSelectionController implements IDisposable {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = COLOR;
-    const t = computeViewTransform({ width: w, height: h }, { width: canvas.width, height: canvas.height }, this.deps.scrollY?.() ?? 0);
+    const t = computeViewTransform({ width: w, height: h }, pageFrame(canvas), this.deps.scrollY?.() ?? 0);
     for (const rect of rects) {
       const r = mapRect(rect, t);
       ctx.fillRect(r.x, r.y, r.width, r.height);

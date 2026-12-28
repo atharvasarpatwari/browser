@@ -137,6 +137,7 @@ export class InlineFormattingContext {
         this.currentLine.usedWidth > 0) {
       this.startNewLine();
     }
+    if (!noWrap) this.fitBesideFloats(marginBoxWidth);
 
     // Position the box horizontally on the current line
     lb.x = this.originX + leftOffset + this.currentLine.usedWidth + lb.marginLeft;
@@ -282,6 +283,7 @@ export class InlineFormattingContext {
         } else {
           // No good break point — start a new line
           this.startNewLine();
+          this.fitBesideFloats(segWidth);
           this.pushTextSegment(seg.text, segWidth, fontSize, lineHeight, ff);
         }
       } else {
@@ -291,6 +293,7 @@ export class InlineFormattingContext {
           continue;
         }
 
+        if (!noWrap) this.fitBesideFloats(segWidth);
         this.pushTextSegment(seg.text, segWidth, fontSize, lineHeight, ff);
       }
     }
@@ -409,13 +412,13 @@ export class InlineFormattingContext {
    * Returns the total height consumed by all line boxes.
    */
   finalize(textAlign = 'start'): number {
-    let totalHeight = 0;
+    let totalHeight = this.skipped;
     const strutHeight = this.computeStrutHeight();
 
-    // An empty line left after a block (breakForBlock) holds nothing: it takes no height.
+    // A last line that holds nothing takes no height (CSS 2.2 §9.4.2): what is left after a block (breakForBlock), a
+    // <br> or the newline at the end of a <pre>, and the only line of an empty <a>, which pushed Wikipedia's header down.
     const last = this.lineBoxes[this.lineBoxes.length - 1];
-    const beforeLast = this.lineBoxes[this.lineBoxes.length - 2];
-    if (last && beforeLast?.spacer && last.boxes.length === 0 && last.height === 0) this.lineBoxes.pop();
+    if (last && last.boxes.length === 0 && last.height === 0 && last.usedWidth === 0) this.lineBoxes.pop();
     for (const line of this.lineBoxes) {
       // Ensure minimum height of at least the strut height (a block's reserved space is exact).
       if (!line.spacer) line.height = Math.max(line.height, strutHeight);
@@ -465,7 +468,7 @@ export class InlineFormattingContext {
    * Gets the total height of all line boxes.
    */
   getTotalHeight(): number {
-    let total = 0;
+    let total = this.skipped;
     for (const line of this.lineBoxes) {
       total += line.height;
     }
@@ -544,6 +547,7 @@ export class InlineFormattingContext {
     const measurer = getTextMeasurer();
     let rest = text;
     while (rest.length > 0) {
+      this.fitBesideFloats(measurer.measure(rest[0]!, fontSize, ff, weight).width);
       const room = this.getAvailableWidthAt(0) - this.currentLine.usedWidth;
       let n = 1;
       while (n < rest.length && measurer.measure(rest.slice(0, n + 1), fontSize, ff, weight).width <= room) n++;
@@ -556,6 +560,21 @@ export class InlineFormattingContext {
       rest = rest.slice(n);
       if (rest.length > 0) this.startNewLine();
     }
+  }
+
+  /** Height left empty by lines that moved down past floats. */
+  private skipped = 0;
+
+  /**
+   * A line beside floats moves down until its first content fits, or no float is left beside it (CSS 2.2 §9.5). It never
+   * moved, so the words beside a full-width float went past the right edge of the page. Under a pixel is rounding.
+   */
+  private fitBesideFloats(width: number): void {
+    const line = this.currentLine, from = line.y;
+    while (line.boxes.length === 0 && this.getAvailableWidthAt(0) + 1 < Math.min(line.usedWidth + width, this.availableWidth)) {
+      line.y = Math.min(...this.exclusionZones.filter((z) => z.y < line.y + this.computeStrutHeight() && z.bottom > line.y).map((z) => z.bottom));
+    }
+    this.skipped += line.y - from;
   }
 
   private startNewLine(): void {

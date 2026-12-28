@@ -243,7 +243,7 @@ function resolveInset(
  * `absolute` / `fixed`: box is out of flow. Position against the padding
  * box of its containing block, using whichever of top/right/bottom/left
  * are set. If both start+end on an axis are set and width/height are auto,
- * the box is stretched.
+ * the box is stretched, unless it is `sized` already (an image).
  *
  * Mutates box.x, box.y, box.width, box.height in place.
  */
@@ -255,6 +255,7 @@ export function resolveOutOfFlow(
   viewportWidth: number,
   viewportHeight: number,
   fontSize: number,
+  sized = false,
 ): void {
   const style = node.computedStyle ?? new Map();
   const boxSizing = style.get('box-sizing') ?? 'content-box';
@@ -281,8 +282,8 @@ export function resolveOutOfFlow(
   const bottom = resolveInset(style, 'bottom', fontSize, cbHeight);
   const left   = resolveInset(style, 'left', fontSize, cbWidth);
 
-  const hasWidth = style.get('width') !== undefined && style.get('width') !== 'auto';
-  const hasHeight = style.get('height') !== undefined && style.get('height') !== 'auto';
+  const hasWidth = sized || (style.get('width') !== undefined && style.get('width') !== 'auto');
+  const hasHeight = sized || (style.get('height') !== undefined && style.get('height') !== 'auto');
 
   // ── Resolve width ──────────────────────────────────────────────────
   if (left.isAuto && right.isAuto && !hasWidth) {

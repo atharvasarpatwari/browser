@@ -81,6 +81,7 @@ const CASES: Array<[string, string, string, (q: Q) => unknown]> = [
   ['inline-size', '#a{inline-size:111px;block-size:12px}', '<div id="a"></div>', (q) => (q.w('a') === 111 && q.h('a') === 12) || [q.w('a'), q.h('a')]],
   ['border shorthand', '#a{border:3px dashed rgb(0,0,255)}', '<div id="a"></div>', (q) => (q.cs('a', 'border-left-width') === '3px' && q.cs('a', 'border-left-style') === 'dashed') || [q.cs('a', 'border-left-width'), q.cs('a', 'border-left-style')]],
   ['border-width 2 values', '#a{border-style:solid;border-width:1px 4px}', '<div id="a"></div>', (q) => q.cs('a', 'border-right-width') === '4px' || q.cs('a', 'border-right-width')],
+  ['font: inherit', '#p{font:italic bold 20px/30px serif} #a{font:inherit}', '<div id="p"><h1 id="a">x</h1></div>', (q) => { const got = ['font-style', 'font-weight', 'font-size', 'line-height', 'font-family'].map((p) => q.cs('a', p)).join(' '); return got === 'italic 700 20px 30px serif' || got; }],
   ['font shorthand', '#a{font:italic bold 20px/30px serif}', '<div id="a">x</div>', (q) => (q.cs('a', 'font-size') === '20px' && q.cs('a', 'font-style') === 'italic' && /700|bold/.test(q.cs('a', 'font-weight') ?? '') && q.h('a') === 30) || [q.cs('a', 'font-size'), q.cs('a', 'font-style'), q.cs('a', 'font-weight'), q.h('a')]],
   ['background shorthand color', '#a{background:url(x.png) no-repeat center / cover rgb(0,255,0)}', '<div id="a"></div>', (q) => rgb(q.cs('a', 'background-color')) === 'rgb(0,255,0)' || q.cs('a', 'background-color')],
   ['flex shorthand none', '#a{flex:none}', '<div style="display:flex"><div id="a"></div></div>', (q) => (q.cs('a', 'flex-grow') === '0' && q.cs('a', 'flex-shrink') === '0') || [q.cs('a', 'flex-grow'), q.cs('a', 'flex-shrink')]],
@@ -98,6 +99,24 @@ const CASES: Array<[string, string, string, (q: Q) => unknown]> = [
   ['invalid declaration ignored', '#a{width:90px;width:banana;height:5px}', '<div id="a"></div>', (q) => q.w('a') === 90 || q.w('a')],
   ['UA: button inline-block', '', '<button id="a">b</button>', (q) => q.cs('a', 'display') === 'inline-block' || q.cs('a', 'display')],
   ['UA: h2 bold 1.5em', '', '<h2 id="a">x</h2>', (q) => (q.cs('a', 'font-size') === '24px' && /700|bold/.test(q.cs('a', 'font-weight') ?? '')) || [q.cs('a', 'font-size'), q.cs('a', 'font-weight')]],
+  ['UA: bold, italic, underlined, struck and marked text', '', ['b', 'strong', 'i', 'em', 'cite', 'dfn', 'var', 'address', 'u', 'ins', 's', 'strike', 'del', 'mark'].map((t) => `<${t} id="${t}">x</${t}>`).join(''), (q) => {
+    const wrong = [
+      ...['b', 'strong'].filter((t) => q.cs(t, 'font-weight') !== '700'),
+      ...['i', 'em', 'cite', 'dfn', 'var', 'address'].filter((t) => q.cs(t, 'font-style') !== 'italic'),
+      ...['u', 'ins'].filter((t) => !q.cs(t, 'text-decoration')?.includes('underline')),
+      ...['s', 'strike', 'del'].filter((t) => !q.cs(t, 'text-decoration')?.includes('line-through')),
+      ...(/^(yellow|#ffff00)$/.test(q.cs('mark', 'background-color') ?? '') ? [] : ['mark']),
+    ];
+    return wrong.length === 0 || wrong;
+  }],
+  ['UA: an author style beats it', 'b{font-weight:normal} em{font-style:normal}', '<b id="a">x</b><em id="b">x</em>', (q) => (q.cs('a', 'font-weight') === 'normal' && q.cs('b', 'font-style') === 'normal') || [q.cs('a', 'font-weight'), q.cs('b', 'font-style')]],
+  // border-top/right/bottom/left were kept as one value nobody read: no line under a header, no menu arrows
+  ['one-sided border shorthand', '#a{color:#111;border-bottom:2px dashed rgb(0,0,255)}', '<div id="a"></div>', (q) => { const got = ['bottom-width', 'bottom-style', 'bottom-color', 'top-width'].map((p) => rgb(q.cs('a', `border-${p}`))).join(' '); return got === '2px dashed rgb(0,0,255) 0px' || got; }],
+  ['one-sided border shorthand resets what it leaves out', '#a{color:rgb(1,2,3);border:5px dotted red;border-left:solid}', '<div id="a"></div>', (q) => { const got = ['left-width', 'left-style', 'left-color', 'right-width'].map((p) => rgb(q.cs('a', `border-${p}`))).join(' '); return got === '3px solid rgb(1,2,3) 5px' || got; }],
+  ['one side off again', '#a{border:1px solid red;border-right:none;border-top:0}', '<div id="a"></div>', (q) => { const got = ['top', 'right', 'bottom', 'left'].map((s) => q.cs('a', `border-${s}-width`)).join(' '); return got === '0px 0px 1px 1px' || got; }],
+  ['border-inline-start as one value', '#a{border-inline-start:4px solid red}', '<div id="a"></div>', (q) => q.cs('a', 'border-left-width') === '4px' || q.cs('a', 'border-left-width')],
+  ['border-bottom: inherit', '#p{border-bottom:3px solid red} #a{border-bottom:inherit}', '<div id="p"><div id="a"></div></div>', (q) => (q.cs('a', 'border-bottom-width') === '3px' && q.cs('a', 'border-bottom-style') === 'solid') || [q.cs('a', 'border-bottom-width'), q.cs('a', 'border-bottom-style')]],
+  ['border widths are px', '#a{font-size:20px;border-left:.25rem solid;border-right:.5em solid;border-top:3pt solid}', '<div id="a"></div>', (q) => { const got = ['left', 'right', 'top'].map((s) => q.cs('a', `border-${s}-width`)).join(' '); return got === '4px 10px 4px' || got; }],
   ['UA: small 0.83em-ish', '', '<small id="a">x</small>', (q) => /^1[23](\.\d+)?px$/.test(q.cs('a', 'font-size') ?? '') || q.cs('a', 'font-size')],
 ];
 
