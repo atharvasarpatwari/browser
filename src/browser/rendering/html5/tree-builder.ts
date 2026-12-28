@@ -382,9 +382,17 @@ class TreeBuilder implements TreeBuilderContext {
     }
   }
 
+  /**
+   * "Process the token using the rules for the in table insertion mode" (§13.2.6): the rules, not the mode. It stayed
+   * "in table", so after the line break in `</td>\n</tr>` the </tr> was ignored and the next row went into this one:
+   * a table written with line breaks showed its first row only.
+   */
   reprocessInTable(token: Token): void {
+    const saved = this.insertionMode;
     this.insertionMode = Im.IN_TABLE;
     this.processToken(token);
+    if (this.insertionMode === Im.IN_TABLE) this.insertionMode = saved;
+    else if ((this.insertionMode === Im.IN_TABLE_TEXT || this.insertionMode === Im.TEXT) && this.originalInsertionMode === Im.IN_TABLE) this.originalInsertionMode = saved;
   }
 
   /**

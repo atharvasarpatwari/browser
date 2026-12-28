@@ -6,7 +6,9 @@ import { HtmlParser } from '../src/browser/rendering/html-parser';
 import { DomTree } from '../src/browser/rendering/dom-tree';
 import type { DomDocument, DomElement } from '../src/browser/rendering/dom-tree';
 import { LayoutEngine } from '../src/browser/rendering/layout-engine';
-import { PaintEngine } from '../src/browser/rendering/paint-engine';
+import { PaintEngine, type PaintCommand } from '../src/browser/rendering/paint-engine';
+import { drawList, toDrawList } from '../src/browser/rendering/canvas-painter';
+import { resetTextRaster } from '../src/browser/rendering/text-raster';
 
 const VIEWPORT = { width: 400, height: 300 };
 
@@ -225,5 +227,148 @@ describe('page height: what sticks out of html and body', () => {
     expect(content.height).toBeGreaterThan(1500);
     expect(paint.getScroll().documentHeight).toBe(content.y + content.height);
     r.dispose();
+  });
+});
+
+/** A 2D context that notes what is drawn, where on the canvas, and inside which clips. */
+function recorder(width: number, height: number) {
+  const drawn: { what: string; at: number[]; fill: string; alpha: number; clips: number[][] }[] = [];
+  const saved: number[][][] = [];
+  let clips: number[][] = [], path: number[][] = [], origin: number[] = [];
+  const ctx = {
+    canvas: { width, height }, fillStyle: '', globalAlpha: 1, font: '', textAlign: '', filter: 'none', imageSmoothingQuality: '',
+    save: () => { saved.push(clips); },
+    restore: () => { clips = saved.pop() ?? []; },
+    beginPath: () => { path = []; },
+    rect: (...box: number[]) => { path.push(box); },
+    moveTo: (...point: number[]) => { path.push(point); }, lineTo: (...point: number[]) => { path.push(point); }, closePath: () => {},
+    clip: () => { clips = [...clips, ...path]; },
+    setTransform: (_a: number, _b: number, _c: number, _d: number, x: number, y: number) => { origin = [x, y]; },
+    fillRect: (...box: number[]) => { drawn.push({ what: 'box', at: box, fill: ctx.fillStyle, alpha: ctx.globalAlpha, clips }); },
+    fill: () => { drawn.push({ what: 'shape', at: path[0]!, fill: ctx.fillStyle, alpha: ctx.globalAlpha, clips }); },
+    fillText: (text: string) => { drawn.push({ what: text, at: origin, fill: ctx.fillStyle, alpha: ctx.globalAlpha, clips }); },
+  };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, drawn };
+}
+
+// The software rasterizer paints one pixel per CSS px; a tablet has 5. drawTo() draws on the canvas that is on screen.
+describe('PaintEngine.drawTo', () => {
+  const show = (paint: PaintEngine, density: number) => {
+    const { ctx, drawn } = recorder(VIEWPORT.width * density, VIEWPORT.height * density);
+    paint.drawTo(ctx, density);
+    return drawn;
+  };
+  const places = (drawn: ReturnType<typeof show>, fill = 'rgba(255,0,0,1)') => drawn.filter((d) => d.fill === fill).map((d) => d.at);
+
+  it('draws what is on screen and nothing else, in the pixels of the screen', () => {
+    const paint = paintPage(); // red from 1000 to 1100
+    expect(places(show(paint, 2.25))).toEqual([]);
+    paint.setScroll(800);
+    expect(places(show(paint, 2.25))).toEqual([[0, 450, 900, 225]]);
+    paint.setScroll(701); // 1 px of it is in view
+    expect(places(show(paint, 2.25))).toEqual([[0, 673, 900, 225]]);
+    paint.setScroll(700);
+    expect(places(show(paint, 2.25))).toEqual([]);
+  });
+
+  it('works the page out once per change, not at every scroll step', () => {
+    const { doc } = buildDoc(1000);
+    const paint = new PaintEngine(VIEWPORT);
+    paint.paint(doc);
+    const composite = vi.spyOn(paint, 'compositeFrame');
+    for (const y of [0, 100, 800]) { paint.setScroll(y); show(paint, 1); }
+    expect(composite).toHaveBeenCalledTimes(1);
+    paint.paint(doc);
+    show(paint, 1);
+    expect(composite).toHaveBeenCalledTimes(2);
+  });
+
+  it('a fixed bar stays where it is, over the page that scrolls', async () => {
+    const { paint, r } = await open('<html><body style="margin:0"><div style="position:fixed;top:0;left:0;width:400px;height:20px;background:#00f"></div>'
+      + '<div style="height:1000px"></div><div style="height:100px;background:#f00"></div></body></html>');
+    paint.setScroll(800);
+    const drawn = show(paint, 1);
+    expect(places(drawn)).toEqual([[0, 200, 400, 100]]);
+    expect(places(drawn, 'rgba(0,0,255,1)')).toEqual([[0, 0, 400, 20]]);
+    expect(drawn[drawn.length - 1]?.fill).toBe('rgba(0,0,255,1)');
+    r.dispose();
+  });
+
+  it('a page longer than any bitmap can be scrolls to its end', () => {
+    vi.stubGlobal('OffscreenCanvas', class { getContext() { return {}; } }); // there is a canvas here
+    resetTextRaster();
+    try {
+      const paint = paintPage(30_000);
+      expect(paint.getScroll().max).toBe(Math.ceil(paint.getScroll().documentHeight) - VIEWPORT.height);
+      paint.setScroll(30_100 - VIEWPORT.height);
+      expect(places(show(paint, 1))).toEqual([[0, 200, 400, 100]]);
+    } finally {
+      vi.unstubAllGlobals();
+      resetTextRaster();
+    }
+  });
+});
+
+describe('canvas-painter', () => {
+  const cmd = (type: PaintCommand['type'], ...params: unknown[]): PaintCommand => ({ type, params });
+  const draw = (commands: PaintCommand[], density = 1) => {
+    const { ctx, drawn } = recorder(500, 500);
+    drawList(ctx, toDrawList(commands), density, 0);
+    return { ctx, drawn };
+  };
+
+  it('boxes that touch on the page touch on the screen, on whole pixels; a hairline does not vanish', () => {
+    const { drawn: [a, b, line] } = draw([cmd('fillRect', 0, 10.3, 50, 20.3), cmd('fillRect', 0, 30.6, 50, 20.3), cmd('fillRect', 0, 60, 50, 0.1)], 2.25);
+    expect(a!.at).toEqual([0, 23, 113, 46]);
+    expect(b!.at).toEqual([0, 69, 113, 46]);
+    expect(line!.at[3]).toBe(1);
+  });
+
+  it('a clip ends where it should, also one inside another; what it hides is not drawn at all', () => {
+    const { drawn } = draw([
+      cmd('save'), cmd('clip', 0, 0, 100, 100), cmd('fillRect', 1, 0, 9, 9), cmd('fillRect', 9, 200, 9, 9),
+      cmd('save'), cmd('clip', 20, 20, 50, 50), cmd('fillRect', 2, 30, 9, 9), cmd('restore'),
+      cmd('fillRect', 3, 0, 9, 9), cmd('restore'), cmd('fillRect', 4, 0, 9, 9),
+    ]);
+    const outer = [0, 0, 100, 100], inner = [20, 20, 50, 50];
+    expect(drawn.map((d) => [d.at[0], d.clips])).toEqual([[1, [outer]], [2, [outer, inner]], [3, [outer]], [4, []]]);
+  });
+
+  it('a see-through group inside another: both count', () => {
+    const box = cmd('fillRect', 0, 0, 9, 9);
+    const { drawn } = draw([cmd('save'), cmd('setGlobalAlpha', 0.5), box, cmd('save'), cmd('setGlobalAlpha', 0.5), box, cmd('restore'), box, cmd('restore'), box]);
+    expect(drawn.map((d) => d.alpha)).toEqual([0.5, 0.25, 0.5, 1]);
+  });
+
+  it('one side of a border whose colour changes at the corners ends at their diagonals', () => {
+    const { drawn } = draw([cmd('setFillStyle', '#f00'), cmd('fillRoundedRing', null, 0, 0, 40, 30, 10, 10, 10, 10, [true, false, false, true])], 2);
+    // The top's four corners and the left's, in the pixels of the screen; the diagonals meet 15 px in, half the height.
+    expect(drawn[0]!.clips).toEqual([[0, 0], [80, 0], [50, 30], [30, 30], [0, 60], [0, 0], [30, 30], [30, 30]]);
+    expect(drawn).toHaveLength(1);
+  });
+
+  it('text keeps the size it was measured at, and its baseline is on a whole pixel', () => {
+    const { ctx, drawn } = draw([cmd('setFont', 'bold 16px serif'), cmd('fillText', 'word', 10, 20.3, 33)], 2.25);
+    expect(ctx.font).toBe('bold 16px serif');
+    expect(drawn[0]).toMatchObject({ what: 'word', at: [22.5, 46] });
+  });
+
+  it('what throws a shadow is itself off the screen, however wide it is', () => {
+    const shadow = { offsetX: 0, offsetY: 4, blur: 6, spread: 2, color: { r: 0, g: 0, b: 0, a: 0.5 }, inset: false };
+    for (const width of [50, 30_000]) {
+      const { drawn: [shape] } = draw([cmd('applyBoxShadow', shadow, -10, 20, width, 40)]);
+      expect(shape!.at[0]! + shape!.at[2]!).toBeLessThanOrEqual(0);
+    }
+  });
+
+  it('one drawing that fails is left out and reported once; the rest of the page is there', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { ctx, drawn } = recorder(500, 500);
+    const list = toDrawList([cmd('drawImage', { data: new Uint8ClampedArray(4), width: 5, height: 5 }, 0, 0, 5, 5), cmd('fillRect', 0, 0, 5, 5)]);
+    drawList(ctx, list, 1, 0);
+    drawList(ctx, list, 1, 0);
+    expect(drawn).toHaveLength(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

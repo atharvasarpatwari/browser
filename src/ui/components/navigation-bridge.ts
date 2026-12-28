@@ -295,6 +295,18 @@ class NavigationBridge implements INavigationBridge {
           this.bus.emit({ kind: 'urlNavigated', url: e.url });
           break;
 
+        case 'hashChanged': {
+          this._currentUrl = e.toUrl;
+          if (this.tabs.activeTab && /^https?:/i.test(e.toUrl)) this.tabs.activeTab.setUrl(e.toUrl);
+          const wasNavigating = this._navigating;
+          this._navigating = true;
+          this.addressBar.setValue(e.toUrl);
+          this._navigating = wasNavigating;
+          // navigate(), goBack() and goForward() say so themselves; this one is the page's own doing.
+          if (!wasNavigating) this.bus.emit({ kind: 'urlNavigated', url: e.toUrl });
+          break;
+        }
+
         case 'navigationFailed':
           this._setLoading(false);
           this.addressBar.setLoading(false);
@@ -602,7 +614,8 @@ class NavigationBridge implements INavigationBridge {
         void Promise.resolve(this.nav.navigate(url)).finally(() => { if (this.syncNavigating === url) this.syncNavigating = null; });
       }
     } else if (tab.url && switched && currentEntry) {
-      void this.nav.navigateTo({ url: tab.url, type: NavigationType.Replace, userInitiated: false });
+      // The same entry, not a new one: NavigationFetcher keeps the reader's place on the page under its id.
+      void this.nav.navigateTo({ url: tab.url, type: NavigationType.Replace, userInitiated: false, entryId: currentEntry.id });
     }
   }
 
@@ -650,6 +663,7 @@ class NavigationBridge implements INavigationBridge {
     this.nav.on('navigationFailed', this.navHandler);
     this.nav.on('navigationStopped', this.navHandler);
     this.nav.on('urlRedirected', this.navHandler);
+    this.nav.on('hashChanged', this.navHandler);
     this.nav.on('canGoBackChanged', this.navHandler);
     this.nav.on('canGoForwardChanged', this.navHandler);
   }
@@ -758,6 +772,7 @@ class NavigationBridge implements INavigationBridge {
     this.nav.off('navigationFailed', this.navHandler);
     this.nav.off('navigationStopped', this.navHandler);
     this.nav.off('urlRedirected', this.navHandler);
+    this.nav.off('hashChanged', this.navHandler);
     this.nav.off('canGoBackChanged', this.navHandler);
     this.nav.off('canGoForwardChanged', this.navHandler);
     this.tabs.off('tabActivated', this.tabManagerHandler);

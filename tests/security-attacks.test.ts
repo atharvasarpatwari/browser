@@ -417,17 +417,18 @@ describe('B. Where a page can send the tab', () => {
     expect(p.controller.getCurrentEntry()?.url).toBe('https://evil.test/start');
   });
 
-  it.fails('VULN-05 history.pushState cannot put another origin in the address bar', async () => {
+  it('VULN-05 history.pushState cannot put another origin in the address bar', async () => {
     const p = await pageAt('https://evil.test/start');
     const thrown = p.run(iife(`try { history.pushState(null, '', 'https://bank.test/login'); return 'no error'; } catch (e) { return e.name; }`));
     expect(p.controller.getCurrentEntry()?.url).toBe('https://evil.test/start');
     expect(thrown).toBe('SecurityError');
   });
 
-  it.fails('VULN-05b history.replaceState cannot put another origin in the address bar', async () => {
+  it('VULN-05b history.replaceState cannot put another origin in the address bar', async () => {
     const p = await pageAt('https://evil.test/start');
-    p.run(`try { history.replaceState(null, '', 'https://paypal.com/signin'); } catch (e) {} 0`);
+    const thrown = p.run(iife(`try { history.replaceState(null, '', 'https://paypal.com/signin'); return 'no error'; } catch (e) { return e.name; }`));
     expect(p.controller.getCurrentEntry()?.url).toBe('https://evil.test/start');
+    expect(thrown).toBe('SecurityError');
   });
 
   it('B2 same-origin pushState still works', async () => {

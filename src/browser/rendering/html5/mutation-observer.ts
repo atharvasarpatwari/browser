@@ -383,6 +383,7 @@ function sanitizeAddedNode(node: HtmlNode): void {
   for (const [name, value] of attrs) {
     // Block event handler attributes
     if (isEventHandlerAttribute(name)) {
+      if (name.toLowerCase() === 'onclick') el.onclickRemoved = true;
       attrsToRemove.push(name);
       continue;
     }

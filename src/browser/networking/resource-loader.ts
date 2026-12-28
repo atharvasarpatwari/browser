@@ -280,7 +280,9 @@ class ResourceLoader implements IResourceLoader {
             );
           }
 
-          currentUrl = new URL(location, currentUrl).toString();
+          const next = new URL(location, currentUrl);
+          if (!next.hash) next.hash = new URL(currentUrl).hash; // a redirect keeps the #fragment (Fetch §4.4)
+          currentUrl = next.toString();
           // After a form POST, 303 (and 301/302, as browsers do) continue as a GET without the body;
           // 307/308 repeat the POST.
           if (specBase.method === 'POST' && (res.statusCode === 303 || res.statusCode === 301 || res.statusCode === 302)) {
@@ -309,12 +311,13 @@ class ResourceLoader implements IResourceLoader {
         const { key: _k, createdAt: _c, lastAccessedAt: _l, sizeBytes: _s, ...kept } = stale;
         await this.cache.set(url, {
           ...kept,
+          url: currentUrl,
           headers: headers304,
           etag: res.headers.get('etag') ?? stale.etag,
           lastModified: res.headers.get('last-modified') ?? stale.lastModified,
           expiresAt,
         });
-        return fromCacheEntry({ ...stale, headers: headers304 }, _kind, durationMs);
+        return fromCacheEntry({ ...stale, url: currentUrl, headers: headers304 }, _kind, durationMs);
       }
 
       const parsed = this.responseParser.parse(res);
@@ -408,7 +411,7 @@ class ResourceLoader implements IResourceLoader {
         const immutable = cacheControl.includes('immutable');
 
         await this.cache.set(url, {
-          url,
+          url: currentUrl,
           body: res.body,
           bodyBinary: res.bodyBinary,
           contentType: parsed.mimeType.full || 'application/octet-stream',

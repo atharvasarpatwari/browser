@@ -90,6 +90,7 @@ describe('BrowserEngine with a POST navigation', () => {
     let r = ready();
     await nav.navigateTo({ url: 'https://ex.com/order', type: NavigationType.Push, userInitiated: true, postData: { body: 'item=1', contentType: 'application/x-www-form-urlencoded' } });
     await r;
+    await nav.navigate('https://ex.com/order#total'); // a jump on the result page
     r = ready();
     await nav.navigate('https://ex.com/next');
     await r;

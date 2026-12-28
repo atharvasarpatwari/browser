@@ -1,7 +1,9 @@
 import type { IDisposable } from '../../app/dependency-container';
 
 interface CacheEntry {
+  /** The address that was asked for. */
   readonly key: string;
+  /** The address the response came from: another one after a redirect. */
   readonly url: string;
   readonly body: string;
   /** Raw bytes for binary bodies (images, fonts); the image decoder needs these, not `body`. */
@@ -118,7 +120,7 @@ class CacheManager implements ICacheManager {
 
     const entry: CacheEntry = {
       key: url,
-      url,
+      url: data.url,
       body: data.body,
       bodyBinary: data.bodyBinary ?? null,
       headers: data.headers,
@@ -225,7 +227,7 @@ class CacheManager implements ICacheManager {
 
       while (this.totalSizeBytes > this.policy.maxSizeBytes && sorted.length > 0) {
         const oldest = sorted.shift()!;
-        this.store.delete(oldest.url);
+        this.store.delete(oldest.key);
         this.totalSizeBytes -= oldest.sizeBytes;
         this.evictionCount++;
         pruned++;
@@ -241,7 +243,7 @@ class CacheManager implements ICacheManager {
 
     while (this.totalSizeBytes + neededBytes > this.policy.maxSizeBytes && sorted.length > 0) {
       const oldest = sorted.shift()!;
-      this.store.delete(oldest.url);
+      this.store.delete(oldest.key);
       this.totalSizeBytes -= oldest.sizeBytes;
       this.evictionCount++;
     }
@@ -253,7 +255,7 @@ class CacheManager implements ICacheManager {
 
     for (let i = 0; i < count && sorted.length > 0; i++) {
       const oldest = sorted.shift()!;
-      this.store.delete(oldest.url);
+      this.store.delete(oldest.key);
       this.totalSizeBytes -= oldest.sizeBytes;
       this.evictionCount++;
     }

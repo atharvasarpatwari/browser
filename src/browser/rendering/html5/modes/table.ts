@@ -61,6 +61,11 @@ export function handleInTable(ctx: TreeBuilderContext, token: Token): void {
           ctx.resetInsertionMode();
           ctx.processToken(token);
           return;
+        // By the rules for "in head": they stay where they are. A script between two cells went in front of the table and
+        // was never closed, so the rows after it went into its row.
+        case 'style': case 'script': case 'template':
+          ctx.processInHeadToken(token);
+          return;
         case 'input':
           if ((token.attrs?.get('type') ?? '').toLowerCase() !== 'hidden') {
             ctx.parseError(token);

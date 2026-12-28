@@ -13,7 +13,7 @@ import type { IUrlParser, ParsedUrl } from '../../browser/navigation/url-parser'
 import type { IContentRenderer } from '../components/content-renderer/content-renderer';
 import type { INavigationBridge } from '../components/navigation-bridge';
 import type { IBrowserEngine, EngineEvent, IPageLoader } from '../../browser/engine/browser-engine';
-import { computeViewTransform, mapRect, pointToFrame } from '../components/find-bar/find-overlay';
+import { computeViewTransform, mapRect, pageFrame, pointToFrame } from '../components/find-bar/find-overlay';
 import {
   controlKind, controlValue, setControlValue, isTextEditable, isSubmitButton, isDisabled, toggleControl,
   formOf, formDataEntries, firstMissingRequired, isShown, videoAt, videoSources,
@@ -44,7 +44,7 @@ import { MobileLayout } from '../layout/mobile-layout';
 import { TrackerBlocker } from '../../browser/security/tracker-blocker';
 import { AdBlocker } from '../../browser/security/ad-blocker';
 import { UrlParser } from '../../browser/navigation/url-parser';
-import { NavigationController } from '../../browser/navigation/navigation-controller';
+import { NavigationController, NavigationType } from '../../browser/navigation/navigation-controller';
 import { NavigationBridge } from '../components/navigation-bridge';
 import { ContentRenderer } from '../components/content-renderer/content-renderer';
 import { NavigationFetcher } from '../components/navigation-fetcher';
@@ -881,7 +881,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
       await this.navigationBridge.navigate(url, postData);
       // Built-in pages were already drawn when the navigation committed (onNavigationCommitted).
       const currentUrl = this.navigationBridge.currentUrl;
-      if (currentUrl && !this.drawnOnCommit(this.parseOrNull(currentUrl))) {
+      const inPage = this.pipelineController?.getCurrentEntry()?.type === NavigationType.HashChange; // it is on screen
+      if (currentUrl && !inPage && !this.drawnOnCommit(this.parseOrNull(currentUrl))) {
         this.handleContentForUrl(currentUrl);
       }
       this.syncAll();
@@ -1992,7 +1993,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     const canvas = this.contentArea?.querySelector('canvas:not(.nova-find-overlay)') as HTMLCanvasElement | null;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const frame = { width: canvas.width, height: canvas.height };
+    const frame = pageFrame(canvas);
     const view = computeViewTransform({ width: rect.width, height: rect.height }, frame, this.paintEngine?.getScroll().y ?? 0);
     return pointToFrame({ x: x - rect.left, y: y - rect.top }, view, frame);
   }
@@ -2015,11 +2016,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
     const scroll = this.paintEngine?.getScroll().y ?? 0;
     const hit = layout.getElementAtPoint(point.x, point.y, scroll);
     if (!hit) return 'none';
+    const pageY = point.y - scroll + this.scrollOf(hit); // before the click: its scripts can scroll the page
     const notCanceled = this.browserEngine?.dispatchPageEvent(hit, 'click') ?? true;
     const did = notCanceled ? this.activateElement(hit) : 'scripted';
     // Nothing else to do here: play the video under the tap. That includes a click its scripts cancelled (a custom
     // player's play button), since they can't play it: Nova's media is simulated.
-    const video = did === 'none' || did === 'scripted' ? videoAt(hit, point.x, point.y - scroll + this.scrollOf(hit)) : null;
+    const video = did === 'none' || did === 'scripted' ? videoAt(hit, point.x, pageY) : null;
     if (!video) return did;
     this.openVideoPlayer(video);
     return 'field';
@@ -2055,7 +2057,9 @@ class BrowserWindowPage implements IBrowserWindowPage {
     }
     if (!link) return 'none';
     const href = link.attributes.get('href')!.trim();
-    if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return 'none';
+    if (!href || /^javascript:/i.test(href)) return 'none';
+    // A button by its inline `onclick`, which Nova does not run: going to the top would only lose the reader's place.
+    if (href === '#' && link.onclickRemoved) return 'none';
     const url = this.resolveContextUrl(href);
     if ((link.attributes.get('target') ?? '').toLowerCase() === '_blank') this.createTab(url);
     else void this.navigate(url);
@@ -2109,7 +2113,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
       // Another page: the video was started on the old one after the navigation, while the next one was downloading.
       if (!host.isConnected || !canvas || !box || this.paintEngine?.getScroll().document !== page) { close(); return; }
       const rect = canvas.getBoundingClientRect(), area = host.getBoundingClientRect();
-      const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.scrollOf(el));
+      const view = computeViewTransform({ width: rect.width, height: rect.height }, pageFrame(canvas), this.scrollOf(el));
       const r = mapRect({ x: box.x + box.borderLeft, y: box.y + box.borderTop, width: box.width - box.borderLeft - box.borderRight, height: box.height - box.borderTop - box.borderBottom }, view);
       if (r.y + r.height <= 0 || r.y >= rect.height) {
         if (this.scrolling || inFixedBox(el)) close(); else this.scrollPageTo(box.y);
@@ -2123,7 +2127,12 @@ class BrowserWindowPage implements IBrowserWindowPage {
       ].join(';');
     };
     this.videoPlayer = { place, close };
-    player.addEventListener('fullscreenchange', place);
+    player.addEventListener('fullscreenchange', () => {
+      // Android's WebView keeps the screen on through the view a video was started in. One paused and played again in
+      // fullscreen let the screen go dark after leaving it, so start it anew in the page (22 ms: nobody notices).
+      if (document.fullscreenElement !== player && !player.paused) { player.pause(); player.play().catch(() => {}); }
+      place();
+    });
     this.contentArea?.appendChild(host);
     place();
   }
@@ -2139,7 +2148,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
     const box = el.layoutBox;
     if (!canvas || !box) return;
     const rect = canvas.getBoundingClientRect();
-    const view = computeViewTransform({ width: rect.width, height: rect.height }, { width: canvas.width, height: canvas.height }, this.scrollOf(el));
+    const view = computeViewTransform({ width: rect.width, height: rect.height }, pageFrame(canvas), this.scrollOf(el));
     const inner = mapRect({ x: box.x + box.borderLeft, y: box.y + box.borderTop, width: box.width - box.borderLeft - box.borderRight, height: box.height - box.borderTop - box.borderBottom }, view);
     const style = el.computedStyle ?? new Map<string, string>();
     const kind = controlKind(el);
@@ -2293,7 +2302,8 @@ class BrowserWindowPage implements IBrowserWindowPage {
   /** Resolves a link/image address against the page it is on (relative `href="/about"` is the usual case). */
   private resolveContextUrl(raw: string): string {
     try {
-      return new URL(raw, this.navigationBridge?.currentUrl || undefined).href;
+      // The history entry's, which history.pushState() changes too.
+      return new URL(raw, this.pipelineController?.getCurrentEntry()?.url || this.navigationBridge?.currentUrl || undefined).href;
     } catch {
       return raw;
     }
@@ -2446,6 +2456,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
           this.contentRenderer!,
           this.paintEngine!,
           controller,
+          (y) => this.scrollPageTo(y),
         );
         this.navigationFetcher.start();
       }
@@ -2491,6 +2502,7 @@ class BrowserWindowPage implements IBrowserWindowPage {
         this.contentRenderer!,
         this.paintEngine!,
         controller,
+        (y) => this.scrollPageTo(y),
       );
       this.navigationFetcher.start();
     }

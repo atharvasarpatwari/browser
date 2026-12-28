@@ -402,6 +402,13 @@ describe('NavigationBridge', () => {
       );
     });
 
+    it('a #fragment jump of the page itself shows in the tab and the address bar', () => {
+      const { bridge, nav, tab, addressBar } = buildBridge();
+      const entry = makeEntry('https://example.com/page#a');
+      nav.bus.emit('hashChanged', { kind: 'hashChanged', fromUrl: 'https://example.com/page', toUrl: entry.url, hash: '#a', entry });
+      expect([bridge.currentUrl, tab.url, addressBar.barState.value]).toEqual(Array(3).fill('https://example.com/page#a'));
+    });
+
     it('reload() should call navController.reload()', () => {
       const { bridge, nav } = buildBridge();
       nav.navState.currentEntry = makeEntry('https://example.com');

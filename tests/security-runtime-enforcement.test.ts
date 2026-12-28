@@ -94,7 +94,7 @@ function createMockPaintEngine(): IPaintEngine {
     getLayers: vi.fn().mockReturnValue([]),
     getLayerById: vi.fn(),
     compositeFrame: vi.fn().mockReturnValue([]),
-    rasterize: vi.fn(),
+    rasterize: vi.fn(), drawTo: vi.fn(),
     rasterizeAsync: vi.fn().mockReturnValue(Promise.resolve({} as ImageData)),
     resize: vi.fn(),
     setScroll: vi.fn().mockReturnValue(0),

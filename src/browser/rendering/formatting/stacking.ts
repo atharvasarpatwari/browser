@@ -374,15 +374,19 @@ function sortChildContexts(ctx: StackingContext): void {
  *
  * @param ctx - The stacking context to render
  * @param paintElement - Callback to paint a single element and return its commands
- * @returns Flat array of paint commands
+ * @param commands - Where they go: one list for the page. Each context used to make its own and spread it into its
+ *   parent's (`push(...)`), which overflows the call stack from about 120,000 commands on: Wikipedia's longest articles
+ *   showed only their address.
+ * @returns `commands`
  */
 export function renderStackingContext(
   ctx: StackingContext,
   paintElement: (el: DomElement) => PaintCmd[],
   /** Paint only these elements: `paintElement` filters the rest, this covers bgCommands too. */
   include?: (el: DomElement) => boolean,
+  commands: PaintCmd[] = [],
 ): PaintCmd[] {
-  const commands: PaintCmd[] = [];
+  const add = (more: readonly PaintCmd[]): void => { for (const c of more) commands.push(c); };
   // An opacity:0 group (fade-in overlays, closed menus' masks) paints nothing.
   if (ctx.isGrouped && ctx.groupOpacity <= 0) return commands;
 
@@ -400,45 +404,45 @@ export function renderStackingContext(
 
   // ── Layer 0: Background/borders of the context-forming element ─────
   // (bgCommands are populated externally by the paint engine)
-  if (!include || include(ctx.element)) commands.push(...(ctx.pseudo ? paintElement(ctx.element) : ctx.bgCommands));
+  if (!include || include(ctx.element)) add(ctx.pseudo ? paintElement(ctx.element) : ctx.bgCommands);
 
   // ── Layer 1: Child contexts with negative z-index ──────────────────
   for (const child of ctx.children) {
     if (child.zIndex < 0) {
-      commands.push(...renderStackingContext(child, paintElement, include));
+      renderStackingContext(child, paintElement, include, commands);
     }
   }
 
   // ── Layer 2: Block non-positioned in-flow descendants ──────────────
   for (const el of ctx.blockEntries) {
-    commands.push(...paintElement(el));
+    add(paintElement(el));
   }
 
   // ── Layer 3: Float non-positioned descendants ──────────────────────
   for (const el of ctx.floatEntries) {
-    commands.push(...paintElement(el));
+    add(paintElement(el));
   }
 
   // ── Layer 4: Inline non-positioned in-flow descendants ─────────────
   for (const el of ctx.inlineEntries) {
-    commands.push(...paintElement(el));
+    add(paintElement(el));
   }
 
   // ── Layer 5: Positioned descendants with z-index auto or 0, plus
   //     child stacking contexts with z-index exactly 0 ──────────────────
   for (const el of ctx.positionedAutoEntries) {
-    commands.push(...paintElement(el));
+    add(paintElement(el));
   }
   for (const child of ctx.children) {
     if (child.zIndex === 0) {
-      commands.push(...renderStackingContext(child, paintElement, include));
+      renderStackingContext(child, paintElement, include, commands);
     }
   }
 
   // ── Layer 6: Child contexts with positive z-index ──────────────────
   for (const child of ctx.children) {
     if (child.zIndex > 0) {
-      commands.push(...renderStackingContext(child, paintElement, include));
+      renderStackingContext(child, paintElement, include, commands);
     }
   }
 

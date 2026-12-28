@@ -10,6 +10,8 @@
 - **38 remain open; none of them is Critical.**
 - `tests/security-attacks.test.ts` is now 367 cases: 280 pass, 87 are `it.fails`.
 
+**Update (2026-12-23):** [2026-12-23-nova-keep-place-on-tab-switch.md](2026-12-23-nova-keep-place-on-tab-switch.md) fixed VULN-05. 37 remain open. Of the 367 cases, 282 pass and 85 are `it.fails`.
+
 ---
 
 ## Summary
@@ -34,17 +36,17 @@ The vectors fall into 15 areas (A to O below). Every vector a unit test can run 
 | 3 | **Fixed.** **VULN-42 + VULN-21 + VULN-22**: `JwtManager` (used by the OpenID Connect provider). | Critical | `alg: none` and RS256 tokens pass without a signature check. A missing `iss`/`aud` skips those checks. The HS256 "HMAC" XORs the key with the first 32 bytes of `header.payload`, which is the header alone. So **the payload is never signed** (edit any claim, keep the signature), and one token reveals the key's first 32 bytes. |
 | 4 | **VULN-09/10/16 + VULN-31**: page `fetch()` forwards CR/LF in header values and in the method, and the desktop raw HTTP/1.1 client writes them byte for byte. | High | HTTP request smuggling / header injection. A page can also set `Cookie`, `Referer`, `Sec-Fetch-Site` and **`Origin`**, which defeats server-side CSRF defences that trust those headers. |
 | 5 | **VULN-35 + VULN-38**, desktop and Android: cookie tossing to a public suffix (`Domain=com`, `co.uk`, `github.io`), and CR/LF/NUL accepted in script cookies. | High | evil.com plants a session cookie on every .com site (login CSRF, session fixation). Each hole was tested separately, not chained. Chained, a .com-wide cookie with CR/LF would make every .com request smuggle headers on desktop, or fail on Android, where OkHttp refuses CR/LF. |
-| 6 | **VULN-05**: `history.pushState(null, '', 'https://bank.test/login')` from evil.test. | High | The tab's address becomes bank.test: phishing with the real address showing. |
+| 6 | **Fixed.** **VULN-05**: `history.pushState(null, '', 'https://bank.test/login')` from evil.test. | High | The tab's address becomes bank.test: phishing with the real address showing. |
 | 7 | **VULN-13/14**: a public page's `fetch()` reaches `127.0.0.1`, `192.168.x`, `169.254.169.254` and ports 22/25/5060/6667. | High | Attacks on routers and local admin panels, cloud metadata (SSRF) and cross-protocol attacks. The Private Network Access module exists but is not applied to page `fetch()`. |
 
-## Severity index (43 open holes)
+## Severity index (37 open holes)
 
 - **Critical: none open.**
   - Fixed: VULN-06 (`about:` markup runs in Nova's frame), VULN-21 (JWT `alg: none` / RS256 unchecked), VULN-42 (JWT payload unsigned).
   - VULN-01 is now Low (latent).
-- **High (14 open):**
+- **High (13 open):**
+  - Fixed: VULN-05 (`pushState` / `replaceState` spoofing).
   - VULN-04: page → `about:<markup>`;
-  - VULN-05: `pushState` spoofing;
   - VULN-08: `allow-scripts` + `allow-same-origin`;
   - VULN-09, 10, 16: CR/LF smuggling;
   - VULN-13: local network;
@@ -111,7 +113,7 @@ The vectors fall into 15 areas (A to O below). Every vector a unit test can run 
 | Open Nova's own pages from a web page (`nova://settings`, `nova://research?q=`, which spends the user's API key, `nova://saved?id=`) | **VULN-02** | VULN-02, 02b |
 | Navigate the tab to `file:///etc/passwd` | **VULN-03** | VULN-03 |
 | Navigate to `about:<markup>` (step 1 of chain 1) | **VULN-04** | VULN-04 |
-| `history.pushState` / `replaceState` to another origin (address-bar spoofing) | **VULN-05** | VULN-05, 05b |
+| `history.pushState` / `replaceState` to another origin (address-bar spoofing) | Fixed (was **VULN-05**) | VULN-05, 05b |
 | Same-origin `pushState` still works | Blocked (regression guard) | B2 |
 | `window.open` floods, popups on the engine WebView (`javaScriptCanOpenWindowsAutomatically = true`) | Not unit-tested (device) | — |
 
@@ -263,7 +265,7 @@ None fixed: this session only adds tests. Where each hole lives, for the session
 |------|-------|
 | 01 | Built-in prototypes are created once per engine, not per `createGlobalEnv`. Latent: `snapshotSharedPrototypes` restores them when a page is replaced |
 | 02–04 | `location.href` setter → `controller.navigate(url)` (`src/browser/js/history-bindings.ts`), which marks every navigation `userInitiated: true` (`navigation-controller.ts` `navigate`). The only scheme check is `BLOCKED_PROTOCOLS` (`javascript:`, `vbscript:`, `data:`) |
-| 05 | `navigation-controller.ts` `pushState` / `replaceState`: resolve the URL and accept any origin |
+| 05 | **Fixed** (another origin is refused with a `SecurityError`). `navigation-controller.ts` `pushState` / `replaceState`: resolve the URL and accept any origin |
 | 06–07 | **Fixed** (escaped). `src/ui/pages/browser-window.ts` `renderSpecialPage` default branch writes `${page}`; the "Other protocols" branch of `handleContentForUrl` writes `${url}`; neither is escaped |
 | 08 | `src/ui/components/content-renderer/content-renderer.ts:54`: the default sandbox is `allow-same-origin allow-scripts allow-forms allow-popups` |
 | 09–14, 31 | `src/browser/js/fetch-api.ts`: no header-value, method, scheme, port, address-space or forbidden-header check before `platformFetch` |

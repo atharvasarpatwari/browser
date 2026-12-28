@@ -184,12 +184,29 @@ export function parseGradient(value: string): GradientInfo | null {
   };
 }
 
-export function evaluateGradient(grad: GradientInfo, x: number, y: number, w: number, h: number): RGBA {
-  if (!w || !h) return { r: 0, g: 0, b: 0, a: 0 };
+/**
+ * How a gradient lies in a w×h box, whichever painter draws it. Offset 0 of its stops is at the start of `line` (linear)
+ * or in the centre of `ellipse` (radial), offset 1 at the end of the line or on the ellipse.
+ */
+export interface GradientGeometry {
+  readonly stops: ColorStop[];
+  readonly line?: { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number };
+  readonly ellipse?: { readonly cx: number; readonly cy: number; readonly rx: number; readonly ry: number };
+}
 
-  let t: number;
+/** Per gradient, for the box it was last asked for: the software painter asks once per pixel. */
+const geometries = new WeakMap<GradientInfo, { w: number; h: number; at: GradientGeometry }>();
+
+export function gradientGeometry(grad: GradientInfo, w: number, h: number): GradientGeometry {
+  const hit = geometries.get(grad);
+  if (hit && hit.w === w && hit.h === h) return hit.at;
+  const at = measureGradient(grad, w, h);
+  geometries.set(grad, { w, h, at });
+  return at;
+}
+
+function measureGradient(grad: GradientInfo, w: number, h: number): GradientGeometry {
   const { angle, position, shape, size } = grad;
-  let { stops } = grad;
 
   if (grad.type === 'linear' || grad.type === 'repeating-linear') {
     // The gradient line through the centre, long enough to reach the corners (CSS Images §3.1.1).
@@ -202,36 +219,51 @@ export function evaluateGradient(grad: GradientInfo, x: number, y: number, w: nu
     const nx = Math.sin(rad);
     const ny = -Math.cos(rad);
     const length = Math.abs(w * nx) + Math.abs(h * ny) || 1;
-    t = ((x - w / 2) * nx + (y - h / 2) * ny) / length + 0.5;
-    if (grad.rawStops) stops = stopsForLength(grad, length);
-  } else if (grad.radii) {
-    // Explicit radii: distance in units of the ellipse's own radii.
-    const rx = Number.isFinite(grad.radii.rx) ? grad.radii.rx * w : grad.radii.px!.rx;
-    const ry = Number.isFinite(grad.radii.ry) ? grad.radii.ry * h : grad.radii.px!.ry;
-    const dx = (x - position.cx * w) / Math.max(1e-6, rx);
-    const dy = (y - position.cy * h) / Math.max(1e-6, ry);
-    t = Math.sqrt(dx * dx + dy * dy);
+    const dx = nx * length / 2, dy = ny * length / 2;
+    return {
+      stops: grad.rawStops ? normalizeStops(grad.rawStops, length) : grad.stops,
+      line: { x0: w / 2 - dx, y0: h / 2 - dy, x1: w / 2 + dx, y1: h / 2 + dy },
+    };
+  }
+
+  const cx = position.cx * w, cy = position.cy * h;
+  const ellipse = (rx: number, ry: number): GradientGeometry =>
+    ({ stops: grad.stops, ellipse: { cx, cy, rx: Math.max(1e-6, rx), ry: Math.max(1e-6, ry) } });
+  if (grad.radii) {
+    return ellipse(
+      Number.isFinite(grad.radii.rx) ? grad.radii.rx * w : grad.radii.px!.rx,
+      Number.isFinite(grad.radii.ry) ? grad.radii.ry * h : grad.radii.px!.ry,
+    );
+  }
+  // The ending shape from `shape` and the size keyword (CSS Images §3.2.2), in px. Both were parsed
+  // and then ignored: every radial gradient was a farthest-corner ellipse, so `circle` stretched
+  // into an oval on a wide box and closest-side / farthest-side spots were the wrong size.
+  const sideX = [cx, w - cx], sideY = [cy, h - cy];
+  const pick = (a: number[], far: boolean) => (far ? Math.max(...a) : Math.min(...a));
+  const far = size === 'farthest-side' || size === 'farthest-corner';
+  const corner = size === 'closest-corner' || size === 'farthest-corner';
+  if (shape === 'circle') {
+    const r = corner
+      ? pick([Math.hypot(sideX[0]!, sideY[0]!), Math.hypot(sideX[1]!, sideY[0]!), Math.hypot(sideX[0]!, sideY[1]!), Math.hypot(sideX[1]!, sideY[1]!)], far)
+      : pick([...sideX, ...sideY], far);
+    return ellipse(r, r);
+  }
+  // An ellipse sized to the sides; the corner sizes keep that aspect ratio and pass through the corner.
+  const k = corner ? Math.SQRT2 : 1;
+  return ellipse(pick(sideX, far) * k, pick(sideY, far) * k);
+}
+
+export function evaluateGradient(grad: GradientInfo, x: number, y: number, w: number, h: number): RGBA {
+  if (!w || !h) return { r: 0, g: 0, b: 0, a: 0 };
+  const { stops, line, ellipse } = gradientGeometry(grad, w, h);
+
+  let t: number;
+  if (line) {
+    const dx = line.x1 - line.x0, dy = line.y1 - line.y0;
+    t = ((x - line.x0) * dx + (y - line.y0) * dy) / (dx * dx + dy * dy);
   } else {
-    // The ending shape from `shape` and the size keyword (CSS Images §3.2.2), in px. Both were parsed
-    // and then ignored: every radial gradient was a farthest-corner ellipse, so `circle` stretched
-    // into an oval on a wide box and closest-side / farthest-side spots were the wrong size.
-    const cx = position.cx * w, cy = position.cy * h;
-    const sideX = [cx, w - cx], sideY = [cy, h - cy];
-    const pick = (a: number[], far: boolean) => (far ? Math.max(...a) : Math.min(...a));
-    const far = size === 'farthest-side' || size === 'farthest-corner';
-    const corner = size === 'closest-corner' || size === 'farthest-corner';
-    const dx = x - cx, dy = y - cy;
-    if (shape === 'circle') {
-      const r = corner
-        ? pick([Math.hypot(sideX[0]!, sideY[0]!), Math.hypot(sideX[1]!, sideY[0]!), Math.hypot(sideX[0]!, sideY[1]!), Math.hypot(sideX[1]!, sideY[1]!)], far)
-        : pick([...sideX, ...sideY], far);
-      t = Math.hypot(dx, dy) / Math.max(1e-6, r);
-    } else {
-      // An ellipse sized to the sides; the corner sizes keep that aspect ratio and pass through the corner.
-      const k = corner ? Math.SQRT2 : 1;
-      const rx = pick(sideX, far) * k, ry = pick(sideY, far) * k;
-      t = Math.hypot(dx / Math.max(1e-6, rx), dy / Math.max(1e-6, ry));
-    }
+    const dx = (x - ellipse!.cx) / ellipse!.rx, dy = (y - ellipse!.cy) / ellipse!.ry;
+    t = Math.sqrt(dx * dx + dy * dy);
   }
 
   // Repeating gradients repeat the span of their stops, not 0..1 (`… #00f 10px 20px` repeats every 20px).
@@ -241,16 +273,6 @@ export function evaluateGradient(grad: GradientInfo, x: number, y: number, w: nu
   }
 
   return interpolateStops(stops, t);
-}
-
-const stopsCache = new WeakMap<GradientInfo, { length: number; stops: ColorStop[] }>();
-
-function stopsForLength(grad: GradientInfo, length: number): ColorStop[] {
-  const hit = stopsCache.get(grad);
-  if (hit && hit.length === length) return hit.stops;
-  const stops = normalizeStops(grad.rawStops!, length);
-  stopsCache.set(grad, { length, stops });
-  return stops;
 }
 
 function interpolateStops(stops: ColorStop[], t: number): RGBA {

@@ -24,7 +24,7 @@ import { SearchPage } from './search-page';
 import type { SettingsWritePort } from './search-page';
 import { FindInPage } from '../../browser/navigation-controls/find-in-page';import { createDomFindSource } from '../../browser/navigation-controls/find-page-source';
 import { FindBarView } from '../components/find-bar/find-bar.view';
-import { FindHighlightOverlay } from '../components/find-bar/find-overlay';
+import { FindHighlightOverlay, pageFrame } from '../components/find-bar/find-overlay';
 import { scrollToReveal } from '../components/find-bar/find-overlay';
 import type { ScrollView } from '../components/find-bar/find-overlay';
 import type { FindEventKind, FindResult } from '../../browser/navigation-controls/find-in-page';
@@ -540,10 +540,10 @@ class SearchIntegration implements IDisposable {
     return this.host.scroll?.() ?? { y: 0, documentHeight: 0 };
   }
 
-  /** The page bitmap's pixel size — match geometry is relative to it. Null when no page is rendered. */
+  /** The page's size on its canvas — match geometry is relative to it. Null when no page is rendered. */
   private frameSize(area: HTMLElement): { width: number; height: number } | null {
     const canvas = area.querySelector<HTMLCanvasElement>('canvas:not(.nova-find-overlay):not(.nova-selection-overlay)');
-    return canvas && canvas.width > 0 ? { width: canvas.width, height: canvas.height } : null;
+    return canvas && canvas.width > 0 ? pageFrame(canvas) : null;
   }
 
   private teardownFind(): void {

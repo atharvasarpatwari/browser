@@ -34,12 +34,16 @@ interface DomElement extends DomNode {
   /** Natural dimensions of the image (populated after load). */
   naturalWidth: number;
   naturalHeight: number;
+  /** The loaded image has a shape but no size (an SVG with only a viewBox): it fills the line, whatever naturalWidth says. */
+  ratioOnly?: boolean;
   /** Lazy loading state. */
   loadingState: 'none' | 'lazy' | 'loading' | 'loaded' | 'error';
   /** A form control's current value once typed or set by script (null/undefined: its initial value). */
   formValue?: string | null;
   /** A checkbox/radio's checked state once toggled (undefined: the `checked` attribute). */
   formChecked?: boolean;
+  /** It had an inline `onclick`: Nova runs none, and leaves them out. */
+  onclickRemoved?: boolean;
   /** Cached will-change computed value (populated by CSS cascade). */
   willChange: string | null;
   /** Generated ::before / ::after boxes. Not DOM children: scripts, textContent and queries never see them. */
@@ -203,6 +207,10 @@ interface LayoutBox {
   readonly borderLeft: number;
   /** Text runs for rendering (populated by inline formatting context). */
   textRuns?: TextRun[];
+  /** The pieces it is painted in, when that isn't one box: the lines of an inline element that wraps, the cells of a table row. */
+  pieces?: LayoutBox[];
+  /** The border it draws, when that isn't its style's: collapsed borders are drawn by a table's cells, never by its rows. */
+  borders?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -264,6 +272,7 @@ interface TextRun {
   readonly y: number;
   readonly fontSize: number;
   readonly fontFamily: string;
+  /** With the style before it when that is not normal: `italic 700` (fontStyleAndWeight). */
   readonly fontWeight?: string;
   readonly color: string;
   /** The width layout gave this run; the painter fits the glyphs into it so text never overruns its box. */
@@ -847,6 +856,7 @@ class DomTree implements IDomTree {
         naturalWidth: 0,
         naturalHeight: 0,
         loadingState,
+        onclickRemoved: el.onclickRemoved,
         willChange: null,
         _dirtyStyle: true,
         _dirtyLayout: true,

@@ -38,6 +38,8 @@ describe('leaving a page stops its scripts', () => {
     stopPageScripts.mockClear();
     await nav.navigate('https://slow.test/');
     expect(stopPageScripts).toHaveBeenCalledTimes(1); // before the slow page has arrived
+    nav.back();
+    expect(stopPageScripts).toHaveBeenCalledTimes(2); // within the call: the script that called history.back() still runs
     await engine.shutdown();
   });
 

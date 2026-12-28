@@ -737,8 +737,8 @@ export class Rasterizer {
         break;
       }
       case 'fillRoundedRing': {
-        const [radius, rx, ry, rw, rh, bt, br, bb, bl] = cmd.params as [BorderRadius, number, number, number, number, number, number, number, number];
-        this.fillRoundedRing(radius, { x: rx, y: ry, w: rw, h: rh }, bt, br, bb, bl);
+        const [radius, rx, ry, rw, rh, bt, br, bb, bl, only] = cmd.params as [BorderRadius, number, number, number, number, number, number, number, number, boolean[] | undefined];
+        this.fillRoundedRing(radius, { x: rx, y: ry, w: rw, h: rh }, bt, br, bb, bl, only);
         break;
       }
       case 'clip': {
@@ -943,7 +943,7 @@ export class Rasterizer {
   }
 
   /** A rounded border: the outer rounded box minus the inner (padding) one, anti-aliased. */
-  private fillRoundedRing(radius: BorderRadius, box: { x: number; y: number; w: number; h: number }, bt: number, br: number, bb: number, bl: number): void {
+  private fillRoundedRing(radius: BorderRadius, box: { x: number; y: number; w: number; h: number }, bt: number, br: number, bb: number, bl: number, only?: readonly boolean[]): void {
     const c = this.state.fillStyle;
     const a = c.a * this.state.globalAlpha;
     if (a <= 0) return;
@@ -973,6 +973,12 @@ export class Rasterizer {
       const skipTo = hasHole && py > holeTop && py < holeBottom ? Math.floor(inner.x + inner.w - 0.5) : -Infinity;
       for (let col = x0; col < x1; col++) {
         if (col >= skipFrom && col < skipTo) { col = skipTo - 1; continue; }
+        if (only) {
+          // A pixel belongs to the side it is nearest to, counted in that side's thickness.
+          const px = col + 0.5, far = (d: number, side: number): number => (side > 0 ? d / side : Infinity);
+          const d = [far(py - box.y, bt), far(box.x + box.w - px, br), far(box.y + box.h - py, bb), far(px - box.x, bl)];
+          if (!only[d.indexOf(Math.min(...d))]) continue;
+        }
         // The ring is exact: no edge slack (that is only for straight fills snapped to whole pixels).
         const outer = roundedCoverage(col + 0.5, py, box, outerR, 0);
         if (outer <= 0) continue;

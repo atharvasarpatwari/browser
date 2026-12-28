@@ -72,6 +72,7 @@ const CASES: Array<[string, string, (b: (id: string) => B) => boolean]> = [
   ['empty block margins collapse', d('a', 'margin-bottom:20px;height:5px') + d('e', 'margin:10px 0') + d('b', 'height:5px'), (b) => b('b').y === 25],
   ['line-height sets text height', d('a', 'line-height:30px', 'text'), (b) => b('a').height === 30],
   ['white-space nowrap no wrap', d('a', 'white-space:nowrap;width:50px', 'aaaa bbbb cccc dddd eeee'), (b) => b('a').height === 20],
+  ['an empty inline is where it stands in the text, not at the end of the paragraph', '<div style="line-height:20px">one<br>two <a id="a"></a>three<br>four</div>', (b) => b('a').y === 20 && b('a').x > 10],
   ['br line break', d('a', '', 'one<br>two<br>three'), (b) => b('a').height === 60],
   ['hidden attribute', '<div id="a" hidden style="height:20px"></div>' + d('b', 'height:5px'), (b) => b('b').y === 0],
   ['ul padding', '<ul id="a" style="margin:0"><li id="b">x</li></ul>', (b) => b('b').x === 40],

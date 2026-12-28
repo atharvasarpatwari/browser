@@ -94,7 +94,7 @@ describe('SVG images are rasterized at their display size (Wikipedia wordmark wa
   it('scales up to cover the requested size, keeps the aspect and reports the natural size', async () => {
     const { ImageDecoder } = await import('../src/browser/image/decoder');
     const g = globalThis as Record<string, unknown>;
-    const saved = { Image: g.Image, cib: g.createImageBitmap, oc: g.OffscreenCanvas, cu: URL.createObjectURL, ru: URL.revokeObjectURL };
+    const saved = { Image: g.Image, dpr: g.devicePixelRatio, cib: g.createImageBitmap, oc: g.OffscreenCanvas, cu: URL.createObjectURL, ru: URL.revokeObjectURL };
     let drawn: number[] = [];
     g.createImageBitmap = async () => { throw new Error('rejects SVG blobs'); };
     g.OffscreenCanvas = class {
@@ -113,9 +113,15 @@ describe('SVG images are rasterized at their display size (Wikipedia wordmark wa
       expect(placeholder!.width / placeholder!.height).toBeCloseTo(119 / 18, 1); // aspect kept
       const plain = await new ImageDecoder().decode(svg, 'image/svg+xml');
       expect([plain!.width, plain!.height]).toEqual([119, 18]);
+      // An image with no size has no box yet: its own size in device pixels, within the room it has. One with only a shape fills that room.
+      g.devicePixelRatio = 2;
+      const decode = async (attrs: string, room: number) => { const d = await new ImageDecoder().decode(new TextEncoder().encode(`<svg ${attrs}/>`), 'image/svg+xml', { width: 0, height: 0, room }); return [d!.width, d!.ratioOnly]; };
+      expect(await decode('width="119" height="18"', 1000)).toEqual([238, false]);
+      expect(await decode('width="119" height="18"', 150)).toEqual([150, false]);
+      for (const attrs of ['viewBox="0 0 119 18"', 'width="100%" height="100%" viewBox="0 0 119 18"']) expect(await decode(attrs, 1000)).toEqual([1000, true]);
     } finally {
       g.Image = saved.Image; g.createImageBitmap = saved.cib; g.OffscreenCanvas = saved.oc;
-      URL.createObjectURL = saved.cu; URL.revokeObjectURL = saved.ru;
+      URL.createObjectURL = saved.cu; URL.revokeObjectURL = saved.ru; g.devicePixelRatio = saved.dpr;
       if (saved.cib === undefined) delete g.createImageBitmap;
       if (saved.oc === undefined) delete g.OffscreenCanvas;
       if (saved.Image === undefined) delete g.Image;

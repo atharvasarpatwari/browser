@@ -35,8 +35,10 @@ describe('paint engine GPU memory', () => {
   it('resize and config changes dispose the GpuRasterizer they replace', () => {
     const dispose = vi.spyOn(GpuRasterizer.prototype, 'dispose');
     const engine = new PaintEngine({ width: 100, height: 50, hardwareAcceleration: true });
+    engine.rasterize(); // it is made when first used
     engine.resize(200, 100);
     expect(dispose).toHaveBeenCalledTimes(1);
+    engine.rasterize();
     engine.updateConfig({ width: 300 });
     expect(dispose).toHaveBeenCalledTimes(2);
   });

@@ -317,6 +317,35 @@ describe('ResourceLoader — Redirect following', () => {
     expect(requested).toEqual(['https://mail.com/', 'https://mail.com/en/']);
   });
 
+  it('keeps the #fragment across a redirect, unless the redirect has its own', async () => {
+    const client: IHttpClient = {
+      async send(spec: HttpRequestSpec, _signal: AbortSignal): Promise<HttpResponseSpec> {
+        const to = { '/old': '/new', '/moved': '/new#its-own' }[new URL(spec.url).pathname];
+        return { url: spec.url, statusCode: to ? 301 : 200, statusText: '', body: '',
+          bodyBinary: null, headers: new Map(to ? [['location', to]] : []), redirected: false, redirectChain: [] };
+      },
+    };
+    const loader = new ResourceLoader(client);
+    expect((await loader.loadResource('https://mail.com/old#section', 'document')).url).toBe('https://mail.com/new#section');
+    expect((await loader.loadResource('https://mail.com/moved#section', 'document')).url).toBe('https://mail.com/new#its-own');
+    expect((await loader.loadResource('https://mail.com/old', 'document')).url).toBe('https://mail.com/new');
+  });
+
+  it.each([['kept', ''], ['confirmed by a 304', 'no-cache']])('a redirected page from the cache, %s, has the address it was redirected to', async (_, cacheControl) => {
+    const client: IHttpClient = {
+      async send(spec: HttpRequestSpec, _signal: AbortSignal): Promise<HttpResponseSpec> {
+        const isPage = new URL(spec.url).pathname === '/new';
+        const headers: [string, string][] = isPage ? [['etag', '"1"'], ['cache-control', cacheControl]] : [['location', 'https://other.com/new#section']];
+        return { url: spec.url, statusCode: !isPage ? 302 : spec.headers.has('if-none-match') ? 304 : 200, statusText: '', body: 'ok',
+          bodyBinary: null, headers: new Map(headers), redirected: false, redirectChain: [] };
+      },
+    };
+    const loader = new ResourceLoader(client, undefined, undefined, undefined, new CacheManager());
+    for (const fromCache of [false, true, true]) {
+      expect(await loader.loadResource('https://mail.com/a/12345', 'document')).toMatchObject({ url: 'https://other.com/new#section', fromCache });
+    }
+  });
+
   it('returns an error when a redirect has no Location header', async () => {
     const client: IHttpClient = {
       async send(spec: HttpRequestSpec, _signal: AbortSignal): Promise<HttpResponseSpec> {
